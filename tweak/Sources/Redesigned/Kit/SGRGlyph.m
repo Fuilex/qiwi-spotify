@@ -9,16 +9,17 @@ static const CGFloat kMinTouch = 44, kPressAlpha = 0.5, kPressScale = 0.9, kDisa
 }
 
 - (instancetype)initWithSymbol:(NSString *)symbol pointSize:(CGFloat)size weight:(UIImageSymbolWeight)weight {
-    if (!(self = [super initWithFrame:CGRectZero])) return nil;
+    CGFloat box = ceil(size * 1.35);
+    if (!(self = [super initWithFrame:CGRectMake(0, 0, box, box)])) return nil;
     _symbol = [symbol copy];
     self.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithPointSize:size weight:weight];
-    self.image = symbol ? [UIImage systemImageNamed:symbol] : nil;
+    self.image = symbol ? ([UIImage systemImageNamed:symbol withConfiguration:self.preferredSymbolConfiguration]
+                           ?: [UIImage systemImageNamed:symbol]) : nil;
     self.tintColor = SGRPrimary();
     self.contentMode = UIViewContentModeCenter;
     self.userInteractionEnabled = NO;
     self.isAccessibilityElement = NO;
     self.accessibilityElementsHidden = YES;
-    [self sizeToFit];
     return self;
 }
 
@@ -27,19 +28,26 @@ static const CGFloat kMinTouch = 44, kPressAlpha = 0.5, kPressScale = 0.9, kDisa
 }
 
 - (void)setSymbol:(NSString *)symbol animated:(BOOL)animated {
-    if (!symbol || [symbol isEqualToString:_symbol]) return;
+    if (!symbol || ([symbol isEqualToString:_symbol] && self.image != nil)) return;
     _symbol = [symbol copy];
     UIImage *image = [UIImage systemImageNamed:symbol withConfiguration:self.preferredSymbolConfiguration]
         ?: [UIImage systemImageNamed:symbol];
-    if (@available(iOS 17.0, *)) {
-        if (animated && image && self.window && !SGRReduceMotion()) {
-            // Twice UIKit's pace: a control's glyph answers a tap, and the default replace lingers.
-            [self setSymbolImage:image withContentTransition:[NSSymbolReplaceContentTransition transition] options:[NSSymbolEffectOptions optionsWithSpeed:2]];
-            return;
-        }
+    if (!animated || !self.window || SGRReduceMotion()) {
+        self.image = image;
+        return;
     }
-    self.image = image;
-    [self sizeToFit];
+    // Direct image swap with cross-dissolve + subtle Apple Music spring pulse.
+    // Avoids setSymbolImage:withContentTransition:[NSSymbolReplaceContentTransition transition],
+    // which silently leaves self.image unchanged on iOS 26 while mutating _symbol.
+    [UIView transitionWithView:self duration:0.15
+                       options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                    animations:^{ self.image = image; }
+                    completion:nil];
+    self.transform = CGAffineTransformMakeScale(0.84, 0.84);
+    [UIView animateWithDuration:0.24 delay:0 usingSpringWithDamping:0.76 initialSpringVelocity:0
+                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{ self.transform = CGAffineTransformIdentity; }
+                     completion:nil];
 }
 
 @end

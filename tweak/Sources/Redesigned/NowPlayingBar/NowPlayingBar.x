@@ -28,9 +28,10 @@ static CGRect sg_dockRow;   // window coordinates
 static __weak UIView *sg_dockHost;
 static NSTimer *sg_progressTimer;
 static UIViewPropertyAnimator *sg_dockAnimator;
-static UIViewPropertyAnimator *sg_dockFadeAnimator;
 static BOOL sg_dockAnimating;
 static NSUInteger sg_dockAnimGeneration;
+static CGFloat sg_cardCoverX = 6, sg_cardCoverSide = 40, sg_cardTextLeft = 56;
+static CGFloat sg_cardRefWidth = 366, sg_pillRefWidth = 246;
 
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) {
     UIVisualEffectView *glass = sg_cardGlass;
@@ -353,19 +354,24 @@ static void togglePlayback(void);
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect bounds = self.bounds;
-    // Keep the cover at a constant 40 pt size, vertically centered, and match the expanded card's inset when tall.
-    CGFloat side = MIN(40, MAX(28, bounds.size.height - 2 * kPillInset));
+    // Smoothly interpolate cover & text X between compact docked spacing and Spotify's exact measured card layout
+    // so at the top of the glide the cover, title, and artist align 1:1 with Spotify's card (zero text jump!).
+    CGFloat span = MAX(1, sg_cardRefWidth - sg_pillRefWidth);
+    CGFloat expandT = MIN(1, MAX(0, (bounds.size.width - sg_pillRefWidth) / span));
+    BOOL rounded = SGFlag(SGRKeyNowPlayingRoundedArtwork, NO);
+    CGFloat dockedSide = MIN(40, MAX(28, bounds.size.height - 2 * kPillInset));
+    CGFloat side = dockedSide + (sg_cardCoverSide - dockedSide) * expandT;
     CGFloat coverY = (bounds.size.height - side) / 2;
     _open.frame = bounds;
-    BOOL rounded = SGFlag(SGRKeyNowPlayingRoundedArtwork, NO);
-    CGFloat insetX = bounds.size.height > 52 ? 8 : kPillInset;
-    CGFloat coverX = insetX + (rounded ? 2 : 0);
+    CGFloat dockedCoverX = kPillInset + (rounded ? 2 : 0);
+    CGFloat coverX = dockedCoverX + (sg_cardCoverX - dockedCoverX) * expandT;
     _cover.frame = CGRectMake(coverX, coverY, side, side);
     _cover.layer.cornerRadius = rounded ? MIN(9, side * 0.22) : side / 2;
     _cover.layer.cornerCurve = kCACornerCurveContinuous;
     CGFloat toggleWidth = MIN(kToggleWidth, bounds.size.width / 3);
     _toggle.frame = CGRectMake(bounds.size.width - toggleWidth - 6, 0, toggleWidth, bounds.size.height);
-    CGFloat left = CGRectGetMaxX(_cover.frame) + kPillGap;
+    CGFloat dockedLeft = CGRectGetMaxX(_cover.frame) + kPillGap;
+    CGFloat left = dockedLeft + (sg_cardTextLeft - dockedLeft) * expandT;
     CGFloat textWidth = MAX(0, CGRectGetMinX(_toggle.frame) - kPillGap - left);
     if (_artist.text.length) {
         CGFloat titleH = 17, artistH = 15, totalH = titleH + artistH;
@@ -599,6 +605,35 @@ static void placeMini(UIView *view, CGRect frame) {
     if (!CGPointEqualToPoint(view.center, center)) view.center = center;
 }
 
+static void freezeDockAlpha(UIView *view) {
+    if (!view) return;
+    CALayer *pres = view.layer.presentationLayer;
+    CGFloat liveAlpha = pres ? pres.opacity : view.alpha;
+    [view.layer removeAllAnimations];
+    view.alpha = liveAlpha;
+}
+
+static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot) {
+    if (!glass || glass.bounds.size.width < 100) return;
+    sg_cardRefWidth = glass.bounds.size.width;
+    if (sg_cardArtwork && sg_cardArtwork.window) {
+        CGRect art = [glass convertRect:sg_cardArtwork.bounds fromView:sg_cardArtwork];
+        if (art.size.width >= 28 && art.size.width <= 52 && art.origin.x >= 0 && art.origin.x <= 24) {
+            sg_cardCoverX = art.origin.x;
+            sg_cardCoverSide = art.size.width;
+        }
+    }
+    if (cardRoot) {
+        __block CGFloat bestLeft = CGFLOAT_MAX;
+        SGForEachView(cardRoot, ^(UIView *v) {
+            if (![v isKindOfClass:UILabel.class] || v.hidden || v.alpha < 0.01 || !((UILabel *)v).text.length) return;
+            CGRect r = [glass convertRect:v.bounds fromView:v];
+            if (r.origin.x >= sg_cardCoverX + sg_cardCoverSide && r.origin.x < bestLeft) bestLeft = r.origin.x;
+        });
+        if (bestLeft < glass.bounds.size.width * 0.6) sg_cardTextLeft = bestLeft;
+    }
+}
+
 static void applyDock(BOOL animated) {
     if (!animated && sg_dockAnimating) return;
     UIView *view = sg_container.viewIfLoaded;
@@ -613,40 +648,38 @@ static void applyDock(BOOL animated) {
     else if (host.subviews.lastObject != mini) [host bringSubviewToFront:mini];
     refreshMini();
 
-    // Measure the card without any temporary minimize translation on `view` so mid-flight reversals stay pixel-exact.
-    CGAffineTransform savedTransform = view.transform;
-    if (!CGAffineTransformIsIdentity(savedTransform)) {
-        [UIView performWithoutAnimation:^{ view.transform = CGAffineTransformIdentity; }];
-    }
+    view.transform = CGAffineTransformIdentity;
+    syncCardMetrics(glass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot);
     CGRect card = [host convertRect:glass.bounds fromView:glass];
-    if (!CGAffineTransformIsIdentity(savedTransform)) {
-        [UIView performWithoutAnimation:^{ view.transform = savedTransform; }];
-    }
     CGRect row = [host convertRect:sg_dockRow fromView:nil];
+    if (row.size.width > 80) sg_pillRefWidth = row.size.width;
     // The pill is as high as the buttons beside it, and keeps their middle.
     CGRect pill = CGRectMake(row.origin.x, CGRectGetMidY(row) - kPillHeight / 2, row.size.width, kPillHeight);
     CGRect target = docked ? pill : card;
     CGFloat pillAlpha = docked ? 1 : 0, cardAlpha = docked ? 0 : 1;
 
     BOOL settled = !sg_dockAnimating && (mini.hidden == !docked) && CGRectEqualToRect(mini.frame, target)
-        && mini.alpha == pillAlpha && view.alpha == cardAlpha && CGAffineTransformIsIdentity(view.transform);
+        && mini.alpha == pillAlpha && view.alpha == cardAlpha;
     mini.userInteractionEnabled = docked;
     view.userInteractionEnabled = !docked;
     if (settled) return;
 
+    BOOL wasAnimating = sg_dockAnimating;
     stopDockAnimator(sg_dockAnimator);
     sg_dockAnimator = nil;
-    stopDockAnimator(sg_dockFadeAnimator);
-    sg_dockFadeAnimator = nil;
+    if (wasAnimating) {
+        freezeDockAlpha(mini);
+        freezeDockAlpha(view);
+    }
     sg_dockAnimating = NO;
     NSUInteger generation = ++sg_dockAnimGeneration;
 
-    // Start from the exact card silhouette at t=0 so the pill morphs continuously out of the card.
+    // Start from the exact card silhouette at t=0 with pixel-matched cover & text (zero scale shift!).
     if (docked) {
         [mini resumeMarquee];
         [UIView performWithoutAnimation:^{
             mini.hidden = NO;
-            if (mini.alpha < 0.01) {
+            if (!wasAnimating) {
                 placeMini(mini, card);
                 [mini layoutIfNeeded];
                 mini.alpha = 1;
@@ -655,12 +688,6 @@ static void applyDock(BOOL animated) {
     } else {
         [UIView performWithoutAnimation:^{
             mini.hidden = NO;
-            if (view.alpha < 0.01) {
-                // Start Spotify's card slightly below and tucked in so it glides UP with the mini pill
-                // and crossfades mid-flight rather than blinking after arriving at the top.
-                view.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(0.95, 0.95),
-                                                         CGAffineTransformMakeTranslation(0, 14));
-            }
         }];
     }
     void (^settle)(void) = ^{
@@ -668,59 +695,51 @@ static void applyDock(BOOL animated) {
         [mini layoutIfNeeded];
         mini.alpha = pillAlpha;
         mini.hidden = !docked;
-        view.transform = CGAffineTransformIdentity;
         view.alpha = cardAlpha;
     };
     if (!animated) {
         [UIView performWithoutAnimation:settle];
         return;
     }
+    [CATransaction flush];
     sg_dockAnimating = YES;
 
-    // Exact same 0.30s / 0.88 spring as TabBar.x (matching Apple Music's snappy fluid dock transition).
+    // Exact same 0.34s / 0.88 spring as TabBar.x so the mini player glides in lockstep with the dock buttons.
     UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithDampingRatio:0.88];
-    UIViewPropertyAnimator *morph = [[UIViewPropertyAnimator alloc] initWithDuration:0.30 timingParameters:spring];
+    UIViewPropertyAnimator *morph = [[UIViewPropertyAnimator alloc] initWithDuration:0.34 timingParameters:spring];
     [morph addAnimations:^{
         placeMini(mini, target);
         [mini layoutIfNeeded];
-        if (!docked) view.transform = CGAffineTransformIdentity;
     }];
     [morph addCompletion:^(UIViewAnimatingPosition finalPosition) {
         if (generation != sg_dockAnimGeneration) return;
         sg_dockAnimating = NO;
         sg_dockAnimator = nil;
-        sg_dockFadeAnimator = nil;
         if (finalPosition == UIViewAnimatingPositionEnd) {
             [UIView performWithoutAnimation:settle];
         }
     }];
 
-    // Minimize: dissolve Spotify's card + extra icons over 60ms while nudging with the pill (no hard cut, no ghost).
-    // Expand: hand off mid-glide (42..74%) while both are moving together into `card`, eliminating the top blink.
-    UIViewPropertyAnimator *fade = nil;
+    UIViewAnimationOptions curveOpt = UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseInOut;
     if (docked) {
-        fade = [[UIViewPropertyAnimator alloc] initWithDuration:0.06 curve:UIViewAnimationCurveEaseOut animations:^{
+        // `mini` is already opaque at `card` with pixel-matched cover & text; hide `view` underneath without ghosting.
+        [UIView animateWithDuration:0.045 delay:0 options:curveOpt animations:^{
             mini.alpha = 1;
             view.alpha = 0;
-            view.transform = CGAffineTransformMakeTranslation(0, 8);
-        }];
+        } completion:nil];
     } else {
-        fade = [[UIViewPropertyAnimator alloc] initWithDuration:0.30 curve:UIViewAnimationCurveEaseInOut animations:^{
-            [UIView animateKeyframesWithDuration:0 delay:0 options:0 animations:^{
-                [UIView addKeyframeWithRelativeStartTime:0.42 relativeDuration:0.30 animations:^{
-                    view.alpha = 1;
-                }];
-                [UIView addKeyframeWithRelativeStartTime:0.48 relativeDuration:0.26 animations:^{
-                    mini.alpha = 0;
-                }];
-            } completion:nil];
-        }];
+        // Zero-blink constant-opacity handoff (`alpha_top + alpha_bottom*(1 - alpha_top) == 1.0`):
+        // Bring `view` to alpha 1 underneath `mini` FIRST as `mini` lands on `card`, THEN fade `mini` out!
+        [UIView animateWithDuration:0.09 delay:0.19 options:curveOpt animations:^{
+            view.alpha = 1;
+        } completion:nil];
+        [UIView animateWithDuration:0.07 delay:0.26 options:curveOpt animations:^{
+            mini.alpha = 0;
+        } completion:nil];
     }
 
     sg_dockAnimator = morph;
-    sg_dockFadeAnimator = fade;
     [morph startAnimation];
-    [fade startAnimation];
 }
 
 void SGRDockNowPlayingCard(BOOL docked, CGRect row, UIView *host, BOOL animated) {
