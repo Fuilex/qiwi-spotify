@@ -655,7 +655,12 @@ static void applyDock(BOOL animated) {
     } else {
         [UIView performWithoutAnimation:^{
             mini.hidden = NO;
-            view.transform = CGAffineTransformIdentity;
+            if (view.alpha < 0.01) {
+                // Start Spotify's card slightly below and tucked in so it glides UP with the mini pill
+                // and crossfades mid-flight rather than blinking after arriving at the top.
+                view.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(0.95, 0.95),
+                                                         CGAffineTransformMakeTranslation(0, 14));
+            }
         }];
     }
     void (^settle)(void) = ^{
@@ -678,6 +683,7 @@ static void applyDock(BOOL animated) {
     [morph addAnimations:^{
         placeMini(mini, target);
         [mini layoutIfNeeded];
+        if (!docked) view.transform = CGAffineTransformIdentity;
     }];
     [morph addCompletion:^(UIViewAnimatingPosition finalPosition) {
         if (generation != sg_dockAnimGeneration) return;
@@ -690,19 +696,21 @@ static void applyDock(BOOL animated) {
     }];
 
     // Minimize: dissolve Spotify's card + extra icons over 60ms while nudging with the pill (no hard cut, no ghost).
-    // Expand: keep the single pill gliding up, then crossfade cleanly into Spotify's card once landed at `card`.
+    // Expand: hand off mid-glide (42..74%) while both are moving together into `card`, eliminating the top blink.
     UIViewPropertyAnimator *fade = nil;
     if (docked) {
         fade = [[UIViewPropertyAnimator alloc] initWithDuration:0.06 curve:UIViewAnimationCurveEaseOut animations:^{
             mini.alpha = 1;
             view.alpha = 0;
-            view.transform = CGAffineTransformMakeTranslation(0, 6);
+            view.transform = CGAffineTransformMakeTranslation(0, 8);
         }];
     } else {
         fade = [[UIViewPropertyAnimator alloc] initWithDuration:0.30 curve:UIViewAnimationCurveEaseInOut animations:^{
             [UIView animateKeyframesWithDuration:0 delay:0 options:0 animations:^{
-                [UIView addKeyframeWithRelativeStartTime:0.68 relativeDuration:0.28 animations:^{
+                [UIView addKeyframeWithRelativeStartTime:0.42 relativeDuration:0.30 animations:^{
                     view.alpha = 1;
+                }];
+                [UIView addKeyframeWithRelativeStartTime:0.48 relativeDuration:0.26 animations:^{
                     mini.alpha = 0;
                 }];
             } completion:nil];

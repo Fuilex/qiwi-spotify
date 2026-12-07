@@ -31,12 +31,11 @@ static const NSTimeInterval kSpinnerCheck = 0.6;
 // one sent before the player caught up, for this long; after it the player's word is final.
 static const NSTimeInterval kTapTrust = 1.2;
 
-static char kPreviousKey, kNextKey, kPlayKey, kGlyphKey, kTakeKey, kRemainingKey;
-static __weak UIView *sg_playView;
-static __weak UIButton *sg_playButton;
+static char kPreviousKey, kNextKey, kPlayKey, kGlyphKey, kTargetBoundKey, kTakeKey, kRemainingKey;
+static NSHashTable<UIView *> *sg_playViews;
 static CFTimeInterval sg_tappedUntil;
+static CFTimeInterval sg_lastTapEvent;
 static BOOL sg_tappedPaused;
-static __weak SGRGlyphView *sg_playGlyph;
 static __weak UIView *sg_controlsHost;
 
 void SGRPlayerVanish(UIView *view) {
@@ -108,30 +107,68 @@ static NSString *symbolFor(BOOL paused) {
     return paused ? @"play.fill" : @"pause.fill";
 }
 
-static void refreshPlayGlyph(BOOL animated) {
-    SGRGlyphView *glyph = sg_playGlyph;
-    SPTPlayerState *state = SGPlayerState();
-    if (!glyph || !state) return;
-    glyph.alpha = spinnerShowing(sg_playButton) ? 0 : 1;
-    CFTimeInterval now = CACurrentMediaTime();
-    if (now < sg_tappedUntil) {
-        if (state.isPaused != sg_tappedPaused) return;
-        sg_tappedUntil = 0;
+static UIButton *playButtonIn(UIView *play) {
+    for (UIView *sub in play.subviews) {
+        if ([sub isKindOfClass:UIButton.class]) return (UIButton *)sub;
     }
-    [glyph setSymbol:symbolFor(state.isPaused) animated:animated];
+    return nil;
+}
+
+static NSArray<UIView *> *livePlayViews(void) {
+    return sg_playViews ? sg_playViews.allObjects : @[];
+}
+
+static void refreshPlayGlyph(BOOL animated) {
+    SPTPlayerState *state = SGPlayerState();
+    if (!state) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    BOOL useTapped = NO;
+    if (now < sg_tappedUntil) {
+        if (state.isPaused != sg_tappedPaused) useTapped = YES;
+        else sg_tappedUntil = 0;
+    }
+    NSString *targetSymbol = symbolFor(useTapped ? sg_tappedPaused : state.isPaused);
+    for (UIView *play in livePlayViews()) {
+        SGRGlyphView *glyph = objc_getAssociatedObject(play, &kGlyphKey);
+        UIButton *button = playButtonIn(play);
+        if (!glyph) continue;
+        glyph.alpha = (button && spinnerShowing(button)) ? 0 : 1;
+        [glyph setSymbol:targetSymbol animated:animated];
+        if (button) keepOnTop(glyph, button);
+    }
 }
 
 // The player's state reaches the glyph a beat after the tap (the request goes through the player core
 // and comes back as a state), which read as a slow button; Spotify's own disc turns at the touch. So the
 // glyph turns at the touch too, to the opposite of what it shows, and the state settles it after.
-static void playTapped(void) {
-    SGRGlyphView *glyph = sg_playGlyph;
+static void playTappedFor(UIView *play) {
+    CFTimeInterval now = CACurrentMediaTime();
+    // Both UIControlEventTouchUpInside and PlayButtonView.uiButtonTapped can fire for one press; dedupe.
+    if (now - sg_lastTapEvent < 0.08) return;
+    SGRGlyphView *glyph = play ? objc_getAssociatedObject(play, &kGlyphKey) : nil;
+    if (!glyph) {
+        for (UIView *candidate in livePlayViews()) {
+            SGRGlyphView *g = objc_getAssociatedObject(candidate, &kGlyphKey);
+            if (g && g.window) { glyph = g; break; }
+        }
+    }
     if (!glyph || glyph.alpha == 0) return;
+    sg_lastTapEvent = now;
     sg_tappedPaused = ![glyph.symbol isEqualToString:@"play.fill"];
-    sg_tappedUntil = CACurrentMediaTime() + kTapTrust;
-    [glyph setSymbol:symbolFor(sg_tappedPaused) animated:YES];
+    sg_tappedUntil = now + kTapTrust;
+    NSString *target = symbolFor(sg_tappedPaused);
+    for (UIView *p in livePlayViews()) {
+        SGRGlyphView *g = objc_getAssociatedObject(p, &kGlyphKey);
+        if (g) [g setSymbol:target animated:YES];
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kTapTrust * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ refreshPlayGlyph(YES); });
 }
+
+@interface SGRPlayerControlsWatcher : NSObject <SGPlayerStateObserver>
+- (void)playButtonPressed:(UIButton *)sender;
+@end
+
+static SGRPlayerControlsWatcher *sg_controlsWatcher;
 
 static void playGlyph(UIView *host) {
     UIView *play = SGRFindByIdentifier(host, @"SPTNowPlayingPlayButton", &kPlayKey);
@@ -148,7 +185,8 @@ static void playGlyph(UIView *host) {
     }
     UIImageView *disc = nil;
     for (UIView *sub in button.subviews) {
-        if ([sub isKindOfClass:UIImageView.class] && CGSizeEqualToSize(sub.bounds.size, button.bounds.size)) disc = (UIImageView *)sub;
+        if ([sub isKindOfClass:UIImageView.class] && ![sub isKindOfClass:SGRGlyphView.class]
+            && CGSizeEqualToSize(sub.bounds.size, button.bounds.size)) disc = (UIImageView *)sub;
     }
     if (!disc) {
         logMissing(@"the play button's disc");
@@ -166,9 +204,12 @@ static void playGlyph(UIView *host) {
     // Inside the button, over the disc it replaces, so it follows the button's own press.
     SGRGlyphView *glyph = glyphFor(play, symbolFor(state.isPaused), kPlayGlyphSize);
     keepOnTop(glyph, button);
-    sg_playView = play;
-    sg_playButton = button;
-    sg_playGlyph = glyph;
+    if (!objc_getAssociatedObject(button, &kTargetBoundKey) && sg_controlsWatcher) {
+        objc_setAssociatedObject(button, &kTargetBoundKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [button addTarget:sg_controlsWatcher action:@selector(playButtonPressed:) forControlEvents:UIControlEventTouchUpInside];
+    }
+    if (!sg_playViews) sg_playViews = [NSHashTable weakObjectsHashTable];
+    [sg_playViews addObject:play];
     refreshPlayGlyph(NO);
 
     static dispatch_once_t once;
@@ -189,22 +230,21 @@ static void playGlyph(UIView *host) {
 }
 %end
 
-@interface SGRPlayerControlsWatcher : NSObject <SGPlayerStateObserver>
-@end
-
 @implementation SGRPlayerControlsWatcher
+
+- (void)playButtonPressed:(UIButton *)sender {
+    playTappedFor(sender.superview);
+}
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
     // The first state can land after the controls laid out, which left the disc for want of one.
-    if (!sg_playGlyph) [sg_controlsHost setNeedsLayout];
+    if (!livePlayViews().count) [sg_controlsHost setNeedsLayout];
     refreshPlayGlyph(YES);
     // Spotify raises its spinner a moment after a state says loading, and drops it a moment after.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSpinnerCheck * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ refreshPlayGlyph(YES); });
 }
 
 @end
-
-static SGRPlayerControlsWatcher *sg_controlsWatcher;
 
 #pragma mark - times
 
@@ -224,8 +264,8 @@ static UILabel *monospaced(UIView *host, NSString *identifier, const void *findK
 %hook _TtC28EncoreConsumerMobile_BaseKit14PlayButtonView
 - (void)uiButtonTapped {
     %orig;
-    if ((UIView *)self != sg_playView) return;
-    playTapped();
+    if (!objc_getAssociatedObject(self, &kGlyphKey)) return;
+    playTappedFor((UIView *)self);
     static dispatch_once_t once;
     dispatch_once(&once, ^{ SGLog(@"redesign player: play glyph turned at the tap"); });
 }

@@ -29,7 +29,8 @@ static const CGFloat kMinTouch = 44, kPressAlpha = 0.5, kPressScale = 0.9, kDisa
 - (void)setSymbol:(NSString *)symbol animated:(BOOL)animated {
     if (!symbol || [symbol isEqualToString:_symbol]) return;
     _symbol = [symbol copy];
-    UIImage *image = [UIImage systemImageNamed:symbol];
+    UIImage *image = [UIImage systemImageNamed:symbol withConfiguration:self.preferredSymbolConfiguration]
+        ?: [UIImage systemImageNamed:symbol];
     if (@available(iOS 17.0, *)) {
         if (animated && image && self.window && !SGRReduceMotion()) {
             // Twice UIKit's pace: a control's glyph answers a tap, and the default replace lingers.
@@ -38,6 +39,7 @@ static const CGFloat kMinTouch = 44, kPressAlpha = 0.5, kPressScale = 0.9, kDisa
         }
     }
     self.image = image;
+    [self sizeToFit];
 }
 
 @end

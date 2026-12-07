@@ -7,7 +7,7 @@
 #import "Headers/SPTEncoreIconView.h"
 #import <objc/message.h>
 
-static char kBarKey, kHostKey, kDockKey, kDockContainerKey;
+static char kBarKey, kHostKey, kDockKey, kDockContainerKey, kTravelGlyphsKey;
 static __weak UIView *sg_stockBar;
 static CGFloat sg_room, sg_glassHeight;   // see "room for the glass bar"
 
@@ -513,9 +513,55 @@ static void stopBarAnimator(UIViewPropertyAnimator *animator) {
     if (animator.state == UIViewAnimatingStateStopped) [animator finishAnimationAtPosition:UIViewAnimatingPositionCurrent];
 }
 
-// Minimizing gathers the bar into its two ends; expanding is the reverse, and the buttons are what moves: the first
-// widens into the capsule of the tabs, the last grows into the search circle, and the bar's own drawing takes over
-// as they arrive, so the circles read as the bar opening out rather than one thing replaced by another.
+// Two free-moving glyph views hosted above both the system tab bar and the glass dock container so
+// the left (active) and right (Search) icons physically glide between their exact UITabBar icon positions
+// and the two minimized circles without ever being clipped, deleted, or recreated.
+static NSArray<UIImageView *> *travelGlyphs(UIView *stockBar, UIView *host) {
+    NSArray<UIImageView *> *glyphs = objc_getAssociatedObject(stockBar, &kTravelGlyphsKey);
+    if (!glyphs) {
+        UIImageView *left = [UIImageView new];
+        UIImageView *right = [UIImageView new];
+        for (UIImageView *g in @[left, right]) {
+            g.contentMode = UIViewContentModeCenter;
+            g.userInteractionEnabled = NO;
+            g.hidden = YES;
+            g.alpha = 0;
+        }
+        glyphs = @[left, right];
+        objc_setAssociatedObject(stockBar, &kTravelGlyphsKey, glyphs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    for (UIImageView *g in glyphs) {
+        if (g.superview != host) [host addSubview:g];
+        else [host bringSubviewToFront:g];
+    }
+    return glyphs;
+}
+
+// Finds the exact pixel center of a tab's real UIImageView inside the system UITabBar (in host coords).
+static CGPoint barIconCenter(SGRSystemTabBar *bar, UIView *source, UIView *host, CGRect pillInHost) {
+    NSArray<UIView *> *sources = bar.sources;
+    NSUInteger idx = source ? [sources indexOfObject:source] : NSNotFound;
+    if (idx != NSNotFound && idx < bar.items.count) {
+        UITabBarItem *item = bar.items[idx];
+        __block UIImageView *match = nil;
+        SGForEachView(bar, ^(UIView *v) {
+            if (match || ![v isKindOfClass:UIImageView.class] || v.bounds.size.width < 10) return;
+            UIImage *img = ((UIImageView *)v).image;
+            if (img && (img == item.image || img == item.selectedImage)) match = (UIImageView *)v;
+        });
+        if (match) {
+            CGRect r = [host convertRect:match.bounds fromView:match];
+            return CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
+        }
+    }
+    CGFloat slot = (idx != NSNotFound && sources.count > 0) ? ((CGFloat)idx + 0.5) / (CGFloat)sources.count : 0.5;
+    BOOL hideLabels = SGFlag(SGRKeyNavbarHideLabels, YES);
+    return CGPointMake(CGRectGetMinX(pillInHost) + CGRectGetWidth(pillInHost) * slot,
+                       CGRectGetMidY(pillInHost) - (hideLabels ? 0 : 8));
+}
+
+// Minimizing gathers the bar into its two ends; expanding is the reverse, and both side icons physically
+// glide between their exact centers in the system tab bar and the two minimized glass circles.
 static void applyMinimized(UIView *stockBar, BOOL animated) {
     UIView *host = objc_getAssociatedObject(stockBar, &kHostKey);
     SGRSystemTabBar *bar = objc_getAssociatedObject(stockBar, &kBarKey);
@@ -537,55 +583,71 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     CGRect circle0 = circles[0], circle1 = circles[1];
     CGRect shape0 = shapes[0], shape1 = shapes[1];
     NSArray<SGRDockButton *> *buttons = dockButtons(stockBar);
+    NSArray<UIImageView *> *travel = travelGlyphs(stockBar, host);
     BOOL hasRight = ((SGRSystemTabBar *)bar).sources.count >= 2;
     bar.userInteractionEnabled = !minimized;
     for (SGRDockButton *button in buttons) button.userInteractionEnabled = minimized;
     SGRDockNowPlayingCard(minimized, row, glassHost ?: host, animated);
 
-    // Compute each dock button's exact slot X inside the system UITabBar's pill so its icon glides
-    // pixel-accurately from its real tab position to the minimized circle and back (never disappearing).
-    NSArray<UIView *> *sources = ((SGRSystemTabBar *)bar).sources;
-    CGFloat pillWidth = CGRectGetMaxX(shape1) - CGRectGetMinX(shape0);
-    CGFloat leftTabX = -1;
-    NSUInteger leftIdx = buttons[0].source ? [sources indexOfObject:buttons[0].source] : NSNotFound;
-    if (leftIdx != NSNotFound && sources.count > 0 && pillWidth > 0) {
-        leftTabX = pillWidth * ((CGFloat)leftIdx + 0.5) / (CGFloat)sources.count;
+    // Measure exact unscaled icon centers inside the system UITabBar and circle centers in `host`.
+    CGRect pillInHost = pillIn(host, bar);
+    CGAffineTransform savedBarTransform = bar.transform;
+    if (!CGAffineTransformIsIdentity(savedBarTransform)) {
+        [UIView performWithoutAnimation:^{ bar.transform = CGAffineTransformIdentity; }];
     }
-    BOOL rightNearEnd = NO;
-    NSUInteger rightIdx = buttons[1].source ? [sources indexOfObject:buttons[1].source] : NSNotFound;
-    if (rightIdx != NSNotFound && sources.count > 0 && rightIdx == sources.count - 1) {
-        rightNearEnd = YES;
+    CGPoint barCenter0 = barIconCenter(bar, buttons[0].source, host, pillInHost);
+    CGPoint barCenter1 = hasRight ? barIconCenter(bar, buttons[1].source, host, pillInHost) : barCenter0;
+    if (!CGAffineTransformIsIdentity(savedBarTransform)) {
+        [UIView performWithoutAnimation:^{ bar.transform = savedBarTransform; }];
     }
+    CGRect circle0InHost = glassHost ? [host convertRect:circle0 fromView:glassHost] : circle0;
+    CGRect circle1InHost = glassHost ? [host convertRect:circle1 fromView:glassHost] : circle1;
+    CGPoint dockCenter0 = CGPointMake(CGRectGetMidX(circle0InHost), CGRectGetMidY(circle0InHost));
+    CGPoint dockCenter1 = CGPointMake(CGRectGetMidX(circle1InHost), CGRectGetMidY(circle1InHost));
+
+    void (^syncTravelImages)(void) = ^{
+        for (NSUInteger i = 0; i < 2; i++) {
+            UIImageView *g = travel[i];
+            SGRDockButton *b = buttons[i];
+            g.image = b.glyph.image;
+            g.tintColor = b.glyph.tintColor;
+            g.bounds = CGRectMake(0, 0, kDockSize, kDockSize);
+        }
+    };
 
     void (^move)(void) = ^{
-        bar.transform = minimized ? CGAffineTransformMakeScale(0.94, 0.94) : CGAffineTransformIdentity;
+        bar.transform = minimized ? CGAffineTransformMakeScale(0.95, 0.95) : CGAffineTransformIdentity;
         for (NSUInteger i = 0; i < 2; i++) {
             SGRDockButton *button = buttons[i];
-            if (i == 0) {
-                button.useCustomGlyphX = !minimized && leftTabX >= 0;
-                if (button.useCustomGlyphX) button.customGlyphX = leftTabX;
-            }
+            button.useCustomGlyphX = NO;
             place(button, minimized ? (i == 0 ? circle0 : circle1) : (i == 0 ? shape0 : shape1));
             [button layoutIfNeeded];
         }
+        travel[0].center = minimized ? dockCenter0 : barCenter0;
+        if (hasRight) travel[1].center = minimized ? dockCenter1 : barCenter1;
     };
-    // Keep icons visible as the glass morphs: left active icon stays 100% solid at its real tab slot.
     void (^start)(void) = ^{
+        syncTravelImages();
         if (!minimized && bar.alpha < 0.01) {
-            bar.transform = CGAffineTransformMakeScale(0.93, 0.95);
+            bar.transform = CGAffineTransformMakeScale(0.95, 0.96);
         }
         for (NSUInteger i = 0; i < 2; i++) {
             SGRDockButton *button = buttons[i];
-            button.hidden = (i == 1 && !hasRight);
-            if (button.alpha > 0.01) continue;
-            if (i == 0) {
-                button.useCustomGlyphX = minimized && leftTabX >= 0;
-                if (button.useCustomGlyphX) button.customGlyphX = leftTabX;
+            BOOL enabled = (i == 0 || hasRight);
+            button.hidden = !enabled;
+            // Hand the glyph over to the free-moving travel layer for the duration of the morph.
+            button.glyph.alpha = 0;
+            if (button.alpha <= 0.01) {
+                place(button, minimized ? (i == 0 ? shape0 : shape1) : (i == 0 ? circle0 : circle1));
+                button.alpha = 1;
+                [button layoutIfNeeded];
             }
-            place(button, minimized ? (i == 0 ? shape0 : shape1) : (i == 0 ? circle0 : circle1));
-            button.alpha = 1;
-            button.glyph.alpha = (i == 0 || !minimized || rightNearEnd) ? 1 : 0;
-            [button layoutIfNeeded];
+            UIImageView *g = travel[i];
+            g.hidden = !enabled;
+            if (g.alpha <= 0.01) {
+                g.center = minimized ? (i == 0 ? barCenter0 : barCenter1) : (i == 0 ? dockCenter0 : dockCenter1);
+                g.alpha = 1;
+            }
         }
     };
     void (^settle)(void) = ^{
@@ -597,6 +659,9 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             button.alpha = minimized ? 1 : 0;
             button.glyph.alpha = minimized ? 1 : 0;
             button.hidden = !minimized || (i == 1 && !hasRight);
+            UIImageView *g = travel[i];
+            g.alpha = 0;
+            g.hidden = YES;
         }
     };
     BOOL reduced = UIAccessibilityIsReduceMotionEnabled();
@@ -620,28 +685,25 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         }
     }];
 
-    // Apple Music choreography (0.30s):
-    // - Minimizing: other tab labels soften out over 0..35% while active icon stays solid and glides into left circle;
-    //   right circle icon blooms cleanly over 10..50%.
-    // - Expanding: full bar blooms in EARLY (22..68%) while glyphs glide back to their slots — ZERO empty bar!
+    // Smooth Apple Music choreography (0.30s):
+    // - Both side icons (active tab + Search) stay 100% solid while physically gliding between their real
+    //   UITabBar positions and the minimized circles — never deleted and recreated!
+    // - On expand: full bar blooms in smoothly (30..72%) as the gliding icons land pixel-for-pixel onto their
+    //   real slots, then the travel glyphs and morphing glass dissolve seamlessly (62..88%).
     UIViewPropertyAnimator *fade = [[UIViewPropertyAnimator alloc] initWithDuration:kDockSpringDuration curve:UIViewAnimationCurveEaseInOut animations:^{
         [UIView animateKeyframesWithDuration:0 delay:0 options:0 animations:^{
             if (minimized) {
-                [UIView addKeyframeWithRelativeStartTime:0.0 relativeDuration:0.35 animations:^{
+                [UIView addKeyframeWithRelativeStartTime:0.0 relativeDuration:0.32 animations:^{
                     bar.alpha = 0;
                     for (SGRDockButton *button in buttons) button.alpha = 1;
-                }];
-                [UIView addKeyframeWithRelativeStartTime:0.10 relativeDuration:0.40 animations:^{
-                    for (SGRDockButton *button in buttons) button.glyph.alpha = 1;
+                    for (UIImageView *g in travel) g.alpha = 1;
                 }];
             } else {
-                [UIView addKeyframeWithRelativeStartTime:0.22 relativeDuration:0.46 animations:^{
+                [UIView addKeyframeWithRelativeStartTime:0.30 relativeDuration:0.42 animations:^{
                     bar.alpha = 1;
                 }];
-                [UIView addKeyframeWithRelativeStartTime:0.42 relativeDuration:0.30 animations:^{
-                    for (SGRDockButton *button in buttons) button.glyph.alpha = 0;
-                }];
-                [UIView addKeyframeWithRelativeStartTime:0.55 relativeDuration:0.32 animations:^{
+                [UIView addKeyframeWithRelativeStartTime:0.60 relativeDuration:0.28 animations:^{
+                    for (UIImageView *g in travel) g.alpha = 0;
                     for (SGRDockButton *button in buttons) button.alpha = 0;
                 }];
             }
