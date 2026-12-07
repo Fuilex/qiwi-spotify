@@ -625,6 +625,11 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     BOOL hasRight = ((SGRSystemTabBar *)bar).sources.count >= 2;
     bar.userInteractionEnabled = !minimized;
     for (SGRDockButton *button in buttons) button.userInteractionEnabled = minimized;
+    BOOL reduced = UIAccessibilityIsReduceMotionEnabled();
+    BOOL willAnimate = animated && !reduced;
+    // Mark animating BEFORE calling SGRDockNowPlayingCard / [CATransaction flush] so re-entrant
+    // TabBarView layout passes inside syncBar() cannot teleport the buttons or mini-player mid-setup!
+    sg_barAnimating = willAnimate;
     SGRDockNowPlayingCard(minimized, row, glassHost ?: host, animated);
 
     // Measure exact icon centers inside the unscaled system UITabBar and circle centers in `host`.
@@ -700,15 +705,13 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             g.hidden = YES;
         }
     };
-    BOOL reduced = UIAccessibilityIsReduceMotionEnabled();
-    if (!animated || reduced) {
+    if (!willAnimate) {
         [UIView performWithoutAnimation:^{ start(); move(); settle(); }];
         return;
     }
     [UIView performWithoutAnimation:start];
-    // Flush the start state to CoreAnimation BEFORE scheduling delayed fades so 0->1->0 never collapses!
+    // Flush the start state to CoreAnimation BEFORE starting the spring!
     [CATransaction flush];
-    sg_barAnimating = YES;
 
     UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithMass:kDockSpringMass
                                                                             stiffness:kDockSpringStiffness
@@ -754,6 +757,8 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         }
     } else {
         // Right droplet merges into buttons[0] inside UIGlassContainerEffect while expanding.
+        // `buttons[0]` and `travel` stay live through the entire spring settle, then `settle()` in
+        // `morph` completion performs an atomic 1-frame handoff to `bar` at 0 velocity (zero jump, zero flash!).
         if (hasRight) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (generation != sg_barAnimGeneration) return;
@@ -762,16 +767,6 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
                 } completion:nil];
             });
         }
-        // Atomic 1-frame handoff once `buttons[0]` reaches `fullPill`: swap `bar` in and `buttons[0]` + `travel` out
-        // in the exact same transaction — zero dark blackout (0 glass) and zero bright white flash (2 stacked glass).
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.29 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (generation != sg_barAnimGeneration) return;
-            [UIView performWithoutAnimation:^{
-                bar.alpha = 1;
-                buttons[0].alpha = 0;
-                for (UIImageView *g in travel) g.alpha = 0;
-            }];
-        });
     }
 
     sg_barAnimator = morph;

@@ -715,14 +715,11 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot) {
             }
             NSString *titleText = titleLabel.text ?: @"";
             NSString *subText = subLabel.text ?: @"";
-            NSString *artistName = SGPlayerState().track.artistName ?: @"";
-            BOOL isDeviceRow = NO;
-            if (subText.length) {
-                BOOL topHasSeparator = [titleText containsString:@"•"] || [titleText containsString:@"·"];
-                BOOL subMatchesArtist = artistName.length && ([subText isEqualToString:artistName]
-                    || [subText containsString:artistName] || [artistName containsString:subText]);
-                isDeviceRow = topHasSeparator || !subMatchesArtist;
-            }
+            // Spotify ONLY puts a Bluetooth/Connect device name on Line 2 when Line 1 combines
+            // "Title • Artist" with a bullet separator. Requiring `topHasSeparator` prevents badges
+            // like "Live" / "Lyrics" from ever being mistaken for a Bluetooth device.
+            BOOL topHasSeparator = [titleText containsString:@"•"] || [titleText containsString:@"·"];
+            BOOL isDeviceRow = topHasSeparator && subLabel && subText.length > 0 && subLabel.bounds.size.width > 20;
             if (isDeviceRow) {
                 sg_cardDeviceName = [subText copy];
                 sg_cardDeviceColor = resolvedBrightColor(subLabel) ?: SGRAccent();
@@ -806,8 +803,10 @@ static void applyDock(BOOL animated) {
         [UIView performWithoutAnimation:settle];
         return;
     }
-    [CATransaction flush];
+    // Mark animating BEFORE [CATransaction flush] so any re-entrant non-animated layout pass
+    // triggered by flush cannot cancel/teleport the collapse animation!
     sg_dockAnimating = YES;
+    [CATransaction flush];
 
     // Physical Apple Music Liquid Glass spring (ζ ≈ 0.726, silky ~2.5pt elastic settle) staggered by 25ms
     // behind the dock bar so the dock clears/opens first and the mini player follows like real liquid choreography!
@@ -829,18 +828,8 @@ static void applyDock(BOOL animated) {
         }
     }];
 
-    if (!docked) {
-        // Atomic 1-frame handoff once `mini` arrives at `card`: swap `view` in and `mini` out in the exact same
-        // transaction — zero dark blackout (0 glass) and zero bright white flash (2 stacked glass).
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.31 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (generation != sg_dockAnimGeneration) return;
-            [UIView performWithoutAnimation:^{
-                view.alpha = 1;
-                mini.alpha = 0;
-            }];
-        });
-    }
-
+    // On expand, `mini` animates all the way to `card` (exact cover & text match) and `settle()` in `morph`
+    // completion performs the atomic 1-frame handoff to `view` at 0 velocity — zero jump, zero flash!
     sg_dockAnimator = morph;
     if (wasAnimating) {
         // Mid-flight reversal starts immediately with zero stagger so direction flips feel instantaneous.
