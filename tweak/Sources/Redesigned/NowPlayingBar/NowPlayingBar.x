@@ -745,9 +745,13 @@ static void applyDock(BOOL animated) {
     [CATransaction flush];
     sg_dockAnimating = YES;
 
-    // Exact same 0.34s / 0.88 spring as TabBar.x so the mini player glides in lockstep with the dock buttons.
-    UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithDampingRatio:0.88];
-    UIViewPropertyAnimator *morph = [[UIViewPropertyAnimator alloc] initWithDuration:0.34 timingParameters:spring];
+    // Physical Apple Music Liquid Glass spring (ζ ≈ 0.726, silky ~2.5pt elastic settle) staggered by 25ms
+    // behind the dock bar so the dock clears/opens first and the mini player follows like real liquid choreography!
+    UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithMass:1.0
+                                                                            stiffness:240.0
+                                                                              damping:22.5
+                                                                      initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *morph = [[UIViewPropertyAnimator alloc] initWithDuration:0 timingParameters:spring];
     [morph addAnimations:^{
         placeMini(mini, target);
         [mini layoutIfNeeded];
@@ -763,30 +767,35 @@ static void applyDock(BOOL animated) {
 
     UIViewAnimationOptions curveOpt = UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseInOut;
     if (docked) {
-        // `mini` is already opaque at `card` with pixel-matched cover & text; hide `view` underneath without ghosting.
-        [UIView animateWithDuration:0.045 delay:0 options:curveOpt animations:^{
+        // `mini` is already opaque at `card` with exact Spotify fonts & cover; hide `view` cleanly as the pill launches.
+        [UIView animateWithDuration:0.05 delay:0 options:curveOpt animations:^{
             mini.alpha = 1;
             view.alpha = 0;
         } completion:nil];
     } else {
-        // IMPORTANT (iOS 26 UIGlassContainerEffect): schedule via generation-guarded dispatch_after so mini.alpha
-        // stays 1.0 on the model layer until `view` is completely opaque (1.0) underneath — zero 60ms glass blackout!
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.17 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        // Zero-blackout staggered handoff: bring `view` to alpha 1 underneath `mini` as `mini` nears `card`,
+        // then smoothly dissolve `mini` once `view` is already 100% opaque.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (generation != sg_dockAnimGeneration) return;
-            [UIView animateWithDuration:0.09 delay:0 options:curveOpt animations:^{
+            [UIView animateWithDuration:0.10 delay:0 options:curveOpt animations:^{
                 view.alpha = 1;
             } completion:nil];
         });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.26 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.32 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (generation != sg_dockAnimGeneration) return;
-            [UIView animateWithDuration:0.07 delay:0 options:curveOpt animations:^{
+            [UIView animateWithDuration:0.08 delay:0 options:curveOpt animations:^{
                 mini.alpha = 0;
             } completion:nil];
         });
     }
 
     sg_dockAnimator = morph;
-    [morph startAnimation];
+    if (wasAnimating) {
+        // Mid-flight reversal starts immediately with zero stagger so direction flips feel instantaneous.
+        [morph startAnimation];
+    } else {
+        [morph startAnimationAfterDelay:0.025];
+    }
 }
 
 void SGRDockNowPlayingCard(BOOL docked, CGRect row, UIView *host, BOOL animated) {

@@ -281,8 +281,8 @@ static void forwardTap(UIView *item) {
 #pragma mark - the two round buttons
 
 static const CGFloat kDockSize = 48, kDockGap = 8, kDockContainerTopPad = 120;
-static const NSTimeInterval kDockSpringDuration = 0.34;
-static const CGFloat kDockSpringDamping = 0.88;
+// Physical Apple Music iOS 26 Liquid Glass spring (ζ ≈ 0.747, ~3% silky organic elastic settle).
+static const CGFloat kDockSpringMass = 1.0, kDockSpringStiffness = 280.0, kDockSpringDampingVal = 25.0;
 static UIViewPropertyAnimator *sg_barAnimator;
 static BOOL sg_barAnimating;
 static NSUInteger sg_barAnimGeneration;
@@ -448,9 +448,10 @@ static CGRect layoutDock(UIView *stockBar, UIView *host, UITabBar *bar, CGRect c
     CGRect left = CGRectMake(CGRectGetMinX(pill), middle - kDockSize / 2, kDockSize, kDockSize);
     CGRect right = CGRectOffset(left, CGRectGetMaxX(pill) - CGRectGetMinX(pill) - kDockSize, 0);
     // Expanded shape0 spans the FULL pill width so it matches the system UITabBar 1:1 with zero hourglass pinch;
-    // buttons[1] dissolves out as buttons[0] absorbs it on expand (and pinches off on minimize) so no inner ring shows.
-    CGFloat full = pill.size.height;
-    CGRect fullRight = CGRectMake(CGRectGetMaxX(pill) - full, CGRectGetMinY(pill), full, full);
+    // shape1 is a horizontally stretched liquid droplet (76x56) at the right end of `pill`, creating Apple Music's
+    // signature elastic droplet pinch-off on minimize and liquid reach-in merge on expand inside UIGlassContainerEffect.
+    CGFloat dropletW = MIN(76, pill.size.width * 0.25), dropletH = MIN(56, pill.size.height);
+    CGRect fullRight = CGRectMake(CGRectGetMaxX(pill) - dropletW, middle - dropletH / 2, dropletW, dropletH);
     CGRect fullPill = pill;
 
     CGRect leftInGlass = [glassHost convertRect:left fromView:host];
@@ -689,6 +690,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             button.glyph.alpha = (minimized && (i == 0 || hasRight)) ? 1 : 0;
             button.hidden = !minimized || (i == 1 && !hasRight);
             UIImageView *g = travel[i];
+            g.transform = CGAffineTransformIdentity;
             g.alpha = 0;
             g.hidden = YES;
         }
@@ -703,8 +705,11 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     [CATransaction flush];
     sg_barAnimating = YES;
 
-    UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithDampingRatio:kDockSpringDamping];
-    UIViewPropertyAnimator *morph = [[UIViewPropertyAnimator alloc] initWithDuration:kDockSpringDuration timingParameters:spring];
+    UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithMass:kDockSpringMass
+                                                                            stiffness:kDockSpringStiffness
+                                                                              damping:kDockSpringDampingVal
+                                                                      initialVelocity:CGVectorMake(0, 0)];
+    UIViewPropertyAnimator *morph = [[UIViewPropertyAnimator alloc] initWithDuration:0 timingParameters:spring];
     [morph addAnimations:move];
     [morph addCompletion:^(UIViewAnimatingPosition finalPosition) {
         if (generation != sg_barAnimGeneration) return;
@@ -715,45 +720,59 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         }
     }];
 
+    // Subtle organic mid-flight breath on the gliding side icons (1.0 -> 1.07 -> 1.0) so they feel weightless & alive.
+    for (NSUInteger i = 0; i < 2; i++) {
+        if (i == 1 && !hasRight) continue;
+        UIImageView *g = travel[i];
+        [UIView animateWithDuration:0.13 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+            g.transform = CGAffineTransformMakeScale(1.07, 1.07);
+        } completion:^(BOOL finished) {
+            if (generation != sg_barAnimGeneration) return;
+            [UIView animateWithDuration:0.22 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0
+                                options:UIViewAnimationOptionAllowUserInteraction animations:^{
+                g.transform = CGAffineTransformIdentity;
+            } completion:nil];
+        }];
+    }
+
     UIViewAnimationOptions curveOpt = UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseInOut;
     if (minimized) {
-        // Hide the full UITabBar quickly (55ms) with no scale shift so travel[0]/[1] take over cleanly with zero double-icon.
-        [UIView animateWithDuration:0.055 delay:0 options:curveOpt animations:^{
+        // Hide the full UITabBar quickly (60ms) with no scale shift so travel[0]/[1] take over cleanly with zero double-icon.
+        [UIView animateWithDuration:0.06 delay:0 options:curveOpt animations:^{
             bar.alpha = 0;
             buttons[0].alpha = 1;
             travel[0].alpha = 1;
             if (hasRight) travel[1].alpha = 1;
         } completion:nil];
-        // Right glass circle pinches into view smoothly as buttons[0]'s right edge pulls left past it.
+        // Right glass droplet pinches into view smoothly as buttons[0]'s right edge pulls left past it.
         if (hasRight) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.03 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (generation != sg_barAnimGeneration) return;
-                [UIView animateWithDuration:0.13 delay:0 options:curveOpt animations:^{
+                [UIView animateWithDuration:0.12 delay:0 options:curveOpt animations:^{
                     buttons[1].alpha = 1;
                 } completion:nil];
             });
         }
     } else {
-        // IMPORTANT (iOS 26 UIGlassContainerEffect): never set buttons[0].alpha = 0 at t=0 via UIView delay,
-        // because iOS 26's glass container checks model-layer alpha on sibling updates and kills the glass early!
-        // Schedule each phase via generation-guarded dispatch_after so model alpha stays 1.0 until bar is opaque.
+        // IMPORTANT (iOS 26 UIGlassContainerEffect): schedule via generation-guarded dispatch_after so model alpha
+        // stays 1.0 on buttons[0] until `bar` is fully opaque underneath — zero glass blackout!
         if (hasRight) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.03 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (generation != sg_barAnimGeneration) return;
-                [UIView animateWithDuration:0.11 delay:0 options:curveOpt animations:^{
+                [UIView animateWithDuration:0.12 delay:0 options:curveOpt animations:^{
                     buttons[1].alpha = 0;
                 } completion:nil];
             });
         }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.19 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (generation != sg_barAnimGeneration) return;
-            [UIView animateWithDuration:0.10 delay:0 options:curveOpt animations:^{
+            [UIView animateWithDuration:0.11 delay:0 options:curveOpt animations:^{
                 bar.alpha = 1;
             } completion:nil];
         });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.26 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (generation != sg_barAnimGeneration) return;
-            [UIView animateWithDuration:0.07 delay:0 options:curveOpt animations:^{
+            [UIView animateWithDuration:0.08 delay:0 options:curveOpt animations:^{
                 buttons[0].alpha = 0;
                 for (UIImageView *g in travel) g.alpha = 0;
             } completion:nil];

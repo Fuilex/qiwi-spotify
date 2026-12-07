@@ -24,21 +24,38 @@ static BOOL inContainer(UIView *view) {
 }
 
 static void scrolled(UIScrollView *scrollView) {
-    if ((!scrollView.isTracking && !scrollView.isDecelerating) || scrollView == sg_other || !scrollView.window) return;
+    if (scrollView == sg_other || !scrollView.window) return;
     // Nothing playing: the pill has nothing to show, so the bar is never minimized (one already minimized can come back).
     if (!SGRTabBarMinimized() && !SGRNowPlayingAvailable()) return;
     UIEdgeInsets inset = scrollView.adjustedContentInset;
     CGFloat top = -inset.top, bottom = scrollView.contentSize.height + inset.bottom - scrollView.bounds.size.height;
+    CGFloat offset = scrollView.contentOffset.y;
+
+    // Status-bar tap or programmatic scroll-to-top always expands the bar (even when not tracking/decelerating).
+    if (!scrollView.isTracking && !scrollView.isDecelerating) {
+        if (scrollView == sg_page && SGRTabBarMinimized() && offset <= top + 10) {
+            sg_track = (SGRMinimizeTrack){offset, false};
+            SGRSetTabBarMinimized(NO, YES);
+        }
+        return;
+    }
+
     // Ignore horizontal shelves, carousels, and short nested scroll views before touching sg_page/sg_track.
     if (bottom - top < kSGRMinimizeRange) return;
     if (scrollView.bounds.size.height < scrollView.window.bounds.size.height * 0.45) return;
-    CGFloat offset = scrollView.contentOffset.y;
     if (scrollView != sg_page) {
         if (!inContainer(scrollView)) {
             sg_other = scrollView;
             return;
         }
         sg_page = scrollView;
+        // Landing at the top of a newly opened page expands the dock bar like Apple Music.
+        if (SGRTabBarMinimized() && offset <= top + 12) {
+            sg_track = (SGRMinimizeTrack){offset, false};
+            sg_waitForTouch = NO;
+            SGRSetTabBarMinimized(NO, YES);
+            return;
+        }
         sg_track = (SGRMinimizeTrack){offset, SGRTabBarMinimized()};
     }
     // The bar changed some other way (a tab, the player): the scroll counts from here.
@@ -47,6 +64,17 @@ static void scrolled(UIScrollView *scrollView) {
         sg_waitForTouch = YES;
     }
     if (scrollView.isTracking) sg_waitForTouch = NO;
+
+    // Fast upward flick expands immediately like Apple Music without waiting for full travel distance.
+    if (SGRTabBarMinimized() && scrollView.isTracking) {
+        CGFloat velocityY = [scrollView.panGestureRecognizer velocityInView:scrollView].y;
+        if (velocityY > 420 && offset < bottom - 4) {
+            sg_track = (SGRMinimizeTrack){offset, false};
+            SGRSetTabBarMinimized(NO, YES);
+            return;
+        }
+    }
+
     BOOL minimized = SGRMinimizeStep(&sg_track, offset, top, bottom);
     if (minimized == SGRTabBarMinimized() || (minimized && !SGEnabled(SGRKeyNavbarMinimize))) return;
     if (minimized && sg_waitForTouch) return;
