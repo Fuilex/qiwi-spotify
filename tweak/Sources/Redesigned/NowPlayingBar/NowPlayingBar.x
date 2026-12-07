@@ -33,7 +33,8 @@ static NSUInteger sg_dockAnimGeneration;
 static CGFloat sg_cardCoverX = 6, sg_cardCoverSide = 40, sg_cardTextLeft = 56;
 static CGFloat sg_cardTitleY = -1, sg_cardTitleH = 17, sg_cardArtistY = -1, sg_cardArtistH = 15;
 static UIFont *sg_cardTitleFont, *sg_cardArtistFont;
-static UIColor *sg_cardTitleColor, *sg_cardArtistColor;
+static NSString *sg_cardDeviceName;
+static UIColor *sg_cardDeviceColor;
 static CGFloat sg_cardRefWidth = 366, sg_pillRefWidth = 246;
 
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) {
@@ -301,6 +302,7 @@ static void togglePlayback(void);
 
 @implementation SGRMiniPlayer {
     NSString *_marqueeKey;
+    NSString *_renderKey;
 }
 
 - (instancetype)init {
@@ -377,9 +379,7 @@ static void togglePlayback(void);
     CGFloat left = dockedLeft + (sg_cardTextLeft - dockedLeft) * expandT;
     CGFloat textWidth = MAX(0, CGRectGetMinX(_toggle.frame) - kPillGap - left);
     if (sg_cardTitleFont && ![_title.font isEqual:sg_cardTitleFont]) _title.font = sg_cardTitleFont;
-    if (sg_cardTitleColor && ![_title.textColor isEqual:sg_cardTitleColor]) _title.textColor = sg_cardTitleColor;
     if (sg_cardArtistFont && ![_artist.font isEqual:sg_cardArtistFont]) _artist.font = sg_cardArtistFont;
-    if (sg_cardArtistColor && ![_artist.textColor isEqual:sg_cardArtistColor]) _artist.textColor = sg_cardArtistColor;
     if (_artist.text.length) {
         CGFloat dockedTitleH = 17, dockedArtistH = 15, dockedTotal = dockedTitleH + dockedArtistH;
         CGFloat dockedTopY = (bounds.size.height - dockedTotal) / 2;
@@ -465,18 +465,36 @@ static const CGFloat kMarqueeSpeed = 32, kMarqueePause = 1.4, kMarqueeFade = 18;
 }
 
 - (void)showTitle:(NSString *)title artist:(NSString *)artist cover:(UIImage *)cover paused:(BOOL)paused {
-    BOOL needsLayout = NO;
-    if (title.length && ![_title.text isEqualToString:title]) {
-        _title.text = title;
-        needsLayout = YES;
-    }
+    NSString *titleText = title ?: @"";
     NSString *artistText = artist ?: @"";
-    if (![_artist.text ?: @"" isEqualToString:artistText]) {
-        _artist.text = artistText;
-        needsLayout = YES;
+    NSString *deviceText = sg_cardDeviceName ?: @"";
+    NSString *renderKey = [NSString stringWithFormat:@"%@|%@|%@", titleText, artistText, deviceText];
+    if (![renderKey isEqualToString:_renderKey]) {
+        _renderKey = renderKey;
+        UIFont *titleFont = sg_cardTitleFont ?: _title.font;
+        UIColor *muted = [UIColor colorWithWhite:1 alpha:0.68];
+        if (deviceText.length) {
+            // Bluetooth / Spotify Connect active: mirror Spotify's exact 2-line card layout so
+            // Line 1 ("Title • Artist") and Line 2 (green device name) morph 1:1 with zero jump.
+            NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:titleText
+                attributes:@{NSFontAttributeName: titleFont, NSForegroundColorAttributeName: UIColor.whiteColor}];
+            if (artistText.length) {
+                [attr appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@" • %@", artistText]
+                    attributes:@{NSFontAttributeName: titleFont, NSForegroundColorAttributeName: muted}]];
+            }
+            _title.attributedText = attr;
+            _artist.text = deviceText;
+            _artist.textColor = sg_cardDeviceColor ?: SGRAccent();
+        } else {
+            _title.attributedText = nil;
+            _title.text = titleText;
+            _title.textColor = UIColor.whiteColor;
+            _artist.text = artistText;
+            _artist.textColor = muted;
+        }
+        [self setNeedsLayout];
     }
-    if (needsLayout) [self setNeedsLayout];
-    _open.accessibilityLabel = artistText.length ? [NSString stringWithFormat:@"%@, %@", _title.text ?: @"", artistText] : _title.text;
+    _open.accessibilityLabel = artistText.length ? [NSString stringWithFormat:@"%@, %@", titleText, artistText] : titleText;
     if (_cover.image != cover) _cover.image = cover;
     if (_paused != paused) {
         // The glyph swaps in place, so the button does not jump while the track goes on.
@@ -537,9 +555,12 @@ BOOL SGRNowPlayingAvailable(void) {
     return hasTrack();
 }
 
+static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot);
+
 static void refreshMini(void) {
     SGRMiniPlayer *mini = sg_mini;
     if (!mini) return;
+    if (sg_cardGlass) syncCardMetrics(sg_cardGlass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot);
     SPTPlayerState *state = SGPlayerState();
     SPTPlayerTrack *track = state.track;
     NSString *title = track.trackTitle;
@@ -628,6 +649,27 @@ static void freezeDockAlpha(UIView *view) {
     view.alpha = liveAlpha;
 }
 
+static UIColor *resolvedBrightColor(UILabel *label) {
+    if (!label) return nil;
+    UIColor *raw = nil;
+    if (label.attributedText.length) {
+        raw = [label.attributedText attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL];
+    }
+    if (!raw) raw = label.textColor;
+    if (!raw) return nil;
+    UITraitCollection *dark = [UITraitCollection traitCollectionWithUserInterfaceStyle:UIUserInterfaceStyleDark];
+    UIColor *resolved = [raw resolvedColorWithTraitCollection:dark];
+    CGFloat h = 0, s = 0, b = 0, a = 0;
+    if ([resolved getHue:&h saturation:&s brightness:&b alpha:&a]) {
+        return (b >= 0.25 && a >= 0.3) ? resolved : nil;
+    }
+    CGFloat w = 0;
+    if ([resolved getWhite:&w alpha:&a]) {
+        return (w >= 0.25 && a >= 0.3) ? resolved : nil;
+    }
+    return nil;
+}
+
 static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot) {
     if (!glass || glass.bounds.size.width < 100) return;
     sg_cardRefWidth = glass.bounds.size.width;
@@ -660,16 +702,33 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot) {
             sg_cardTitleY = tr.origin.y;
             sg_cardTitleH = tr.size.height;
             if (titleLabel.font) sg_cardTitleFont = titleLabel.font;
-            if (titleLabel.textColor) sg_cardTitleColor = titleLabel.textColor;
+            UILabel *subLabel = nil;
             for (UILabel *l in labels) {
                 CGRect ar = [glass convertRect:l.bounds fromView:l];
                 if (ar.origin.y > tr.origin.y + 6) {
                     sg_cardArtistY = ar.origin.y;
                     sg_cardArtistH = ar.size.height;
                     if (l.font) sg_cardArtistFont = l.font;
-                    if (l.textColor) sg_cardArtistColor = l.textColor;
+                    subLabel = l;
                     break;
                 }
+            }
+            NSString *titleText = titleLabel.text ?: @"";
+            NSString *subText = subLabel.text ?: @"";
+            NSString *artistName = SGPlayerState().track.artistName ?: @"";
+            BOOL isDeviceRow = NO;
+            if (subText.length) {
+                BOOL topHasSeparator = [titleText containsString:@"•"] || [titleText containsString:@"·"];
+                BOOL subMatchesArtist = artistName.length && ([subText isEqualToString:artistName]
+                    || [subText containsString:artistName] || [artistName containsString:subText]);
+                isDeviceRow = topHasSeparator || !subMatchesArtist;
+            }
+            if (isDeviceRow) {
+                sg_cardDeviceName = [subText copy];
+                sg_cardDeviceColor = resolvedBrightColor(subLabel) ?: SGRAccent();
+            } else {
+                sg_cardDeviceName = nil;
+                sg_cardDeviceColor = nil;
             }
         }
     }
@@ -687,10 +746,10 @@ static void applyDock(BOOL animated) {
     SGRMiniPlayer *mini = miniPlayer();
     if (mini.superview != host) [host addSubview:mini];
     else if (host.subviews.lastObject != mini) [host bringSubviewToFront:mini];
-    refreshMini();
 
     view.transform = CGAffineTransformIdentity;
     syncCardMetrics(glass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot);
+    refreshMini();
     CGRect card = [host convertRect:glass.bounds fromView:glass];
     CGRect row = [host convertRect:sg_dockRow fromView:nil];
     if (row.size.width > 80) sg_pillRefWidth = row.size.width;
