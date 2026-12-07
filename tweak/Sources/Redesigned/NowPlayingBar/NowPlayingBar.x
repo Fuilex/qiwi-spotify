@@ -205,29 +205,40 @@ static void restyleCardContent(UIView *card) {
         NSDictionary *metadata = [track.metadata isKindOfClass:NSDictionary.class] ? track.metadata : nil;
         NSString *albumURI = [metadata[@"album_uri"] isKindOfClass:NSString.class] ? metadata[@"album_uri"] : nil;
         NSDictionary *edit = SGTrackEditFor(SGURIString(track.URI), albumURI);
-        NSString *titleText = [edit[@"title"] isKindOfClass:NSString.class] && ((NSString *)edit[@"title"]).length ? edit[@"title"] : track.trackTitle;
-        NSString *artistText = [edit[@"artist"] isKindOfClass:NSString.class] && ((NSString *)edit[@"artist"]).length ? edit[@"artist"] : track.artistName;
-        UILabel *title = (UILabel *)SGRFindByIdentifier(card, @"now-playing-title-label", &kNowPlayingBarTitleKey);
-        UILabel *artist = (UILabel *)SGRFindByIdentifier(card, @"now-playing-subtitle-label", &kNowPlayingBarArtistKey);
-        if ([title isKindOfClass:UILabel.class] && titleText.length && ![title.text isEqualToString:titleText]) title.text = titleText;
-        if ([artist isKindOfClass:UILabel.class] && artistText.length && ![artist.text isEqualToString:artistText]) artist.text = artistText;
-        // Some full cards have no identifiers. They still need the title line, never an artist as the title.
-        if (!title || !artist) {
-            NSMutableArray<UILabel *> *labels = [NSMutableArray array];
-            SGForEachView(card, ^(UIView *v) {
-                if ([v isKindOfClass:UILabel.class] && v.window && ((UILabel *)v).text.length) [labels addObject:(UILabel *)v];
-            });
-            [labels sortUsingComparator:^NSComparisonResult(UILabel *a, UILabel *b) {
-                CGRect af = [a convertRect:a.bounds toView:card];
-                CGRect bf = [b convertRect:b.bounds toView:card];
-                return af.origin.y < bf.origin.y ? NSOrderedAscending : (af.origin.y > bf.origin.y ? NSOrderedDescending : NSOrderedSame);
-            }];
-            if ([title isKindOfClass:UILabel.class]) {
-                // Identified title handled above.
-            } else if (titleText.length && labels.count > 0) labels.firstObject.text = titleText;
-            if ([artist isKindOfClass:UILabel.class]) {
-                // Identified artist handled above.
-            } else if (artistText.length && labels.count > 1) labels[1].text = artistText;
+        NSString *customTitle = [edit[@"title"] isKindOfClass:NSString.class] && ((NSString *)edit[@"title"]).length ? edit[@"title"] : nil;
+        NSString *customArtist = [edit[@"artist"] isKindOfClass:NSString.class] && ((NSString *)edit[@"artist"]).length ? edit[@"artist"] : nil;
+        // Only override Spotify's own labels when the user actually saved a custom title/artist edit.
+        // Blindly writing to marquee sub-labels on stock tracks can overwrite the title with the artist.
+        if (customTitle.length || customArtist.length) {
+            UILabel *title = (UILabel *)SGRFindByIdentifier(card, @"now-playing-title-label", &kNowPlayingBarTitleKey);
+            UILabel *artist = (UILabel *)SGRFindByIdentifier(card, @"now-playing-subtitle-label", &kNowPlayingBarArtistKey);
+            if ([title isKindOfClass:UILabel.class] && customTitle.length && ![title.text isEqualToString:customTitle]) title.text = customTitle;
+            if ([artist isKindOfClass:UILabel.class] && customArtist.length && ![artist.text isEqualToString:customArtist]) artist.text = customArtist;
+            if (!title || !artist) {
+                NSMutableArray<UILabel *> *labels = [NSMutableArray array];
+                SGForEachView(card, ^(UIView *v) {
+                    if ([v isKindOfClass:UILabel.class] && v.window && !v.hidden && v.alpha > 0.01 && ((UILabel *)v).text.length)
+                        [labels addObject:(UILabel *)v];
+                });
+                [labels sortUsingComparator:^NSComparisonResult(UILabel *a, UILabel *b) {
+                    CGRect af = [a convertRect:a.bounds toView:card];
+                    CGRect bf = [b convertRect:b.bounds toView:card];
+                    return af.origin.y < bf.origin.y ? NSOrderedAscending : (af.origin.y > bf.origin.y ? NSOrderedDescending : NSOrderedSame);
+                }];
+                if (labels.count > 0) {
+                    CGFloat topY = [labels.firstObject convertRect:labels.firstObject.bounds toView:card].origin.y;
+                    if (![title isKindOfClass:UILabel.class] && customTitle.length) {
+                        for (UILabel *l in labels) {
+                            if (fabs([l convertRect:l.bounds toView:card].origin.y - topY) <= 6) l.text = customTitle;
+                        }
+                    }
+                    if (![artist isKindOfClass:UILabel.class] && customArtist.length) {
+                        for (UILabel *l in labels) {
+                            if ([l convertRect:l.bounds toView:card].origin.y > topY + 6) l.text = customArtist;
+                        }
+                    }
+                }
+            }
         }
     }
     if (customCover) {
@@ -315,7 +326,7 @@ static void togglePlayback(void);
     _titleClip.userInteractionEnabled = NO;
     [self.contentView addSubview:_titleClip];
     _title = [UILabel new];
-    _title.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    _title.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
     _title.textColor = SGRPrimary();
     _title.lineBreakMode = NSLineBreakByTruncatingTail;
     _title.numberOfLines = 1;
@@ -342,12 +353,13 @@ static void togglePlayback(void);
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect bounds = self.bounds;
-    // Keep the cover at a constant 40 pt size, vertically centered, so it never pops out during morphs.
+    // Keep the cover at a constant 40 pt size, vertically centered, and match the expanded card's inset when tall.
     CGFloat side = MIN(40, MAX(28, bounds.size.height - 2 * kPillInset));
     CGFloat coverY = (bounds.size.height - side) / 2;
     _open.frame = bounds;
     BOOL rounded = SGFlag(SGRKeyNowPlayingRoundedArtwork, NO);
-    CGFloat coverX = kPillInset + (rounded ? 2 : 0);
+    CGFloat insetX = bounds.size.height > 52 ? 8 : kPillInset;
+    CGFloat coverX = insetX + (rounded ? 2 : 0);
     _cover.frame = CGRectMake(coverX, coverY, side, side);
     _cover.layer.cornerRadius = rounded ? MIN(9, side * 0.22) : side / 2;
     _cover.layer.cornerCurve = kCACornerCurveContinuous;
@@ -621,7 +633,7 @@ static void applyDock(BOOL animated) {
     sg_dockAnimating = NO;
     NSUInteger generation = ++sg_dockAnimGeneration;
 
-    // Start from the exact card silhouette at t=0 and swap immediately so Spotify's card never trails behind as a ghost.
+    // Start from the exact card silhouette at t=0 so the pill morphs continuously out of the card.
     if (docked) {
         [mini resumeMarquee];
         [UIView performWithoutAnimation:^{
@@ -631,11 +643,11 @@ static void applyDock(BOOL animated) {
                 [mini layoutIfNeeded];
             }
             mini.alpha = 1;
-            view.alpha = 0;
         }];
     } else {
         [UIView performWithoutAnimation:^{
             mini.hidden = NO;
+            view.transform = CGAffineTransformIdentity;
         }];
     }
     void (^settle)(void) = ^{
@@ -643,6 +655,7 @@ static void applyDock(BOOL animated) {
         [mini layoutIfNeeded];
         mini.alpha = pillAlpha;
         mini.hidden = !docked;
+        view.transform = CGAffineTransformIdentity;
         view.alpha = cardAlpha;
     };
     if (!animated) {
@@ -651,9 +664,9 @@ static void applyDock(BOOL animated) {
     }
     sg_dockAnimating = YES;
 
-    // Exact same 0.36s / 0.86 spring as TabBar.x so the mini player glides in lockstep with the dock buttons.
-    UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithDampingRatio:0.86];
-    UIViewPropertyAnimator *morph = [[UIViewPropertyAnimator alloc] initWithDuration:0.36 timingParameters:spring];
+    // Exact same 0.30s / 0.88 spring as TabBar.x (matching Apple Music's snappy fluid dock transition).
+    UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithDampingRatio:0.88];
+    UIViewPropertyAnimator *morph = [[UIViewPropertyAnimator alloc] initWithDuration:0.30 timingParameters:spring];
     [morph addAnimations:^{
         placeMini(mini, target);
         [mini layoutIfNeeded];
@@ -668,13 +681,18 @@ static void applyDock(BOOL animated) {
         }
     }];
 
-    // On expand, keep the single solid mini pill gliding all the way up to `card`, and hand off to Spotify's card
-    // only in the final ~55ms once it has landed right on top of `card` — zero double-card ghosting.
+    // Minimize: dissolve Spotify's card + extra icons over 60ms while nudging with the pill (no hard cut, no ghost).
+    // Expand: keep the single pill gliding up, then crossfade cleanly into Spotify's card once landed at `card`.
     UIViewPropertyAnimator *fade = nil;
-    if (!docked) {
-        fade = [[UIViewPropertyAnimator alloc] initWithDuration:0.36 curve:UIViewAnimationCurveEaseInOut animations:^{
+    if (docked) {
+        fade = [[UIViewPropertyAnimator alloc] initWithDuration:0.06 curve:UIViewAnimationCurveEaseOut animations:^{
+            view.alpha = 0;
+            view.transform = CGAffineTransformMakeTranslation(0, 6);
+        }];
+    } else {
+        fade = [[UIViewPropertyAnimator alloc] initWithDuration:0.30 curve:UIViewAnimationCurveEaseInOut animations:^{
             [UIView animateKeyframesWithDuration:0 delay:0 options:0 animations:^{
-                [UIView addKeyframeWithRelativeStartTime:0.84 relativeDuration:0.16 animations:^{
+                [UIView addKeyframeWithRelativeStartTime:0.68 relativeDuration:0.28 animations:^{
                     view.alpha = 1;
                     mini.alpha = 0;
                 }];

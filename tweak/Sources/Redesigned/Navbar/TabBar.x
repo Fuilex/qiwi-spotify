@@ -281,8 +281,8 @@ static void forwardTap(UIView *item) {
 #pragma mark - the two round buttons
 
 static const CGFloat kDockSize = 48, kDockGap = 8, kDockContainerTopPad = 120;
-static const NSTimeInterval kDockSpringDuration = 0.36;
-static const CGFloat kDockSpringDamping = 0.86;
+static const NSTimeInterval kDockSpringDuration = 0.30;
+static const CGFloat kDockSpringDamping = 0.88;
 static UIViewPropertyAnimator *sg_barAnimator;
 static UIViewPropertyAnimator *sg_fadeAnimator;
 static BOOL sg_barAnimating;
@@ -316,6 +316,8 @@ static NSUInteger sg_barAnimGeneration;
 @property (nonatomic, weak) UIView *source;
 @property (nonatomic, readonly) UIImageView *glyph;
 @property (nonatomic) BOOL alignTrailing;
+@property (nonatomic) BOOL useCustomGlyphX;
+@property (nonatomic) CGFloat customGlyphX;
 @end
 
 @implementation SGRDockButton
@@ -335,9 +337,10 @@ static NSUInteger sg_barAnimGeneration;
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    // Anchor the glyph to the button's outer edge so it stays planted in its circle while the capsule morphs.
+    // Slide the glyph smoothly from its exact tab slot to the circle's center during morphs.
     CGFloat size = MIN(self.bounds.size.width, self.bounds.size.height);
-    CGFloat x = self.alignTrailing ? CGRectGetMaxX(self.bounds) - size : 0;
+    CGFloat defaultX = self.alignTrailing ? CGRectGetMaxX(self.bounds) - size : 0;
+    CGFloat x = self.useCustomGlyphX ? MAX(0, MIN(self.bounds.size.width - size, self.customGlyphX - size / 2)) : defaultX;
     _glyph.frame = CGRectMake(x, (self.bounds.size.height - size) / 2, size, size);
 }
 // Tapping an inactive circle switches to its tab and expands the bar; tapping the active tab's circle
@@ -428,15 +431,15 @@ static CGRect layoutDock(UIView *stockBar, UIView *host, UITabBar *bar, CGRect c
     CGFloat middle = CGRectGetMidY(pill);
     CGRect left = CGRectMake(CGRectGetMinX(pill), middle - kDockSize / 2, kDockSize, kDockSize);
     CGRect right = CGRectOffset(left, CGRectGetMaxX(pill) - CGRectGetMinX(pill) - kDockSize, 0);
-    // Start/end shapes match the full single glass pill pixel-for-pixel; tucked inside UIGlassContainerEffect,
-    // fullRight fuses seamlessly into fullPill at t=0 and pinches off smoothly into the right circle.
+    // Touch edge-to-edge (gap = 0, no overlap!) inside UIGlassContainerEffect so they fuse into one seamless
+    // pill without a nested inner circle border, then cleanly pinch apart into the two circles.
     CGFloat full = pill.size.height;
     CGRect fullRight = CGRectMake(CGRectGetMaxX(pill) - full, CGRectGetMinY(pill), full, full);
-    CGRect fullPill = pill;
+    CGRect fullLeft = CGRectMake(CGRectGetMinX(pill), CGRectGetMinY(pill), MAX(full, CGRectGetMinX(fullRight) - CGRectGetMinX(pill)), full);
 
     CGRect leftInGlass = [glassHost convertRect:left fromView:host];
     CGRect rightInGlass = [glassHost convertRect:right fromView:host];
-    CGRect shape0InGlass = [glassHost convertRect:fullPill fromView:host];
+    CGRect shape0InGlass = [glassHost convertRect:fullLeft fromView:host];
     CGRect shape1InGlass = [glassHost convertRect:fullRight fromView:host];
     if (circles) { circles[0] = leftInGlass; circles[1] = rightInGlass; }
     if (shapes) { shapes[0] = shape0InGlass; shapes[1] = shape1InGlass; }
@@ -525,29 +528,58 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     sg_barAnimating = NO;
     NSUInteger generation = ++sg_barAnimGeneration;
 
+    // Compute each dock button's exact slot X inside the system UITabBar's pill so its icon glides
+    // pixel-accurately from its real tab position to the minimized circle and back (never disappearing).
+    NSArray<UIView *> *sources = ((SGRSystemTabBar *)bar).sources;
+    CGFloat pillWidth = CGRectGetMaxX(shape1) - CGRectGetMinX(shape0);
+    CGFloat leftTabX = -1;
+    NSUInteger leftIdx = buttons[0].source ? [sources indexOfObject:buttons[0].source] : NSNotFound;
+    if (leftIdx != NSNotFound && sources.count > 0 && pillWidth > 0) {
+        leftTabX = pillWidth * ((CGFloat)leftIdx + 0.5) / (CGFloat)sources.count;
+    }
+    BOOL rightNearEnd = NO;
+    NSUInteger rightIdx = buttons[1].source ? [sources indexOfObject:buttons[1].source] : NSNotFound;
+    if (rightIdx != NSNotFound && sources.count > 0 && rightIdx == sources.count - 1) {
+        rightNearEnd = YES;
+    }
+
     void (^move)(void) = ^{
+        bar.transform = minimized ? CGAffineTransformMakeScale(0.94, 0.94) : CGAffineTransformIdentity;
         for (NSUInteger i = 0; i < 2; i++) {
             SGRDockButton *button = buttons[i];
+            if (i == 0) {
+                button.useCustomGlyphX = !minimized && leftTabX >= 0;
+                if (button.useCustomGlyphX) button.customGlyphX = leftTabX;
+            }
             place(button, minimized ? (i == 0 ? circle0 : circle1) : (i == 0 ? shape0 : shape1));
             [button layoutIfNeeded];
         }
     };
-    // Prepare buttons on the exact full pill silhouette before morphing, unless already mid-flight.
+    // Keep icons visible as the glass morphs: left active icon stays 100% solid at its real tab slot.
     void (^start)(void) = ^{
+        if (!minimized && bar.alpha < 0.01) {
+            bar.transform = CGAffineTransformMakeScale(0.93, 0.95);
+        }
         for (NSUInteger i = 0; i < 2; i++) {
             SGRDockButton *button = buttons[i];
             button.hidden = (i == 1 && !hasRight);
             if (button.alpha > 0.01) continue;
+            if (i == 0) {
+                button.useCustomGlyphX = minimized && leftTabX >= 0;
+                if (button.useCustomGlyphX) button.customGlyphX = leftTabX;
+            }
             place(button, minimized ? (i == 0 ? shape0 : shape1) : (i == 0 ? circle0 : circle1));
             button.alpha = 1;
-            button.glyph.alpha = minimized ? 0 : 1;
+            button.glyph.alpha = (i == 0 || !minimized || rightNearEnd) ? 1 : 0;
             [button layoutIfNeeded];
         }
     };
     void (^settle)(void) = ^{
+        bar.transform = CGAffineTransformIdentity;
         bar.alpha = minimized ? 0 : 1;
         for (NSUInteger i = 0; i < 2; i++) {
             SGRDockButton *button = buttons[i];
+            button.useCustomGlyphX = NO;
             button.alpha = minimized ? 1 : 0;
             button.glyph.alpha = minimized ? 1 : 0;
             button.hidden = !minimized || (i == 1 && !hasRight);
@@ -574,26 +606,27 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         }
     }];
 
-    // Zero double-glass overlap:
-    // - Minimizing: bar vanishes in ~65ms (clearing the center lane before the mini player arrives), glyphs fade in.
-    // - Expanding: glyphs vanish immediately, bar fades in ONLY once the capsule reaches full pill width.
-    UIViewPropertyAnimator *fade = [[UIViewPropertyAnimator alloc] initWithDuration:minimized ? 0.22 : kDockSpringDuration curve:UIViewAnimationCurveEaseInOut animations:^{
+    // Apple Music choreography (0.30s):
+    // - Minimizing: other tab labels soften out over 0..35% while active icon stays solid and glides into left circle;
+    //   right circle icon blooms cleanly over 10..50%.
+    // - Expanding: full bar blooms in EARLY (22..68%) while glyphs glide back to their slots — ZERO empty bar!
+    UIViewPropertyAnimator *fade = [[UIViewPropertyAnimator alloc] initWithDuration:kDockSpringDuration curve:UIViewAnimationCurveEaseInOut animations:^{
         [UIView animateKeyframesWithDuration:0 delay:0 options:0 animations:^{
             if (minimized) {
-                [UIView addKeyframeWithRelativeStartTime:0.0 relativeDuration:0.30 animations:^{
+                [UIView addKeyframeWithRelativeStartTime:0.0 relativeDuration:0.35 animations:^{
                     bar.alpha = 0;
                 }];
-                [UIView addKeyframeWithRelativeStartTime:0.20 relativeDuration:0.65 animations:^{
+                [UIView addKeyframeWithRelativeStartTime:0.10 relativeDuration:0.40 animations:^{
                     for (SGRDockButton *button in buttons) button.glyph.alpha = 1;
                 }];
             } else {
-                [UIView addKeyframeWithRelativeStartTime:0.0 relativeDuration:0.22 animations:^{
-                    for (SGRDockButton *button in buttons) button.glyph.alpha = 0;
-                }];
-                [UIView addKeyframeWithRelativeStartTime:0.70 relativeDuration:0.22 animations:^{
+                [UIView addKeyframeWithRelativeStartTime:0.22 relativeDuration:0.46 animations:^{
                     bar.alpha = 1;
                 }];
-                [UIView addKeyframeWithRelativeStartTime:0.82 relativeDuration:0.18 animations:^{
+                [UIView addKeyframeWithRelativeStartTime:0.42 relativeDuration:0.30 animations:^{
+                    for (SGRDockButton *button in buttons) button.glyph.alpha = 0;
+                }];
+                [UIView addKeyframeWithRelativeStartTime:0.55 relativeDuration:0.32 animations:^{
                     for (SGRDockButton *button in buttons) button.alpha = 0;
                 }];
             }
