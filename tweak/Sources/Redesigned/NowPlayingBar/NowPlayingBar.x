@@ -31,6 +31,9 @@ static UIViewPropertyAnimator *sg_dockAnimator;
 static BOOL sg_dockAnimating;
 static NSUInteger sg_dockAnimGeneration;
 static CGFloat sg_cardCoverX = 6, sg_cardCoverSide = 40, sg_cardTextLeft = 56;
+static CGFloat sg_cardTitleY = -1, sg_cardTitleH = 17, sg_cardArtistY = -1, sg_cardArtistH = 15;
+static UIFont *sg_cardTitleFont, *sg_cardArtistFont;
+static UIColor *sg_cardTitleColor, *sg_cardArtistColor;
 static CGFloat sg_cardRefWidth = 366, sg_pillRefWidth = 246;
 
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) {
@@ -373,11 +376,23 @@ static void togglePlayback(void);
     CGFloat dockedLeft = CGRectGetMaxX(_cover.frame) + kPillGap;
     CGFloat left = dockedLeft + (sg_cardTextLeft - dockedLeft) * expandT;
     CGFloat textWidth = MAX(0, CGRectGetMinX(_toggle.frame) - kPillGap - left);
+    if (sg_cardTitleFont && ![_title.font isEqual:sg_cardTitleFont]) _title.font = sg_cardTitleFont;
+    if (sg_cardTitleColor && ![_title.textColor isEqual:sg_cardTitleColor]) _title.textColor = sg_cardTitleColor;
+    if (sg_cardArtistFont && ![_artist.font isEqual:sg_cardArtistFont]) _artist.font = sg_cardArtistFont;
+    if (sg_cardArtistColor && ![_artist.textColor isEqual:sg_cardArtistColor]) _artist.textColor = sg_cardArtistColor;
     if (_artist.text.length) {
-        CGFloat titleH = 17, artistH = 15, totalH = titleH + artistH;
-        CGFloat topY = (bounds.size.height - totalH) / 2;
-        _titleClip.frame = CGRectMake(left, topY, textWidth, titleH);
-        _artist.frame = CGRectMake(left, topY + titleH, textWidth, artistH);
+        CGFloat dockedTitleH = 17, dockedArtistH = 15, dockedTotal = dockedTitleH + dockedArtistH;
+        CGFloat dockedTopY = (bounds.size.height - dockedTotal) / 2;
+        CGFloat targetTitleY = sg_cardTitleY >= 0 ? sg_cardTitleY : dockedTopY;
+        CGFloat targetTitleH = sg_cardTitleY >= 0 ? sg_cardTitleH : dockedTitleH;
+        CGFloat targetArtistY = sg_cardArtistY >= 0 ? sg_cardArtistY : (dockedTopY + dockedTitleH);
+        CGFloat targetArtistH = sg_cardArtistY >= 0 ? sg_cardArtistH : dockedArtistH;
+        CGFloat titleY = dockedTopY + (targetTitleY - dockedTopY) * expandT;
+        CGFloat titleH = dockedTitleH + (targetTitleH - dockedTitleH) * expandT;
+        CGFloat artistY = (dockedTopY + dockedTitleH) + (targetArtistY - (dockedTopY + dockedTitleH)) * expandT;
+        CGFloat artistH = dockedArtistH + (targetArtistH - dockedArtistH) * expandT;
+        _titleClip.frame = CGRectMake(left, titleY, textWidth, titleH);
+        _artist.frame = CGRectMake(left, artistY, textWidth, artistH);
         _artist.hidden = NO;
     } else {
         _titleClip.frame = CGRectMake(left, 0, textWidth, bounds.size.height);
@@ -624,13 +639,39 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot) {
         }
     }
     if (cardRoot) {
-        __block CGFloat bestLeft = CGFLOAT_MAX;
+        NSMutableArray<UILabel *> *labels = [NSMutableArray array];
         SGForEachView(cardRoot, ^(UIView *v) {
             if (![v isKindOfClass:UILabel.class] || v.hidden || v.alpha < 0.01 || !((UILabel *)v).text.length) return;
             CGRect r = [glass convertRect:v.bounds fromView:v];
-            if (r.origin.x >= sg_cardCoverX + sg_cardCoverSide && r.origin.x < bestLeft) bestLeft = r.origin.x;
+            if (r.origin.x >= sg_cardCoverX + sg_cardCoverSide - 2 && r.origin.x < glass.bounds.size.width * 0.65
+                && r.size.height >= 10 && r.size.height <= 28) {
+                [labels addObject:(UILabel *)v];
+            }
         });
-        if (bestLeft < glass.bounds.size.width * 0.6) sg_cardTextLeft = bestLeft;
+        [labels sortUsingComparator:^NSComparisonResult(UILabel *a, UILabel *b) {
+            CGFloat ay = [glass convertRect:a.bounds fromView:a].origin.y;
+            CGFloat by = [glass convertRect:b.bounds fromView:b].origin.y;
+            return ay < by ? NSOrderedAscending : (ay > by ? NSOrderedDescending : NSOrderedSame);
+        }];
+        if (labels.count > 0) {
+            UILabel *titleLabel = labels.firstObject;
+            CGRect tr = [glass convertRect:titleLabel.bounds fromView:titleLabel];
+            sg_cardTextLeft = tr.origin.x;
+            sg_cardTitleY = tr.origin.y;
+            sg_cardTitleH = tr.size.height;
+            if (titleLabel.font) sg_cardTitleFont = titleLabel.font;
+            if (titleLabel.textColor) sg_cardTitleColor = titleLabel.textColor;
+            for (UILabel *l in labels) {
+                CGRect ar = [glass convertRect:l.bounds fromView:l];
+                if (ar.origin.y > tr.origin.y + 6) {
+                    sg_cardArtistY = ar.origin.y;
+                    sg_cardArtistH = ar.size.height;
+                    if (l.font) sg_cardArtistFont = l.font;
+                    if (l.textColor) sg_cardArtistColor = l.textColor;
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -728,14 +769,20 @@ static void applyDock(BOOL animated) {
             view.alpha = 0;
         } completion:nil];
     } else {
-        // Zero-blink constant-opacity handoff (`alpha_top + alpha_bottom*(1 - alpha_top) == 1.0`):
-        // Bring `view` to alpha 1 underneath `mini` FIRST as `mini` lands on `card`, THEN fade `mini` out!
-        [UIView animateWithDuration:0.09 delay:0.19 options:curveOpt animations:^{
-            view.alpha = 1;
-        } completion:nil];
-        [UIView animateWithDuration:0.07 delay:0.26 options:curveOpt animations:^{
-            mini.alpha = 0;
-        } completion:nil];
+        // IMPORTANT (iOS 26 UIGlassContainerEffect): schedule via generation-guarded dispatch_after so mini.alpha
+        // stays 1.0 on the model layer until `view` is completely opaque (1.0) underneath — zero 60ms glass blackout!
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.17 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (generation != sg_dockAnimGeneration) return;
+            [UIView animateWithDuration:0.09 delay:0 options:curveOpt animations:^{
+                view.alpha = 1;
+            } completion:nil];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.26 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (generation != sg_dockAnimGeneration) return;
+            [UIView animateWithDuration:0.07 delay:0 options:curveOpt animations:^{
+                mini.alpha = 0;
+            } completion:nil];
+        });
     }
 
     sg_dockAnimator = morph;
@@ -778,6 +825,7 @@ static void styleNowPlayingBar(UIViewController *container) {
     glass.frame = frame;
     SGShapeGlass(glass, radius, NO);
     // A new track can change the card's size and brings its cover; the pill follows them.
+    if (!sg_docked) syncCardMetrics(glass, card ?: bar);
     if (sg_docked && !sg_dockAnimating) applyDock(NO);
     else refreshMini();
 

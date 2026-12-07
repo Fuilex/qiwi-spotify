@@ -726,26 +726,38 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         } completion:nil];
         // Right glass circle pinches into view smoothly as buttons[0]'s right edge pulls left past it.
         if (hasRight) {
-            [UIView animateWithDuration:0.13 delay:0.04 options:curveOpt animations:^{
-                buttons[1].alpha = 1;
-            } completion:nil];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (generation != sg_barAnimGeneration) return;
+                [UIView animateWithDuration:0.13 delay:0 options:curveOpt animations:^{
+                    buttons[1].alpha = 1;
+                } completion:nil];
+            });
         }
     } else {
-        // Right circle merges seamlessly into the expanding buttons[0] capsule during the first half (zero inner ring / hourglass).
+        // IMPORTANT (iOS 26 UIGlassContainerEffect): never set buttons[0].alpha = 0 at t=0 via UIView delay,
+        // because iOS 26's glass container checks model-layer alpha on sibling updates and kills the glass early!
+        // Schedule each phase via generation-guarded dispatch_after so model alpha stays 1.0 until bar is opaque.
         if (hasRight) {
-            [UIView animateWithDuration:0.12 delay:0.03 options:curveOpt animations:^{
-                buttons[1].alpha = 0;
-            } completion:nil];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.03 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (generation != sg_barAnimGeneration) return;
+                [UIView animateWithDuration:0.11 delay:0 options:curveOpt animations:^{
+                    buttons[1].alpha = 0;
+                } completion:nil];
+            });
         }
-        // Keep travel[0] & travel[1] at alpha 1 while they physically glide across the expanding capsule to barCenter0/1!
-        // Bring `bar` to alpha 1 underneath once buttons[0] matches `pill` (no opacity dip!), then dissolve buttons[0] + travel.
-        [UIView animateWithDuration:0.11 delay:0.18 options:curveOpt animations:^{
-            bar.alpha = 1;
-        } completion:nil];
-        [UIView animateWithDuration:0.08 delay:0.26 options:curveOpt animations:^{
-            buttons[0].alpha = 0;
-            for (UIImageView *g in travel) g.alpha = 0;
-        } completion:nil];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (generation != sg_barAnimGeneration) return;
+            [UIView animateWithDuration:0.10 delay:0 options:curveOpt animations:^{
+                bar.alpha = 1;
+            } completion:nil];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.26 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (generation != sg_barAnimGeneration) return;
+            [UIView animateWithDuration:0.07 delay:0 options:curveOpt animations:^{
+                buttons[0].alpha = 0;
+                for (UIImageView *g in travel) g.alpha = 0;
+            } completion:nil];
+        });
     }
 
     sg_barAnimator = morph;
