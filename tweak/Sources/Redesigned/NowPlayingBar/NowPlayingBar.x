@@ -30,7 +30,7 @@ static NSTimer *sg_progressTimer;
 static UIViewPropertyAnimator *sg_dockAnimator;
 static BOOL sg_dockAnimating;
 static NSUInteger sg_dockAnimGeneration;
-static CGFloat sg_cardCoverX = 6, sg_cardCoverSide = 40, sg_cardTextLeft = 56;
+static CGFloat sg_cardCoverX = 6, sg_cardCoverY = -1, sg_cardCoverSide = 40, sg_cardTextLeft = 56;
 static CGFloat sg_cardTitleY = -1, sg_cardTitleH = 17, sg_cardArtistY = -1, sg_cardArtistH = 15;
 static UIFont *sg_cardTitleFont, *sg_cardArtistFont;
 static NSString *sg_cardDeviceName;
@@ -366,7 +366,9 @@ static void togglePlayback(void);
     BOOL rounded = SGFlag(SGRKeyNowPlayingRoundedArtwork, NO);
     CGFloat dockedSide = MIN(40, MAX(28, bounds.size.height - 2 * kPillInset));
     CGFloat side = dockedSide + (sg_cardCoverSide - dockedSide) * expandT;
-    CGFloat coverY = (bounds.size.height - side) / 2;
+    CGFloat dockedCoverY = (bounds.size.height - side) / 2;
+    CGFloat targetCoverY = sg_cardCoverY >= 0 ? sg_cardCoverY : dockedCoverY;
+    CGFloat coverY = dockedCoverY + (targetCoverY - dockedCoverY) * expandT;
     _open.frame = bounds;
     CGFloat dockedCoverX = kPillInset + (rounded ? 2 : 0);
     CGFloat coverX = dockedCoverX + (sg_cardCoverX - dockedCoverX) * expandT;
@@ -677,15 +679,21 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot) {
         CGRect art = [glass convertRect:sg_cardArtwork.bounds fromView:sg_cardArtwork];
         if (art.size.width >= 28 && art.size.width <= 52 && art.origin.x >= 0 && art.origin.x <= 24) {
             sg_cardCoverX = art.origin.x;
+            sg_cardCoverY = art.origin.y;
             sg_cardCoverSide = art.size.width;
         }
     }
     if (cardRoot) {
         NSMutableArray<UILabel *> *labels = [NSMutableArray array];
         SGForEachView(cardRoot, ^(UIView *v) {
-            if (![v isKindOfClass:UILabel.class] || v.hidden || v.alpha < 0.01 || !((UILabel *)v).text.length) return;
+            if (![v isKindOfClass:UILabel.class] || !((UILabel *)v).text.length) return;
+            // Check every ancestor up to `cardRoot` so labels inside hidden badge containers (e.g. "Live") are ignored.
+            for (UIView *p = v; p && p != cardRoot; p = p.superview) {
+                if (p.hidden || p.alpha < 0.01) return;
+            }
             CGRect r = [glass convertRect:v.bounds fromView:v];
             if (r.origin.x >= sg_cardCoverX + sg_cardCoverSide - 2 && r.origin.x < glass.bounds.size.width * 0.65
+                && r.origin.y >= -2 && CGRectGetMaxY(r) <= glass.bounds.size.height + 2
                 && r.size.height >= 10 && r.size.height <= 28) {
                 [labels addObject:(UILabel *)v];
             }
@@ -703,14 +711,17 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot) {
             sg_cardTitleH = tr.size.height;
             if (titleLabel.font) sg_cardTitleFont = titleLabel.font;
             UILabel *subLabel = nil;
+            CGFloat bestSubW = 0;
             for (UILabel *l in labels) {
                 CGRect ar = [glass convertRect:l.bounds fromView:l];
-                if (ar.origin.y > tr.origin.y + 6) {
+                if (ar.origin.y > tr.origin.y + 6 && ar.size.width > bestSubW) {
+                    NSString *t = l.text ?: @"";
+                    if ([t.lowercaseString isEqualToString:@"live"]) continue;
+                    bestSubW = ar.size.width;
                     sg_cardArtistY = ar.origin.y;
                     sg_cardArtistH = ar.size.height;
                     if (l.font) sg_cardArtistFont = l.font;
                     subLabel = l;
-                    break;
                 }
             }
             NSString *titleText = titleLabel.text ?: @"";
@@ -719,7 +730,7 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot) {
             // "Title • Artist" with a bullet separator. Requiring `topHasSeparator` prevents badges
             // like "Live" / "Lyrics" from ever being mistaken for a Bluetooth device.
             BOOL topHasSeparator = [titleText containsString:@"•"] || [titleText containsString:@"·"];
-            BOOL isDeviceRow = topHasSeparator && subLabel && subText.length > 0 && subLabel.bounds.size.width > 20;
+            BOOL isDeviceRow = topHasSeparator && subLabel && subText.length > 0 && bestSubW > 20;
             if (isDeviceRow) {
                 sg_cardDeviceName = [subText copy];
                 sg_cardDeviceColor = resolvedBrightColor(subLabel) ?: SGRAccent();
