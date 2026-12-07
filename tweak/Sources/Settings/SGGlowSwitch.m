@@ -13,12 +13,15 @@ NSArray<UIColor *> *SGGlowRainbowColors(void) {
     static NSArray *colors;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSMutableArray *list = [NSMutableArray array];
-        for (NSNumber *rgb in @[@0xFF375F, @0xFF9F0A, @0xFFD60A, @0x30D158, @0x64D2FF, @0x0A84FF, @0xBF5AF2, @0xFF375F]) {
-            uint32_t v = rgb.unsignedIntValue;
-            [list addObject:[UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0 green:((v >> 8) & 0xFF) / 255.0 blue:(v & 0xFF) / 255.0 alpha:1]];
-        }
-        colors = list;
+        // Pure white / platinum silver shimmer (replaces rainbow).
+        colors = @[
+            [UIColor colorWithWhite:1.00 alpha:1.0],
+            [UIColor colorWithWhite:0.86 alpha:1.0],
+            [UIColor colorWithWhite:0.55 alpha:1.0],
+            [UIColor colorWithWhite:0.95 alpha:1.0],
+            [UIColor colorWithWhite:0.72 alpha:1.0],
+            [UIColor colorWithWhite:1.00 alpha:1.0],
+        ];
     });
     return colors;
 }

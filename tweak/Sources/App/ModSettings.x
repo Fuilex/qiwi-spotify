@@ -31,31 +31,35 @@ static SGModRow *pageRow(NSString *title, NSString *symbol, UIViewController *(^
     return SGWithSymbol(SGPageRow(title, page), symbol);
 }
 
-// How long the wordmark takes to carry its spectrum all the way round, matching the glow switch's turn.
-static const double kRainbowSpinSeconds = 4;
+static const CFTimeInterval kSheenDuration = 3.2;
 
-static UIColor *SGRainbowTextColor(CGFloat width, CGFloat height, double phase) {
-    width = MAX(1, width);
-    height = MAX(1, height);
-    NSArray<UIColor *> *stops = SGGlowRainbowColors();
-    NSUInteger count = stops.count;
-    if (count < 2) return UIColor.whiteColor;
-    NSMutableArray *colors = [NSMutableArray arrayWithCapacity:count];
-    for (UIColor *stop in stops) [colors addObject:(id)stop.CGColor];
-    CGFloat *locations = malloc(sizeof(CGFloat) * count);
-    for (NSUInteger i = 0; i < count; i++) locations[i] = (CGFloat)i / (CGFloat)(count - 1);
-    CGFloat offset = (CGFloat)phase * width;
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(width, height)];
-    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
-        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-        CGGradientRef gradient = CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, locations);
-        CGContextDrawLinearGradient(context.CGContext, gradient, CGPointMake(-offset, 0), CGPointMake(width - offset, 0), 0);
-        CGContextDrawLinearGradient(context.CGContext, gradient, CGPointMake(width - offset, 0), CGPointMake(2 * width - offset, 0), 0);
-        CGGradientRelease(gradient);
-        CGColorSpaceRelease(space);
-    }];
-    free(locations);
-    return [UIColor colorWithPatternImage:image];
+static CAGradientLayer *newWhiteSheenLayer(void) {
+    CAGradientLayer *gradient = [CAGradientLayer layer];
+    gradient.colors = @[
+        (id)[UIColor colorWithWhite:0.74 alpha:1.0].CGColor,
+        (id)[UIColor colorWithWhite:1.00 alpha:1.0].CGColor,
+        (id)[UIColor colorWithWhite:0.74 alpha:1.0].CGColor,
+    ];
+    gradient.locations = @[@(-0.45), @(-0.22), @(0.0)];
+    gradient.startPoint = CGPointMake(0.0, 0.35);
+    gradient.endPoint = CGPointMake(1.0, 0.65);
+    return gradient;
+}
+
+static void startWhiteSheen(CAGradientLayer *gradient) {
+    [gradient removeAnimationForKey:@"qiwiSheen"];
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        gradient.locations = @[@0.0, @0.5, @1.0];
+        return;
+    }
+    CABasicAnimation *sweep = [CABasicAnimation animationWithKeyPath:@"locations"];
+    sweep.fromValue = @[@(-0.45), @(-0.22), @(0.0)];
+    sweep.toValue = @[@(1.0), @(1.22), @(1.45)];
+    sweep.duration = kSheenDuration;
+    sweep.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    sweep.repeatCount = HUGE_VALF;
+    sweep.removedOnCompletion = NO;
+    [gradient addAnimation:sweep forKey:@"qiwiSheen"];
 }
 
 @interface SGTaurusSettingsPage : SGModPage
@@ -64,11 +68,23 @@ static UIColor *SGRainbowTextColor(CGFloat width, CGFloat height, double phase) 
 
 @implementation SGTaurusSettingsPage {
     UIView *_masthead;
-    UILabel *_mastheadTitle, *_mastheadByline, *_compactTitle;
+    UIVisualEffectView *_card;
+    CAGradientLayer *_cardGlow;
+    UIVisualEffectView *_emblem;
+    UIImageView *_emblemIcon;
+    UIView *_titleWrap;
+    CAGradientLayer *_titleSheen;
+    UILabel *_mastheadTitle;
+    UILabel *_mastheadByline;
+    UIView *_versionPill;
+    UILabel *_versionLabel;
+    UIView *_divider;
+    UIView *_statusDot;
+    UILabel *_statusLabel;
+    UIView *_compactWrap;
+    CAGradientLayer *_compactSheen;
+    UILabel *_compactTitle;
     BOOL _compactTitleVisible;
-    CADisplayLink *_rainbowLink;
-    CFTimeInterval _rainbowLast;
-    double _rainbowPhase;
 }
 
 - (instancetype)initWithSections:(NSArray<SGModSection *> *)sections {
@@ -77,90 +93,167 @@ static UIColor *SGRainbowTextColor(CGFloat width, CGFloat height, double phase) 
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    _masthead = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.tableView.bounds.size.width, 132)];
+    _masthead = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.tableView.bounds.size.width, 162)];
     _masthead.backgroundColor = SGPageBackground();
     _masthead.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+
+    // Liquid Glass hero card (native iOS 26 glass specular rim)
+    _card = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+    _card.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    SGShapeGlass(_card, 26, NO);
+    _card.contentView.clipsToBounds = YES;
+    _card.contentView.layer.cornerRadius = 26;
+    _card.contentView.layer.cornerCurve = kCACornerCurveContinuous;
+    [_masthead addSubview:_card];
+
+    // Subtle top-left white ambient sheen inside the glass card
+    _cardGlow = [CAGradientLayer layer];
+    _cardGlow.colors = @[
+        (id)[UIColor colorWithWhite:1 alpha:0.11].CGColor,
+        (id)[UIColor colorWithWhite:1 alpha:0.03].CGColor,
+        (id)[UIColor colorWithWhite:1 alpha:0.0].CGColor,
+    ];
+    _cardGlow.locations = @[@0.0, @0.45, @1.0];
+    _cardGlow.startPoint = CGPointMake(0.0, 0.0);
+    _cardGlow.endPoint = CGPointMake(1.0, 1.0);
+    [_card.contentView.layer addSublayer:_cardGlow];
+
+    // Minimal frosted emblem badge
+    _emblem = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+    _emblem.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    SGShapeGlass(_emblem, 24, YES);
+    _emblemIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"waveform"
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold]]];
+    _emblemIcon.tintColor = UIColor.whiteColor;
+    _emblemIcon.contentMode = UIViewContentModeCenter;
+    [_emblem.contentView addSubview:_emblemIcon];
+    [_card.contentView addSubview:_emblem];
+
+    // Pure white / silver metallic shimmer wordmark (GPU-accelerated, zero rainbow)
     _mastheadTitle = [UILabel new];
     _mastheadTitle.text = @"Qiwi";
-    _mastheadTitle.font = [UIFont systemFontOfSize:36 weight:UIFontWeightBold];
-    _mastheadTitle.textAlignment = NSTextAlignmentRight;
+    _mastheadTitle.font = [UIFont systemFontOfSize:34 weight:UIFontWeightBold];
+    _mastheadTitle.textColor = UIColor.whiteColor;
     [_mastheadTitle sizeToFit];
-    _mastheadTitle.textColor = SGRainbowTextColor(_mastheadTitle.bounds.size.width, _mastheadTitle.bounds.size.height, 0);
+    _titleWrap = [[UIView alloc] initWithFrame:(CGRect){CGPointZero, _mastheadTitle.bounds.size}];
+    _titleSheen = newWhiteSheenLayer();
+    _titleSheen.frame = _titleWrap.bounds;
+    [_titleWrap.layer addSublayer:_titleSheen];
+    _titleWrap.maskView = _mastheadTitle;
+    [_card.contentView addSubview:_titleWrap];
+
     _mastheadByline = [UILabel new];
-    _mastheadByline.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
-    _mastheadByline.textColor = [UIColor colorWithWhite:1 alpha:0.72];
-    _mastheadByline.textAlignment = NSTextAlignmentRight;
-    [_masthead addSubview:_mastheadTitle];
-    [_masthead addSubview:_mastheadByline];
+    _mastheadByline.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    _mastheadByline.textColor = [UIColor colorWithWhite:1 alpha:0.62];
+    _mastheadByline.text = @"by Qiwi";
+    [_card.contentView addSubview:_mastheadByline];
+
+    // Sleek frosted version pill on the right
+    _versionPill = [UIView new];
+    _versionPill.backgroundColor = [UIColor colorWithWhite:1 alpha:0.10];
+    _versionPill.layer.cornerRadius = 12;
+    _versionPill.layer.cornerCurve = kCACornerCurveContinuous;
+    _versionPill.layer.borderWidth = 0.5;
+    _versionPill.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.18].CGColor;
+    _versionLabel = [UILabel new];
+    _versionLabel.text = [NSString stringWithFormat:@"v%s", SG_VERSION];
+    _versionLabel.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
+    _versionLabel.textColor = [UIColor colorWithWhite:1 alpha:0.92];
+    _versionLabel.textAlignment = NSTextAlignmentCenter;
+    [_versionPill addSubview:_versionLabel];
+    [_card.contentView addSubview:_versionPill];
+
+    // Subtle hairline divider + status footer inside the card
+    _divider = [UIView new];
+    _divider.backgroundColor = [UIColor colorWithWhite:1 alpha:0.10];
+    [_card.contentView addSubview:_divider];
+
+    _statusDot = [UIView new];
+    _statusDot.backgroundColor = UIColor.whiteColor;
+    _statusDot.layer.cornerRadius = 3;
+    _statusDot.layer.shadowColor = UIColor.whiteColor.CGColor;
+    _statusDot.layer.shadowOpacity = 0.7;
+    _statusDot.layer.shadowRadius = 4;
+    _statusDot.layer.shadowOffset = CGSizeZero;
+    [_card.contentView addSubview:_statusDot];
+
+    NSString *spotifyVer = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"";
+    NSString *look = SGRedesignedUI() ? @"Liquid Glass" : @"Classic UI";
+    _statusLabel = [UILabel new];
+    _statusLabel.text = spotifyVer.length
+        ? [NSString stringWithFormat:@"Spotify %@  ·  %@", spotifyVer, look]
+        : look;
+    _statusLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+    _statusLabel.textColor = [UIColor colorWithWhite:1 alpha:0.58];
+    [_card.contentView addSubview:_statusLabel];
+
     self.tableView.tableHeaderView = _masthead;
 
+    // Compact nav bar title with matching white sheen
     _compactTitle = [UILabel new];
     _compactTitle.text = @"Qiwi";
     _compactTitle.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    _compactTitle.textColor = UIColor.whiteColor;
     [_compactTitle sizeToFit];
-    _compactTitle.textColor = SGRainbowTextColor(_compactTitle.bounds.size.width, _compactTitle.bounds.size.height, 0);
-    _compactTitle.alpha = 0;
-    _compactTitle.isAccessibilityElement = YES;
-    _compactTitle.accessibilityElementsHidden = YES;
-    self.navigationItem.titleView = _compactTitle;
+    _compactWrap = [[UIView alloc] initWithFrame:(CGRect){CGPointZero, _compactTitle.bounds.size}];
+    _compactSheen = newWhiteSheenLayer();
+    _compactSheen.frame = _compactWrap.bounds;
+    [_compactWrap.layer addSublayer:_compactSheen];
+    _compactWrap.maskView = _compactTitle;
+    _compactWrap.alpha = 0;
+    _compactWrap.isAccessibilityElement = YES;
+    _compactWrap.accessibilityLabel = @"Qiwi";
+    _compactWrap.accessibilityElementsHidden = YES;
+    self.navigationItem.titleView = _compactWrap;
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    _mastheadByline.text = @"by Qiwi.";
-    [self startRainbow];
+    startWhiteSheen(_titleSheen);
+    startWhiteSheen(_compactSheen);
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
-    [self stopRainbow];
-}
-
-- (void)startRainbow {
-    if (_rainbowLink) return;
-    _rainbowLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(rainbowTick:)];
-    _rainbowLink.preferredFrameRateRange = CAFrameRateRangeMake(24, 30, 30);
-    [_rainbowLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-}
-
-- (void)stopRainbow {
-    [_rainbowLink invalidate];
-    _rainbowLink = nil;
-    _rainbowLast = 0;
-}
-
-- (void)rainbowTick:(CADisplayLink *)link {
-    CFTimeInterval step = _rainbowLast > 0 ? MIN(link.timestamp - _rainbowLast, 0.1) : 0;
-    _rainbowLast = link.timestamp;
-    _rainbowPhase += step / kRainbowSpinSeconds;
-    _rainbowPhase -= floor(_rainbowPhase);
-    [self applyRainbow];
-}
-
-- (void)applyRainbow {
-    CGSize compact = _compactTitle.bounds.size;
-    if (_compactTitleVisible) {
-        if (compact.width >= 1)
-            _compactTitle.textColor = SGRainbowTextColor(compact.width, compact.height, _rainbowPhase);
-        return;
-    }
-    CGSize title = _mastheadTitle.bounds.size;
-    if (title.width >= 1)
-        _mastheadTitle.textColor = SGRainbowTextColor(title.width, title.height, _rainbowPhase);
+    [_titleSheen removeAnimationForKey:@"qiwiSheen"];
+    [_compactSheen removeAnimationForKey:@"qiwiSheen"];
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGFloat width = self.tableView.bounds.size.width;
     if (width > 0) {
-        BOOL sizeChanged = _masthead.bounds.size.width != width || _masthead.bounds.size.height != 132;
-        _masthead.frame = CGRectMake(0, 0, width, 132);
+        CGFloat headerHeight = 162;
+        BOOL sizeChanged = _masthead.bounds.size.width != width || _masthead.bounds.size.height != headerHeight;
+        _masthead.frame = CGRectMake(0, 0, width, headerHeight);
         if (sizeChanged || self.tableView.tableHeaderView != _masthead) self.tableView.tableHeaderView = _masthead;
-        _masthead.backgroundColor = UIColor.blackColor;
-        _mastheadByline.textColor = UIColor.whiteColor;
-        CGSize title = _mastheadTitle.bounds.size;
-        _mastheadTitle.frame = CGRectMake(MAX(16, width - 16 - title.width), 24 + (48 - title.height) / 2, title.width, title.height);
-        _mastheadByline.frame = CGRectMake(16, 72, MAX(0, width - 32), 24);
+        _masthead.backgroundColor = SGPageBackground();
+
+        CGRect cardFrame = CGRectMake(16, 12, MAX(0, width - 32), headerHeight - 24);
+        _card.frame = cardFrame;
+        _cardGlow.frame = _card.contentView.bounds;
+        CGFloat cw = cardFrame.size.width;
+
+        _emblem.frame = CGRectMake(18, 20, 48, 48);
+        _emblemIcon.frame = _emblem.contentView.bounds;
+
+        CGSize pillSize = [_versionLabel sizeThatFits:CGSizeMake(120, 24)];
+        CGFloat pillW = ceil(pillSize.width) + 20, pillH = 24;
+        _versionPill.frame = CGRectMake(cw - 18 - pillW, 24, pillW, pillH);
+        _versionLabel.frame = _versionPill.bounds;
+
+        CGFloat textX = CGRectGetMaxX(_emblem.frame) + 14;
+        CGFloat maxTitleW = MAX(0, CGRectGetMinX(_versionPill.frame) - 10 - textX);
+        CGSize titleSize = _mastheadTitle.bounds.size;
+        _titleWrap.frame = CGRectMake(textX, 16, MIN(titleSize.width, maxTitleW), titleSize.height);
+        _mastheadTitle.frame = _titleWrap.bounds;
+        _titleSheen.frame = _titleWrap.bounds;
+
+        _mastheadByline.frame = CGRectMake(textX, CGRectGetMaxY(_titleWrap.frame) - 2, MAX(0, cw - 18 - textX), 20);
+
+        _divider.frame = CGRectMake(18, 92, MAX(0, cw - 36), 0.5);
+        _statusDot.frame = CGRectMake(20, 111, 6, 6);
+        _statusLabel.frame = CGRectMake(34, 104, MAX(0, cw - 52), 20);
     }
     [self updateCompactTitleForScrollView:self.tableView];
 }
@@ -171,15 +264,15 @@ static UIColor *SGRainbowTextColor(CGFloat width, CGFloat height, double phase) 
 
 - (void)updateCompactTitleForScrollView:(UIScrollView *)scrollView {
     CGFloat scrolled = scrollView.contentOffset.y + scrollView.adjustedContentInset.top;
-    BOOL show = scrolled >= CGRectGetHeight(_masthead.bounds);
+    BOOL show = scrolled >= CGRectGetHeight(_masthead.bounds) - 24;
     if (show == _compactTitleVisible) return;
     _compactTitleVisible = show;
     if (show) {
-        _compactTitle.accessibilityElementsHidden = NO;
-        [UIView animateWithDuration:0.18 animations:^{ self->_compactTitle.alpha = 1; }];
+        _compactWrap.accessibilityElementsHidden = NO;
+        [UIView animateWithDuration:0.18 animations:^{ self->_compactWrap.alpha = 1; }];
     } else {
-        _compactTitle.accessibilityElementsHidden = YES;
-        [UIView animateWithDuration:0.18 animations:^{ self->_compactTitle.alpha = 0; }];
+        _compactWrap.accessibilityElementsHidden = YES;
+        [UIView animateWithDuration:0.18 animations:^{ self->_compactWrap.alpha = 0; }];
     }
 }
 
