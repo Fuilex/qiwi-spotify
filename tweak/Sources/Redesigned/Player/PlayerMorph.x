@@ -242,6 +242,11 @@ static CGFloat screenRadius(void) {
     if (_coverHidden) SGRPlayerSetCoverHidden(NO);
     _coverHidden = NO;
     _cover = nil;
+    // After clearing overlay.layer.mask and sublayerTransform, re-bind iOS 26 UIGlassEffect portals on the
+    // player's top header circles so a cancelled or slight interactive pull never leaves them glassless.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SGRPlayerHeaderRefreshGlass(YES);
+    });
 }
 
 @end
@@ -325,14 +330,16 @@ static void runFaster(CALayer *layer) {
         self.sped = YES;
     }
     self.wasInteractive = interactive;
-    BOOL moving = overlay.layer.animationKeys.count > 0 || fabs(y - self.lastY) > 0.5 || interactive;
+    BOOL settledAtTop = (y <= 0.5 && fabs(y - self.lastY) <= 0.5 && overlay.layer.animationKeys.count == 0);
+    BOOL moving = overlay.layer.animationKeys.count > 0 || fabs(y - self.lastY) > 0.5 || (interactive && !settledAtTop);
     self.lastY = y;
     self.still = moving ? 0 : self.still + 1;
     // Let go once still, or kGiveUp after a finger last drove it whatever the layer holds: a mask and a transform left
-    // on the player would keep its glass buttons from drawing.
+    // on the player would keep its glass buttons from drawing. Also guard against `isInteractive` staying YES after a
+    // cancelled slight pull that snapped back to y <= 0.5.
     CFTimeInterval now = CACurrentMediaTime();
-    if (interactive || !self.settledSince) self.settledSince = now;
-    if (self.still >= 3 || now - self.settledSince > kGiveUp) [self finish];
+    if ((interactive && !settledAtTop) || !self.settledSince) self.settledSince = now;
+    if ((self.still >= 3 && !interactive) || (settledAtTop && self.still >= 20) || now - self.settledSince > kGiveUp) [self finish];
 }
 - (void)finish {
     if (!self.link) return;
@@ -402,6 +409,14 @@ static void followTransition(id transition, id<UIViewControllerContextTransition
 - (void)startInteractiveTransition:(id<UIViewControllerContextTransitioning>)context {
     %orig;
     followTransition(self, context);
+}
+- (void)animationEnded:(BOOL)transitionCompleted {
+    SGRMorphFollower *follower = objc_getAssociatedObject(self, &kFollowerKey);
+    if (follower) {
+        [follower finish];
+        objc_setAssociatedObject(self, &kFollowerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    %orig;
 }
 %end
 

@@ -8,6 +8,7 @@
 // it lets go.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Player.h"
 
 static NSString *const kListIdentifier = @"scrolling_npv_collection_view_accessibility_identifier";
 
@@ -50,6 +51,14 @@ static void holdAtTop(UIScrollView *list) {
 - (void)scrollViewDidScroll:(UIScrollView *)list {
     holdAtTop(list);
     %orig;
+}
+- (void)scrollViewDidEndDragging:(UIScrollView *)list willDecelerate:(BOOL)decelerate {
+    %orig;
+    if ([list.accessibilityIdentifier isEqualToString:kListIdentifier]) SGRPlayerHeaderRefreshGlass(YES);
+}
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)list {
+    %orig;
+    if ([list.accessibilityIdentifier isEqualToString:kListIdentifier]) SGRPlayerHeaderRefreshGlass(YES);
 }
 %end
 

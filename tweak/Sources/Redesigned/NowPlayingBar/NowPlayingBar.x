@@ -716,6 +716,8 @@ static void applyDock(BOOL animated) {
     NSUInteger generation = ++sg_dockAnimGeneration;
 
     // Start from the exact card silhouette at t=0 with pixel-matched cover & text (zero scale shift!).
+    // Atomic 1-frame handoff on dock: hide `view` in the exact same transaction `mini` becomes opaque so two
+    // UIGlassEffect cards are NEVER stacked (eliminating the bright white double-glass flash).
     if (docked) {
         [mini resumeMarquee];
         [UIView performWithoutAnimation:^{
@@ -723,12 +725,15 @@ static void applyDock(BOOL animated) {
             if (!wasAnimating) {
                 placeMini(mini, card);
                 [mini layoutIfNeeded];
-                mini.alpha = 1;
             }
+            mini.alpha = 1;
+            view.alpha = 0;
         }];
     } else {
         [UIView performWithoutAnimation:^{
             mini.hidden = NO;
+            mini.alpha = 1;
+            view.alpha = 0;
         }];
     }
     void (^settle)(void) = ^{
@@ -765,27 +770,15 @@ static void applyDock(BOOL animated) {
         }
     }];
 
-    UIViewAnimationOptions curveOpt = UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseInOut;
-    if (docked) {
-        // `mini` is already opaque at `card` with exact Spotify fonts & cover; hide `view` cleanly as the pill launches.
-        [UIView animateWithDuration:0.05 delay:0 options:curveOpt animations:^{
-            mini.alpha = 1;
-            view.alpha = 0;
-        } completion:nil];
-    } else {
-        // Zero-blackout staggered handoff: bring `view` to alpha 1 underneath `mini` as `mini` nears `card`,
-        // then smoothly dissolve `mini` once `view` is already 100% opaque.
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    if (!docked) {
+        // Atomic 1-frame handoff once `mini` arrives at `card`: swap `view` in and `mini` out in the exact same
+        // transaction — zero dark blackout (0 glass) and zero bright white flash (2 stacked glass).
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.31 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (generation != sg_dockAnimGeneration) return;
-            [UIView animateWithDuration:0.10 delay:0 options:curveOpt animations:^{
+            [UIView performWithoutAnimation:^{
                 view.alpha = 1;
-            } completion:nil];
-        });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.32 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (generation != sg_dockAnimGeneration) return;
-            [UIView animateWithDuration:0.08 delay:0 options:curveOpt animations:^{
                 mini.alpha = 0;
-            } completion:nil];
+            }];
         });
     }
 

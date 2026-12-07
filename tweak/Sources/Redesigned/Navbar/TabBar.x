@@ -659,6 +659,9 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     };
     void (^start)(void) = ^{
         syncTravelImages();
+        // Atomic 1-frame handoff on minimize: hide `bar` in the exact same transaction `buttons[0]` appears at
+        // `fullPill` so two UIGlassEffect pills are NEVER stacked (eliminating the bright white double-glass flash).
+        if (minimized) bar.alpha = 0;
         for (NSUInteger i = 0; i < 2; i++) {
             SGRDockButton *button = buttons[i];
             BOOL enabled = (i == 0 || hasRight);
@@ -671,6 +674,8 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
                 // then pinches into view as buttons[0] shrinks leftward.
                 button.alpha = !enabled ? 0 : (minimized && i == 1 ? 0 : 1);
                 [button layoutIfNeeded];
+            } else if (minimized && i == 0) {
+                button.alpha = 1;
             }
             UIImageView *g = travel[i];
             g.hidden = !enabled;
@@ -737,14 +742,8 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
 
     UIViewAnimationOptions curveOpt = UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseInOut;
     if (minimized) {
-        // Hide the full UITabBar quickly (60ms) with no scale shift so travel[0]/[1] take over cleanly with zero double-icon.
-        [UIView animateWithDuration:0.06 delay:0 options:curveOpt animations:^{
-            bar.alpha = 0;
-            buttons[0].alpha = 1;
-            travel[0].alpha = 1;
-            if (hasRight) travel[1].alpha = 1;
-        } completion:nil];
-        // Right glass droplet pinches into view smoothly as buttons[0]'s right edge pulls left past it.
+        // `bar` was already swapped out atomically in `start()` so only one glass pill is ever visible.
+        // Right glass droplet pinches into view smoothly inside the same UIGlassContainerEffect (native merge, zero double-stack).
         if (hasRight) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.03 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (generation != sg_barAnimGeneration) return;
@@ -754,8 +753,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             });
         }
     } else {
-        // IMPORTANT (iOS 26 UIGlassContainerEffect): schedule via generation-guarded dispatch_after so model alpha
-        // stays 1.0 on buttons[0] until `bar` is fully opaque underneath — zero glass blackout!
+        // Right droplet merges into buttons[0] inside UIGlassContainerEffect while expanding.
         if (hasRight) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (generation != sg_barAnimGeneration) return;
@@ -764,18 +762,15 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
                 } completion:nil];
             });
         }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.19 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        // Atomic 1-frame handoff once `buttons[0]` reaches `fullPill`: swap `bar` in and `buttons[0]` + `travel` out
+        // in the exact same transaction — zero dark blackout (0 glass) and zero bright white flash (2 stacked glass).
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.29 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (generation != sg_barAnimGeneration) return;
-            [UIView animateWithDuration:0.11 delay:0 options:curveOpt animations:^{
+            [UIView performWithoutAnimation:^{
                 bar.alpha = 1;
-            } completion:nil];
-        });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (generation != sg_barAnimGeneration) return;
-            [UIView animateWithDuration:0.08 delay:0 options:curveOpt animations:^{
                 buttons[0].alpha = 0;
                 for (UIImageView *g in travel) g.alpha = 0;
-            } completion:nil];
+            }];
         });
     }
 
