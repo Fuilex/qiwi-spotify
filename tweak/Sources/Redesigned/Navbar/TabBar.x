@@ -354,7 +354,14 @@ static NSUInteger sg_barAnimGeneration;
 @end
 
 // The bar's glass platter, in the host's coordinates: the widest view of a bar's height inside the system bar.
+static CGRect sg_cachedPill;
+static CGSize sg_cachedPillHostSize;
+
 static CGRect pillIn(UIView *host, UITabBar *bar) {
+    if (!CGAffineTransformIsIdentity(bar.transform) && !CGRectIsEmpty(sg_cachedPill)
+        && CGSizeEqualToSize(sg_cachedPillHostSize, host.bounds.size)) {
+        return sg_cachedPill;
+    }
     __block CGRect best = CGRectNull;
     __block CGFloat widest = 0;
     SGForEachView(bar, ^(UIView *v) {
@@ -365,7 +372,13 @@ static CGRect pillIn(UIView *host, UITabBar *bar) {
             best = SGFrameIn(v, host);
         }
     });
-    if (!CGRectIsNull(best)) return best;
+    if (!CGRectIsNull(best)) {
+        if (CGAffineTransformIsIdentity(bar.transform)) {
+            sg_cachedPill = best;
+            sg_cachedPillHostSize = host.bounds.size;
+        }
+        return best;
+    }
     CGFloat bottom = host.window.safeAreaInsets.bottom;
     CGFloat height = 62;
     return CGRectMake(20, host.bounds.size.height - bottom - height, host.bounds.size.width - 40, height);
@@ -508,6 +521,15 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     SGRSystemTabBar *bar = objc_getAssociatedObject(stockBar, &kBarKey);
     if (!host || !bar || !host.window) return;
     BOOL minimized = sg_minimized;
+
+    // Cancel any in-flight animators FIRST so layoutDock reads clean state and delayed fades can never fight.
+    stopBarAnimator(sg_barAnimator);
+    sg_barAnimator = nil;
+    stopBarAnimator(sg_fadeAnimator);
+    sg_fadeAnimator = nil;
+    sg_barAnimating = NO;
+    NSUInteger generation = ++sg_barAnimGeneration;
+
     CGRect circles[2], shapes[2];
     UIView *glassHost = nil;
     CGRect row = layoutDock(stockBar, host, bar, circles, shapes, &glassHost);
@@ -519,14 +541,6 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     bar.userInteractionEnabled = !minimized;
     for (SGRDockButton *button in buttons) button.userInteractionEnabled = minimized;
     SGRDockNowPlayingCard(minimized, row, glassHost ?: host, animated);
-
-    // Cancel any in-flight animators cleanly at their current visual position so delayed fades can never fight.
-    stopBarAnimator(sg_barAnimator);
-    sg_barAnimator = nil;
-    stopBarAnimator(sg_fadeAnimator);
-    sg_fadeAnimator = nil;
-    sg_barAnimating = NO;
-    NSUInteger generation = ++sg_barAnimGeneration;
 
     // Compute each dock button's exact slot X inside the system UITabBar's pill so its icon glides
     // pixel-accurately from its real tab position to the minimized circle and back (never disappearing).
@@ -615,6 +629,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             if (minimized) {
                 [UIView addKeyframeWithRelativeStartTime:0.0 relativeDuration:0.35 animations:^{
                     bar.alpha = 0;
+                    for (SGRDockButton *button in buttons) button.alpha = 1;
                 }];
                 [UIView addKeyframeWithRelativeStartTime:0.10 relativeDuration:0.40 animations:^{
                     for (SGRDockButton *button in buttons) button.glyph.alpha = 1;

@@ -6,9 +6,21 @@
 @end
 
 static void collectPanes(UIView *view, NSMutableArray<UIView *> *panes) {
+    Class containerEffect = NSClassFromString(@"UIGlassContainerEffect");
     for (UIView *sub in view.subviews) {
         if (sub.hidden || sub.alpha < 0.01) continue;
-        if ([sub isKindOfClass:UIVisualEffectView.class] || [NSStringFromClass(sub.class) hasSuffix:@"PlatterView"]) {
+        if ([sub isKindOfClass:UIVisualEffectView.class]) {
+            UIVisualEffectView *vev = (UIVisualEffectView *)sub;
+            // A UIGlassContainerEffect groups child glass panes without drawing a pane of its own.
+            if ((containerEffect && [vev.effect isKindOfClass:containerEffect])
+                || [NSStringFromClass(sub.class) isEqualToString:@"SGRGlassDockContainer"]) {
+                collectPanes(vev.contentView, panes);
+                continue;
+            }
+            [panes addObject:sub];
+            continue;
+        }
+        if ([NSStringFromClass(sub.class) hasSuffix:@"PlatterView"]) {
             [panes addObject:sub];
             continue;
         }

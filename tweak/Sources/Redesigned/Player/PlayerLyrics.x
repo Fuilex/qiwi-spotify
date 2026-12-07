@@ -979,7 +979,7 @@ static SGRPlayerLyricsWatcher *sg_watcher;
         [sg_rest invalidate];
         sg_rest = nil;
     }];
-    [NSNotificationCenter.defaultCenter addObserverForName:SGSingDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+    [NSNotificationCenter.defaultCenter addObserverForName:SGSingDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
         if (!sg_open || !sg_host) return;
         syncSingControl(objc_getAssociatedObject(sg_host, &kOverlayKey));
     }];
@@ -997,7 +997,7 @@ static SGRPlayerLyricsWatcher *sg_watcher;
         setAlone(NO, YES);
         restartRest();
     }];
-    [NSNotificationCenter.defaultCenter addObserverForName:SGRNowPlayingArtworkDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+    [NSNotificationCenter.defaultCenter addObserverForName:SGRNowPlayingArtworkDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
         if (!sg_open) return;
         SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(sg_host, &kOverlayKey);
         overlay.cover.image = SGRNowPlayingArtwork(NULL, NULL);

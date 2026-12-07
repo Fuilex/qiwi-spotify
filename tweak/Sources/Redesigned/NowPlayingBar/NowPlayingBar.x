@@ -613,7 +613,15 @@ static void applyDock(BOOL animated) {
     else if (host.subviews.lastObject != mini) [host bringSubviewToFront:mini];
     refreshMini();
 
+    // Measure the card without any temporary minimize translation on `view` so mid-flight reversals stay pixel-exact.
+    CGAffineTransform savedTransform = view.transform;
+    if (!CGAffineTransformIsIdentity(savedTransform)) {
+        [UIView performWithoutAnimation:^{ view.transform = CGAffineTransformIdentity; }];
+    }
     CGRect card = [host convertRect:glass.bounds fromView:glass];
+    if (!CGAffineTransformIsIdentity(savedTransform)) {
+        [UIView performWithoutAnimation:^{ view.transform = savedTransform; }];
+    }
     CGRect row = [host convertRect:sg_dockRow fromView:nil];
     // The pill is as high as the buttons beside it, and keeps their middle.
     CGRect pill = CGRectMake(row.origin.x, CGRectGetMidY(row) - kPillHeight / 2, row.size.width, kPillHeight);
@@ -621,7 +629,7 @@ static void applyDock(BOOL animated) {
     CGFloat pillAlpha = docked ? 1 : 0, cardAlpha = docked ? 0 : 1;
 
     BOOL settled = !sg_dockAnimating && (mini.hidden == !docked) && CGRectEqualToRect(mini.frame, target)
-        && mini.alpha == pillAlpha && view.alpha == cardAlpha;
+        && mini.alpha == pillAlpha && view.alpha == cardAlpha && CGAffineTransformIsIdentity(view.transform);
     mini.userInteractionEnabled = docked;
     view.userInteractionEnabled = !docked;
     if (settled) return;
@@ -641,8 +649,8 @@ static void applyDock(BOOL animated) {
             if (mini.alpha < 0.01) {
                 placeMini(mini, card);
                 [mini layoutIfNeeded];
+                mini.alpha = 1;
             }
-            mini.alpha = 1;
         }];
     } else {
         [UIView performWithoutAnimation:^{
@@ -686,6 +694,7 @@ static void applyDock(BOOL animated) {
     UIViewPropertyAnimator *fade = nil;
     if (docked) {
         fade = [[UIViewPropertyAnimator alloc] initWithDuration:0.06 curve:UIViewAnimationCurveEaseOut animations:^{
+            mini.alpha = 1;
             view.alpha = 0;
             view.transform = CGAffineTransformMakeTranslation(0, 6);
         }];
