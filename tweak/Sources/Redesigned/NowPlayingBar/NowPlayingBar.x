@@ -271,11 +271,12 @@ static const CGFloat kPillHeight = 48, kPillInset = 4, kPillGap = 10, kToggleWid
 @interface SGRMiniPlayer : UIVisualEffectView
 @property (nonatomic, readonly) UIImageView *cover;
 @property (nonatomic, readonly) UILabel *title;
+@property (nonatomic, readonly) UILabel *artist;
 @property (nonatomic, readonly) UIView *titleClip;
 @property (nonatomic, readonly) UIButton *toggle;
 @property (nonatomic, readonly) UIButton *open;
 @property (nonatomic) BOOL paused;
-- (void)showTitle:(NSString *)title cover:(UIImage *)cover paused:(BOOL)paused;
+- (void)showTitle:(NSString *)title artist:(NSString *)artist cover:(UIImage *)cover paused:(BOOL)paused;
 // Starts a long title scrolling again (an animation does not outlive the app in the background or the pill being off screen).
 - (void)resumeMarquee;
 @end
@@ -293,6 +294,7 @@ static void togglePlayback(void);
     if (!(self = [super initWithEffect:effect])) return nil;
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     SGShapeGlass(self, kPillHeight / 2, YES);
+    self.contentView.clipsToBounds = YES;
 
     // Behind everything: a touch anywhere on the pill but the button opens the player, and VoiceOver finds one element.
     _open = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -313,12 +315,20 @@ static void togglePlayback(void);
     _titleClip.userInteractionEnabled = NO;
     [self.contentView addSubview:_titleClip];
     _title = [UILabel new];
-    _title.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    _title.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
     _title.textColor = SGRPrimary();
     _title.lineBreakMode = NSLineBreakByTruncatingTail;
     _title.numberOfLines = 1;
     _title.userInteractionEnabled = NO;
     [_titleClip addSubview:_title];
+
+    _artist = [UILabel new];
+    _artist.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
+    _artist.textColor = [UIColor colorWithWhite:1 alpha:0.68];
+    _artist.lineBreakMode = NSLineBreakByTruncatingTail;
+    _artist.numberOfLines = 1;
+    _artist.userInteractionEnabled = NO;
+    [self.contentView addSubview:_artist];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resumeMarquee) name:UIApplicationDidBecomeActiveNotification object:nil];
 
     _toggle = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -332,17 +342,30 @@ static void togglePlayback(void);
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect bounds = self.bounds;
-    CGFloat side = bounds.size.height - 2 * kPillInset;
+    // Keep the cover at a constant 40 pt size, vertically centered, so it never pops out during morphs.
+    CGFloat side = MIN(40, MAX(28, bounds.size.height - 2 * kPillInset));
+    CGFloat coverY = (bounds.size.height - side) / 2;
     _open.frame = bounds;
     BOOL rounded = SGFlag(SGRKeyNowPlayingRoundedArtwork, NO);
     CGFloat coverX = kPillInset + (rounded ? 2 : 0);
-    _cover.frame = CGRectMake(coverX, kPillInset, side, side);
+    _cover.frame = CGRectMake(coverX, coverY, side, side);
     _cover.layer.cornerRadius = rounded ? MIN(9, side * 0.22) : side / 2;
     _cover.layer.cornerCurve = kCACornerCurveContinuous;
     CGFloat toggleWidth = MIN(kToggleWidth, bounds.size.width / 3);
     _toggle.frame = CGRectMake(bounds.size.width - toggleWidth - 6, 0, toggleWidth, bounds.size.height);
     CGFloat left = CGRectGetMaxX(_cover.frame) + kPillGap;
-    _titleClip.frame = CGRectMake(left, 0, MAX(0, CGRectGetMinX(_toggle.frame) - kPillGap - left), bounds.size.height);
+    CGFloat textWidth = MAX(0, CGRectGetMinX(_toggle.frame) - kPillGap - left);
+    if (_artist.text.length) {
+        CGFloat titleH = 17, artistH = 15, totalH = titleH + artistH;
+        CGFloat topY = (bounds.size.height - totalH) / 2;
+        _titleClip.frame = CGRectMake(left, topY, textWidth, titleH);
+        _artist.frame = CGRectMake(left, topY + titleH, textWidth, artistH);
+        _artist.hidden = NO;
+    } else {
+        _titleClip.frame = CGRectMake(left, 0, textWidth, bounds.size.height);
+        _artist.frame = CGRectZero;
+        _artist.hidden = YES;
+    }
     [self layoutTitle];
 }
 
@@ -408,12 +431,19 @@ static const CGFloat kMarqueeSpeed = 32, kMarqueePause = 1.4, kMarqueeFade = 18;
     _toggle.accessibilityLabel = paused ? @"Play" : @"Pause";
 }
 
-- (void)showTitle:(NSString *)title cover:(UIImage *)cover paused:(BOOL)paused {
+- (void)showTitle:(NSString *)title artist:(NSString *)artist cover:(UIImage *)cover paused:(BOOL)paused {
+    BOOL needsLayout = NO;
     if (title.length && ![_title.text isEqualToString:title]) {
         _title.text = title;
-        [self setNeedsLayout];
+        needsLayout = YES;
     }
-    _open.accessibilityLabel = _title.text;
+    NSString *artistText = artist ?: @"";
+    if (![_artist.text ?: @"" isEqualToString:artistText]) {
+        _artist.text = artistText;
+        needsLayout = YES;
+    }
+    if (needsLayout) [self setNeedsLayout];
+    _open.accessibilityLabel = artistText.length ? [NSString stringWithFormat:@"%@, %@", _title.text ?: @"", artistText] : _title.text;
     if (_cover.image != cover) _cover.image = cover;
     if (_paused != paused) {
         // The glyph swaps in place, so the button does not jump while the track goes on.
@@ -433,6 +463,7 @@ static SGRMiniPlayer *miniPlayer(void) {
     if (!sg_mini) {
         sg_mini = [SGRMiniPlayer new];
         sg_mini.alpha = 0;
+        sg_mini.hidden = YES;
         sg_mini.userInteractionEnabled = NO;
     }
     return sg_mini;
@@ -477,7 +508,17 @@ static void refreshMini(void) {
     SGRMiniPlayer *mini = sg_mini;
     if (!mini) return;
     SPTPlayerState *state = SGPlayerState();
-    [mini showTitle:state.track.trackTitle cover:currentCover() paused:state.isPaused];
+    SPTPlayerTrack *track = state.track;
+    NSString *title = track.trackTitle;
+    NSString *artist = track.artistName;
+    if (track) {
+        NSDictionary *metadata = [track.metadata isKindOfClass:NSDictionary.class] ? track.metadata : nil;
+        NSString *albumURI = [metadata[@"album_uri"] isKindOfClass:NSString.class] ? metadata[@"album_uri"] : nil;
+        NSDictionary *edit = SGTrackEditFor(SGURIString(track.URI), albumURI);
+        if ([edit[@"title"] isKindOfClass:NSString.class] && ((NSString *)edit[@"title"]).length) title = edit[@"title"];
+        if ([edit[@"artist"] isKindOfClass:NSString.class] && ((NSString *)edit[@"artist"]).length) artist = edit[@"artist"];
+    }
+    [mini showTitle:title artist:artist cover:currentCover() paused:state.isPaused];
 }
 
 static void togglePlayback(void) {
@@ -539,6 +580,13 @@ static void stopDockAnimator(UIViewPropertyAnimator *animator) {
     if (animator.state == UIViewAnimatingStateStopped) [animator finishAnimationAtPosition:UIViewAnimatingPositionCurrent];
 }
 
+static void placeMini(UIView *view, CGRect frame) {
+    CGRect bounds = (CGRect){CGPointZero, frame.size};
+    CGPoint center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+    if (!CGRectEqualToRect(view.bounds, bounds)) view.bounds = bounds;
+    if (!CGPointEqualToPoint(view.center, center)) view.center = center;
+}
+
 static void applyDock(BOOL animated) {
     if (!animated && sg_dockAnimating) return;
     UIView *view = sg_container.viewIfLoaded;
@@ -550,6 +598,7 @@ static void applyDock(BOOL animated) {
     BOOL docked = sg_docked && hasTrack();
     SGRMiniPlayer *mini = miniPlayer();
     if (mini.superview != host) [host addSubview:mini];
+    else if (host.subviews.lastObject != mini) [host bringSubviewToFront:mini];
     refreshMini();
 
     CGRect card = [host convertRect:glass.bounds fromView:glass];
@@ -559,7 +608,8 @@ static void applyDock(BOOL animated) {
     CGRect target = docked ? pill : card;
     CGFloat pillAlpha = docked ? 1 : 0, cardAlpha = docked ? 0 : 1;
 
-    BOOL settled = !sg_dockAnimating && CGRectEqualToRect(mini.frame, target) && mini.alpha == pillAlpha && view.alpha == cardAlpha;
+    BOOL settled = !sg_dockAnimating && (mini.hidden == !docked) && CGRectEqualToRect(mini.frame, target)
+        && mini.alpha == pillAlpha && view.alpha == cardAlpha;
     mini.userInteractionEnabled = docked;
     view.userInteractionEnabled = !docked;
     if (settled) return;
@@ -571,18 +621,28 @@ static void applyDock(BOOL animated) {
     sg_dockAnimating = NO;
     NSUInteger generation = ++sg_dockAnimGeneration;
 
-    // Out of sight, the pill waits on the card, so it comes out of it on the way down and goes back into it on the way up.
-    if (mini.alpha < 0.01 && docked) {
+    // Start from the exact card silhouette at t=0 and swap immediately so Spotify's card never trails behind as a ghost.
+    if (docked) {
         [mini resumeMarquee];
         [UIView performWithoutAnimation:^{
-            mini.frame = card;
-            [mini layoutIfNeeded];
+            mini.hidden = NO;
+            if (mini.alpha < 0.01) {
+                placeMini(mini, card);
+                [mini layoutIfNeeded];
+            }
+            mini.alpha = 1;
+            view.alpha = 0;
+        }];
+    } else {
+        [UIView performWithoutAnimation:^{
+            mini.hidden = NO;
         }];
     }
     void (^settle)(void) = ^{
-        mini.frame = target;
+        placeMini(mini, target);
         [mini layoutIfNeeded];
         mini.alpha = pillAlpha;
+        mini.hidden = !docked;
         view.alpha = cardAlpha;
     };
     if (!animated) {
@@ -591,11 +651,11 @@ static void applyDock(BOOL animated) {
     }
     sg_dockAnimating = YES;
 
-    // Exact same spring as TabBar.x so the mini player glides in lockstep with the dock buttons.
-    UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithDampingRatio:0.88];
-    UIViewPropertyAnimator *morph = [[UIViewPropertyAnimator alloc] initWithDuration:0.44 timingParameters:spring];
+    // Exact same 0.36s / 0.86 spring as TabBar.x so the mini player glides in lockstep with the dock buttons.
+    UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithDampingRatio:0.86];
+    UIViewPropertyAnimator *morph = [[UIViewPropertyAnimator alloc] initWithDuration:0.36 timingParameters:spring];
     [morph addAnimations:^{
-        mini.frame = target;
+        placeMini(mini, target);
         [mini layoutIfNeeded];
     }];
     [morph addCompletion:^(UIViewAnimatingPosition finalPosition) {
@@ -608,20 +668,18 @@ static void applyDock(BOOL animated) {
         }
     }];
 
-    // Crisp handoff without ghostly double-overlap: swap fast on minimize, and only swap back as the pill lands on expand.
+    // On expand, keep the single solid mini pill gliding all the way up to `card`, and hand off to Spotify's card
+    // only in the final ~55ms once it has landed right on top of `card` — zero double-card ghosting.
     UIViewPropertyAnimator *fade = nil;
-    if (docked) {
-        fade = [[UIViewPropertyAnimator alloc] initWithDuration:0.14 curve:UIViewAnimationCurveEaseOut animations:^{
-            mini.alpha = 1;
-            view.alpha = 0;
+    if (!docked) {
+        fade = [[UIViewPropertyAnimator alloc] initWithDuration:0.36 curve:UIViewAnimationCurveEaseInOut animations:^{
+            [UIView animateKeyframesWithDuration:0 delay:0 options:0 animations:^{
+                [UIView addKeyframeWithRelativeStartTime:0.84 relativeDuration:0.16 animations:^{
+                    view.alpha = 1;
+                    mini.alpha = 0;
+                }];
+            } completion:nil];
         }];
-    } else {
-        CGFloat delay = view.alpha > 0.2 ? 0.0 : 0.65;
-        fade = [[UIViewPropertyAnimator alloc] initWithDuration:0.34 curve:UIViewAnimationCurveEaseInOut animations:nil];
-        [fade addAnimations:^{
-            view.alpha = 1;
-            mini.alpha = 0;
-        } delayFactor:delay];
     }
 
     sg_dockAnimator = morph;

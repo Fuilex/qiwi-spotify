@@ -7,7 +7,7 @@
 #import "Headers/SPTEncoreIconView.h"
 #import <objc/message.h>
 
-static char kBarKey, kHostKey, kDockKey;
+static char kBarKey, kHostKey, kDockKey, kDockContainerKey;
 static __weak UIView *sg_stockBar;
 static CGFloat sg_room, sg_glassHeight;   // see "room for the glass bar"
 
@@ -280,13 +280,37 @@ static void forwardTap(UIView *item) {
 
 #pragma mark - the two round buttons
 
-static const CGFloat kDockSize = 48, kDockGap = 8;
-static const NSTimeInterval kDockSpringDuration = 0.44;
-static const CGFloat kDockSpringDamping = 0.88;
+static const CGFloat kDockSize = 48, kDockGap = 8, kDockContainerTopPad = 120;
+static const NSTimeInterval kDockSpringDuration = 0.36;
+static const CGFloat kDockSpringDamping = 0.86;
 static UIViewPropertyAnimator *sg_barAnimator;
 static UIViewPropertyAnimator *sg_fadeAnimator;
 static BOOL sg_barAnimating;
 static NSUInteger sg_barAnimGeneration;
+
+// Hosts the two dock buttons and the docked mini player in one UIGlassContainerEffect so iOS 26 morphs
+// and pinches their Liquid Glass shapes continuously, like Apple Music's tab bar.
+@interface SGRGlassDockContainer : UIVisualEffectView
+@end
+
+@implementation SGRGlassDockContainer
+- (instancetype)init {
+    Class containerClass = NSClassFromString(@"UIGlassContainerEffect");
+    UIVisualEffect *effect = containerClass ? [containerClass new] : nil;
+    if (effect && [effect respondsToSelector:@selector(setSpacing:)]) {
+        ((void (*)(id, SEL, CGFloat))objc_msgSend)(effect, @selector(setSpacing:), (CGFloat)kDockGap);
+    }
+    if (!(self = [super initWithEffect:effect])) return nil;
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.clipsToBounds = NO;
+    self.contentView.clipsToBounds = NO;
+    return self;
+}
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    return (hit == self || hit == self.contentView) ? nil : hit;
+}
+@end
 
 @interface SGRDockButton : UIVisualEffectView
 @property (nonatomic, weak) UIView *source;
@@ -316,11 +340,12 @@ static NSUInteger sg_barAnimGeneration;
     CGFloat x = self.alignTrailing ? CGRectGetMaxX(self.bounds) - size : 0;
     _glyph.frame = CGRectMake(x, (self.bounds.size.height - size) / 2, size, size);
 }
-// A tap on a round button opens its tab and brings the bar back, as the Music app's does: the pill and the two
-// buttons gather into the full bar again, with the now playing card above it.
+// Tapping an inactive circle switches to its tab and expands the bar; tapping the active tab's circle
+// simply expands the bar in place without popping the current navigation stack (like Apple Music).
 - (void)tapped {
     UIView *source = self.source;
-    if (source) forwardTap(source);
+    BOOL active = source && (source == sg_customSource || isActive(source));
+    if (source && !active) forwardTap(source);
     SGRSetTabBarMinimized(NO, YES);
 }
 @end
@@ -351,6 +376,19 @@ static void place(UIView *view, CGRect frame) {
     if (!CGPointEqualToPoint(view.center, center)) view.center = center;
 }
 
+static SGRGlassDockContainer *dockContainer(UIView *stockBar, UIView *host) {
+    SGRGlassDockContainer *container = objc_getAssociatedObject(stockBar, &kDockContainerKey);
+    if (!container) {
+        container = [SGRGlassDockContainer new];
+        objc_setAssociatedObject(stockBar, &kDockContainerKey, container, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGRect frame = CGRectMake(0, -kDockContainerTopPad, host.bounds.size.width, host.bounds.size.height + kDockContainerTopPad);
+    if (!CGRectEqualToRect(container.frame, frame)) container.frame = frame;
+    if (container.superview != host) [host addSubview:container];
+    else if (host.subviews.lastObject != container) [host bringSubviewToFront:container];
+    return container;
+}
+
 static NSArray<SGRDockButton *> *dockButtons(UIView *stockBar) {
     NSArray *buttons = objc_getAssociatedObject(stockBar, &kDockKey);
     if (!buttons) {
@@ -358,10 +396,11 @@ static NSArray<SGRDockButton *> *dockButtons(UIView *stockBar) {
         SGRDockButton *right = [SGRDockButton new];
         right.alignTrailing = YES;
         buttons = @[left, right];
-        // Out of sight until the bar minimizes.
+        // Hidden until the bar minimizes so zero-alpha glass panes don't affect the container at rest.
         for (SGRDockButton *button in buttons) {
             button.alpha = 0;
             button.glyph.alpha = 0;
+            button.hidden = YES;
             button.userInteractionEnabled = NO;
         }
         objc_setAssociatedObject(stockBar, &kDockKey, buttons, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -369,36 +408,70 @@ static NSArray<SGRDockButton *> *dockButtons(UIView *stockBar) {
     return buttons;
 }
 
-// The first and last tab's glyphs and places; the row left between them, in window coordinates.
-//
-// Minimized, the two buttons are 48 pt circles at the bar's ends. Expanded, they are where the bar draws its own: the
-// first one grows into the capsule that holds the tabs and the last one into the round button beside it, and that
-// growth is the animation between the two (applyMinimized). `circles` and `shapes` answer for the two states, left
-// then right. When they are asked for, the caller animates the buttons and they are not placed here; otherwise they
-// are placed where the current state has them.
-static CGRect layoutDock(UIView *stockBar, UIView *host, UITabBar *bar, CGRect circles[2], CGRect shapes[2]) {
+static BOOL isSearchTab(UIView *item) {
+    NSString *rawTitle = labelIn(item).text;
+    if (!rawTitle.length) return NO;
+    NSString *title = rawTitle.lowercaseString;
+    if ([title isEqualToString:@"search"] || [title isEqualToString:@"поиск"]) return YES;
+    NSString *defaultIcon = SGRNavbarDefaultIcon(rawTitle);
+    return [defaultIcon isEqualToString:@"search"];
+}
+
+// The active tab on the left and Search (or last tab) on the right, matching Apple Music's minimized dock.
+static CGRect layoutDock(UIView *stockBar, UIView *host, UITabBar *bar, CGRect circles[2], CGRect shapes[2], UIView **glassHostOut) {
     NSArray<UIView *> *sources = ((SGRSystemTabBar *)bar).sources;
+    SGRGlassDockContainer *container = dockContainer(stockBar, host);
+    UIView *glassHost = container.contentView;
+    if (glassHostOut) *glassHostOut = glassHost;
     NSArray<SGRDockButton *> *buttons = dockButtons(stockBar);
     CGRect pill = pillIn(host, bar);
     CGFloat middle = CGRectGetMidY(pill);
     CGRect left = CGRectMake(CGRectGetMinX(pill), middle - kDockSize / 2, kDockSize, kDockSize);
     CGRect right = CGRectOffset(left, CGRectGetMaxX(pill) - CGRectGetMinX(pill) - kDockSize, 0);
-    // The bar's own shapes: the tabs' capsule, and the round search button at the end with a gap between them.
+    // Start/end shapes match the full single glass pill pixel-for-pixel; tucked inside UIGlassContainerEffect,
+    // fullRight fuses seamlessly into fullPill at t=0 and pinches off smoothly into the right circle.
     CGFloat full = pill.size.height;
     CGRect fullRight = CGRectMake(CGRectGetMaxX(pill) - full, CGRectGetMinY(pill), full, full);
-    CGRect capsule = CGRectMake(CGRectGetMinX(pill), CGRectGetMinY(pill), CGRectGetMinX(fullRight) - kDockGap - CGRectGetMinX(pill), full);
-    if (circles) { circles[0] = left; circles[1] = right; }
-    if (shapes) { shapes[0] = capsule; shapes[1] = fullRight; }
+    CGRect fullPill = pill;
+
+    CGRect leftInGlass = [glassHost convertRect:left fromView:host];
+    CGRect rightInGlass = [glassHost convertRect:right fromView:host];
+    CGRect shape0InGlass = [glassHost convertRect:fullPill fromView:host];
+    CGRect shape1InGlass = [glassHost convertRect:fullRight fromView:host];
+    if (circles) { circles[0] = leftInGlass; circles[1] = rightInGlass; }
+    if (shapes) { shapes[0] = shape0InGlass; shapes[1] = shape1InGlass; }
+
+    UIView *rightSource = nil;
+    if (sources.count > 1) {
+        for (UIView *s in sources) {
+            if (isSearchTab(s)) { rightSource = s; break; }
+        }
+        if (!rightSource) rightSource = sources.lastObject;
+    }
+    UIView *activeSource = nil;
+    if (sg_customSource && [sources containsObject:sg_customSource]) activeSource = sg_customSource;
+    else {
+        for (UIView *s in sources) {
+            if (isActive(s)) { activeSource = s; break; }
+        }
+    }
+    UIView *leftSource = (activeSource && activeSource != rightSource) ? activeSource : sources.firstObject;
+    if (leftSource == rightSource && sources.count > 1) {
+        for (UIView *s in sources) {
+            if (s != rightSource) { leftSource = s; break; }
+        }
+    }
+
     UIColor *accent = SGRAccent();
     for (NSUInteger i = 0; i < 2; i++) {
         SGRDockButton *button = buttons[i];
-        UIView *source = sources.count > 1 || i == 0 ? (i == 0 ? sources.firstObject : sources.lastObject) : nil;
+        UIView *source = (i == 0) ? leftSource : rightSource;
         button.source = source;
-        if (button.superview != host) [host addSubview:button];
-        if (!circles) place(button, sg_minimized ? (i == 0 ? left : right) : (i == 0 ? capsule : fullRight));
-        else if (CGRectIsEmpty(button.bounds)) place(button, sg_minimized ? (i == 0 ? capsule : fullRight) : (i == 0 ? left : right));
+        if (button.superview != glassHost) [glassHost insertSubview:button atIndex:0];
+        if (!circles) place(button, sg_minimized ? (i == 0 ? leftInGlass : rightInGlass) : (i == 0 ? shape0InGlass : shape1InGlass));
+        else if (CGRectIsEmpty(button.bounds)) place(button, sg_minimized ? (i == 0 ? shape0InGlass : shape1InGlass) : (i == 0 ? leftInGlass : rightInGlass));
         if (!source) continue;
-        BOOL active = isActive(source);
+        BOOL active = (source == sg_customSource) || isActive(source);
         UIImage *image = glyphOf(source, active);
         if (image && button.glyph.image != image) button.glyph.image = image;
         UIColor *tint = active ? accent : [UIColor colorWithWhite:1 alpha:0.92];
@@ -407,13 +480,13 @@ static CGRect layoutDock(UIView *stockBar, UIView *host, UITabBar *bar, CGRect c
     }
     // One tab alone has no second button to stand at the right.
     if (sources.count < 2) buttons[1].hidden = YES;
-    else buttons[1].hidden = NO;
+    else if (sg_minimized || sg_barAnimating) buttons[1].hidden = NO;
     CGRect row = CGRectMake(CGRectGetMaxX(left) + kDockGap, middle - kDockSize / 2,
                             CGRectGetMinX(right) - CGRectGetMaxX(left) - 2 * kDockGap, kDockSize);
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        SGLog(@"tab bar: pill %@, buttons %@ / %@, capsule %@ / %@, row %@ (host %@)", NSStringFromCGRect(pill), NSStringFromCGRect(left),
-              NSStringFromCGRect(right), NSStringFromCGRect(capsule), NSStringFromCGRect(fullRight), NSStringFromCGRect(row), NSStringFromCGRect(host.bounds));
+        SGLog(@"tab bar: pill %@, buttons %@ / %@, row %@ (host %@)", NSStringFromCGRect(pill), NSStringFromCGRect(left),
+              NSStringFromCGRect(right), NSStringFromCGRect(row), NSStringFromCGRect(host.bounds));
     });
     return [host convertRect:row toView:nil];
 }
@@ -433,14 +506,16 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     if (!host || !bar || !host.window) return;
     BOOL minimized = sg_minimized;
     CGRect circles[2], shapes[2];
-    CGRect row = layoutDock(stockBar, host, bar, circles, shapes);
+    UIView *glassHost = nil;
+    CGRect row = layoutDock(stockBar, host, bar, circles, shapes, &glassHost);
     // Blocks cannot capture C arrays under ARC; copy the four CGRect values into scalar locals.
     CGRect circle0 = circles[0], circle1 = circles[1];
     CGRect shape0 = shapes[0], shape1 = shapes[1];
     NSArray<SGRDockButton *> *buttons = dockButtons(stockBar);
+    BOOL hasRight = ((SGRSystemTabBar *)bar).sources.count >= 2;
     bar.userInteractionEnabled = !minimized;
     for (SGRDockButton *button in buttons) button.userInteractionEnabled = minimized;
-    SGRDockNowPlayingCard(minimized, row, host, animated);
+    SGRDockNowPlayingCard(minimized, row, glassHost ?: host, animated);
 
     // Cancel any in-flight animators cleanly at their current visual position so delayed fades can never fight.
     stopBarAnimator(sg_barAnimator);
@@ -451,29 +526,31 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     NSUInteger generation = ++sg_barAnimGeneration;
 
     void (^move)(void) = ^{
-        bar.transform = minimized ? CGAffineTransformMakeScale(0.96, 0.96) : CGAffineTransformIdentity;
         for (NSUInteger i = 0; i < 2; i++) {
             SGRDockButton *button = buttons[i];
             place(button, minimized ? (i == 0 ? circle0 : circle1) : (i == 0 ? shape0 : shape1));
             [button layoutIfNeeded];
         }
     };
-    // A button comes in from where the other state had it, unless it is already showing.
+    // Prepare buttons on the exact full pill silhouette before morphing, unless already mid-flight.
     void (^start)(void) = ^{
         for (NSUInteger i = 0; i < 2; i++) {
             SGRDockButton *button = buttons[i];
+            button.hidden = (i == 1 && !hasRight);
             if (button.alpha > 0.01) continue;
             place(button, minimized ? (i == 0 ? shape0 : shape1) : (i == 0 ? circle0 : circle1));
+            button.alpha = 1;
             button.glyph.alpha = minimized ? 0 : 1;
             [button layoutIfNeeded];
         }
     };
     void (^settle)(void) = ^{
-        bar.transform = CGAffineTransformIdentity;
         bar.alpha = minimized ? 0 : 1;
-        for (SGRDockButton *button in buttons) {
+        for (NSUInteger i = 0; i < 2; i++) {
+            SGRDockButton *button = buttons[i];
             button.alpha = minimized ? 1 : 0;
             button.glyph.alpha = minimized ? 1 : 0;
+            button.hidden = !minimized || (i == 1 && !hasRight);
         }
     };
     BOOL reduced = UIAccessibilityIsReduceMotionEnabled();
@@ -497,26 +574,31 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         }
     }];
 
-    UIViewPropertyAnimator *fade = [[UIViewPropertyAnimator alloc] initWithDuration:0.32 curve:UIViewAnimationCurveEaseInOut animations:^{
-        if (minimized) {
-            bar.alpha = 0;
-            for (SGRDockButton *button in buttons) button.alpha = 1;
-        } else {
-            for (SGRDockButton *button in buttons) button.glyph.alpha = 0;
-        }
+    // Zero double-glass overlap:
+    // - Minimizing: bar vanishes in ~65ms (clearing the center lane before the mini player arrives), glyphs fade in.
+    // - Expanding: glyphs vanish immediately, bar fades in ONLY once the capsule reaches full pill width.
+    UIViewPropertyAnimator *fade = [[UIViewPropertyAnimator alloc] initWithDuration:minimized ? 0.22 : kDockSpringDuration curve:UIViewAnimationCurveEaseInOut animations:^{
+        [UIView animateKeyframesWithDuration:0 delay:0 options:0 animations:^{
+            if (minimized) {
+                [UIView addKeyframeWithRelativeStartTime:0.0 relativeDuration:0.30 animations:^{
+                    bar.alpha = 0;
+                }];
+                [UIView addKeyframeWithRelativeStartTime:0.20 relativeDuration:0.65 animations:^{
+                    for (SGRDockButton *button in buttons) button.glyph.alpha = 1;
+                }];
+            } else {
+                [UIView addKeyframeWithRelativeStartTime:0.0 relativeDuration:0.22 animations:^{
+                    for (SGRDockButton *button in buttons) button.glyph.alpha = 0;
+                }];
+                [UIView addKeyframeWithRelativeStartTime:0.70 relativeDuration:0.22 animations:^{
+                    bar.alpha = 1;
+                }];
+                [UIView addKeyframeWithRelativeStartTime:0.82 relativeDuration:0.18 animations:^{
+                    for (SGRDockButton *button in buttons) button.alpha = 0;
+                }];
+            }
+        } completion:nil];
     }];
-    if (minimized) {
-        [fade addAnimations:^{
-            for (SGRDockButton *button in buttons) button.glyph.alpha = 1;
-        } delayFactor:0.25];
-    } else {
-        [fade addAnimations:^{
-            bar.alpha = 1;
-        } delayFactor:0.25];
-        [fade addAnimations:^{
-            for (SGRDockButton *button in buttons) button.alpha = 0;
-        } delayFactor:0.55];
-    }
 
     sg_barAnimator = morph;
     sg_fadeAnimator = fade;
@@ -807,8 +889,9 @@ static void syncBar(UIView *stockBar) {
     if (host.superview != stockBar) [stockBar addSubview:host];
     else if (stockBar.subviews.lastObject != host) [stockBar bringSubviewToFront:host];
     if (host.window && !sg_barAnimating) {
-        CGRect row = layoutDock(stockBar, host, bar, NULL, NULL);
-        if (sg_minimized) SGRDockNowPlayingCard(YES, row, host, NO);
+        UIView *glassHost = nil;
+        CGRect row = layoutDock(stockBar, host, bar, NULL, NULL, &glassHost);
+        if (sg_minimized) SGRDockNowPlayingCard(YES, row, glassHost ?: host, NO);
     }
     logBarOnce(bar);
     makeRoom(containerOf(stockBar));
