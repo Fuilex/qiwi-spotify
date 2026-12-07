@@ -72,7 +72,7 @@ static UIColor *SGRainbowTextColor(CGFloat width, CGFloat height, double phase) 
 }
 
 - (instancetype)initWithSections:(NSArray<SGModSection *> *)sections {
-    return [super initWithTitle:@"Qiwi" intro:nil sections:sections footer:@"Contributor: @Pulse-Ice (EeveeImmersive)\nBug fixes: @darkit"];
+    return [super initWithTitle:@"Qiwi" intro:nil sections:sections footer:@"Qiwi for Spotify"];
 }
 
 - (void)viewDidLoad {
@@ -107,12 +107,7 @@ static UIColor *SGRainbowTextColor(CGFloat width, CGFloat height, double phase) 
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    NSArray<NSString *> *bylines = @[
-        @"by natasha, samj, and arnaupq.", @"by natasha, arnaupq, and samj.",
-        @"by samj, natasha, and arnaupq.", @"by samj, arnaupq, and natasha.",
-        @"by arnaupq, natasha, and samj.", @"by arnaupq, samj, and natasha.",
-    ];
-    _mastheadByline.text = bylines[arc4random_uniform((uint32_t)bylines.count)];
+    _mastheadByline.text = @"by Qiwi.";
     [self startRainbow];
 }
 
