@@ -29,8 +29,8 @@ NSString *SGDownloadsSummary(void) {
 NSString *SGDownloadsUnavailableReason(void) {
     NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
     if ([version isEqual:@"9.1.90"])
-        return @"This copy is Spotify 9.1.90, but the Downloads engine is missing or could not load. Install a Taurus IPA built with Downloads from the verified decrypted 9.1.90 release. A tweak-only build or a build made with --no-downloads does not include the engine.";
-    return [NSString stringWithFormat:@"This copy is Spotify %@. Downloads is currently verified only for the exact Spotify 9.1.90 build, so other versions do not include it. Install a Taurus IPA built with Downloads from the verified decrypted 9.1.90 release.", version.length ? version : @"(version unavailable)"];
+        return @"This copy is Spotify 9.1.90, but the Downloads engine is missing or could not load. Install a Qiwi IPA built with Downloads from the verified decrypted 9.1.90 release. A tweak-only build or a build made with --no-downloads does not include the engine.";
+    return [NSString stringWithFormat:@"This copy is Spotify %@. Downloads is currently verified only for the exact Spotify 9.1.90 build, so other versions do not include it. Install a Qiwi IPA built with Downloads from the verified decrypted 9.1.90 release.", version.length ? version : @"(version unavailable)"];
 }
 
 NSString *SGDownloadsRowSummary(void) {

@@ -10,7 +10,7 @@
 #include <math.h>
 #include <stdbool.h>
 
-static const CGFloat kSGRMinimizeTravel = 24;
+static const CGFloat kSGRMinimizeTravel = 42;
 static const CGFloat kSGRMinimizeRange = 120;
 
 typedef struct {

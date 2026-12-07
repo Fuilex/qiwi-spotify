@@ -281,10 +281,17 @@ static void forwardTap(UIView *item) {
 #pragma mark - the two round buttons
 
 static const CGFloat kDockSize = 48, kDockGap = 8;
+static const NSTimeInterval kDockSpringDuration = 0.44;
+static const CGFloat kDockSpringDamping = 0.88;
+static UIViewPropertyAnimator *sg_barAnimator;
+static UIViewPropertyAnimator *sg_fadeAnimator;
+static BOOL sg_barAnimating;
+static NSUInteger sg_barAnimGeneration;
 
 @interface SGRDockButton : UIVisualEffectView
 @property (nonatomic, weak) UIView *source;
 @property (nonatomic, readonly) UIImageView *glyph;
+@property (nonatomic) BOOL alignTrailing;
 @end
 
 @implementation SGRDockButton
@@ -304,7 +311,10 @@ static const CGFloat kDockSize = 48, kDockGap = 8;
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    _glyph.frame = self.bounds;
+    // Anchor the glyph to the button's outer edge so it stays planted in its circle while the capsule morphs.
+    CGFloat size = MIN(self.bounds.size.width, self.bounds.size.height);
+    CGFloat x = self.alignTrailing ? CGRectGetMaxX(self.bounds) - size : 0;
+    _glyph.frame = CGRectMake(x, (self.bounds.size.height - size) / 2, size, size);
 }
 // A tap on a round button opens its tab and brings the bar back, as the Music app's does: the pill and the two
 // buttons gather into the full bar again, with the now playing card above it.
@@ -344,10 +354,14 @@ static void place(UIView *view, CGRect frame) {
 static NSArray<SGRDockButton *> *dockButtons(UIView *stockBar) {
     NSArray *buttons = objc_getAssociatedObject(stockBar, &kDockKey);
     if (!buttons) {
-        buttons = @[[SGRDockButton new], [SGRDockButton new]];
+        SGRDockButton *left = [SGRDockButton new];
+        SGRDockButton *right = [SGRDockButton new];
+        right.alignTrailing = YES;
+        buttons = @[left, right];
         // Out of sight until the bar minimizes.
         for (SGRDockButton *button in buttons) {
             button.alpha = 0;
+            button.glyph.alpha = 0;
             button.userInteractionEnabled = NO;
         }
         objc_setAssociatedObject(stockBar, &kDockKey, buttons, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -404,6 +418,12 @@ static CGRect layoutDock(UIView *stockBar, UIView *host, UITabBar *bar, CGRect c
     return [host convertRect:row toView:nil];
 }
 
+static void stopBarAnimator(UIViewPropertyAnimator *animator) {
+    if (!animator) return;
+    if (animator.state == UIViewAnimatingStateActive) [animator stopAnimation:NO];
+    if (animator.state == UIViewAnimatingStateStopped) [animator finishAnimationAtPosition:UIViewAnimatingPositionCurrent];
+}
+
 // Minimizing gathers the bar into its two ends; expanding is the reverse, and the buttons are what moves: the first
 // widens into the capsule of the tabs, the last grows into the search circle, and the bar's own drawing takes over
 // as they arrive, so the circles read as the bar opening out rather than one thing replaced by another.
@@ -422,7 +442,16 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     for (SGRDockButton *button in buttons) button.userInteractionEnabled = minimized;
     SGRDockNowPlayingCard(minimized, row, host, animated);
 
+    // Cancel any in-flight animators cleanly at their current visual position so delayed fades can never fight.
+    stopBarAnimator(sg_barAnimator);
+    sg_barAnimator = nil;
+    stopBarAnimator(sg_fadeAnimator);
+    sg_fadeAnimator = nil;
+    sg_barAnimating = NO;
+    NSUInteger generation = ++sg_barAnimGeneration;
+
     void (^move)(void) = ^{
+        bar.transform = minimized ? CGAffineTransformMakeScale(0.96, 0.96) : CGAffineTransformIdentity;
         for (NSUInteger i = 0; i < 2; i++) {
             SGRDockButton *button = buttons[i];
             place(button, minimized ? (i == 0 ? circle0 : circle1) : (i == 0 ? shape0 : shape1));
@@ -435,14 +464,16 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             SGRDockButton *button = buttons[i];
             if (button.alpha > 0.01) continue;
             place(button, minimized ? (i == 0 ? shape0 : shape1) : (i == 0 ? circle0 : circle1));
+            button.glyph.alpha = minimized ? 0 : 1;
             [button layoutIfNeeded];
         }
     };
     void (^settle)(void) = ^{
+        bar.transform = CGAffineTransformIdentity;
         bar.alpha = minimized ? 0 : 1;
         for (SGRDockButton *button in buttons) {
             button.alpha = minimized ? 1 : 0;
-            button.glyph.alpha = 1;
+            button.glyph.alpha = minimized ? 1 : 0;
         }
     };
     BOOL reduced = UIAccessibilityIsReduceMotionEnabled();
@@ -451,27 +482,46 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         return;
     }
     [UIView performWithoutAnimation:start];
-    // Springs with no bounce: a scroll turned around mid-way starts from where the buttons are.
-    UIViewAnimationOptions options = UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction;
-    [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:1 initialSpringVelocity:0 options:options animations:move completion:nil];
-    UIViewAnimationOptions fade = options | UIViewAnimationOptionCurveEaseInOut;
-    if (minimized) {
-        [UIView animateWithDuration:0.18 delay:0 options:fade animations:^{ bar.alpha = 0; } completion:nil];
-        [UIView animateWithDuration:0.2 delay:0 options:fade animations:^{
+    sg_barAnimating = YES;
+
+    UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithDampingRatio:kDockSpringDamping];
+    UIViewPropertyAnimator *morph = [[UIViewPropertyAnimator alloc] initWithDuration:kDockSpringDuration timingParameters:spring];
+    [morph addAnimations:move];
+    [morph addCompletion:^(UIViewAnimatingPosition finalPosition) {
+        if (generation != sg_barAnimGeneration) return;
+        sg_barAnimating = NO;
+        sg_barAnimator = nil;
+        sg_fadeAnimator = nil;
+        if (finalPosition == UIViewAnimatingPositionEnd) {
+            [UIView performWithoutAnimation:settle];
+        }
+    }];
+
+    UIViewPropertyAnimator *fade = [[UIViewPropertyAnimator alloc] initWithDuration:0.32 curve:UIViewAnimationCurveEaseInOut animations:^{
+        if (minimized) {
+            bar.alpha = 0;
             for (SGRDockButton *button in buttons) button.alpha = 1;
-        } completion:nil];
-        [UIView animateWithDuration:0.2 delay:0.2 options:fade animations:^{
-            for (SGRDockButton *button in buttons) button.glyph.alpha = 1;
-        } completion:nil];
-    } else {
-        [UIView animateWithDuration:0.12 delay:0 options:fade animations:^{
+        } else {
             for (SGRDockButton *button in buttons) button.glyph.alpha = 0;
-        } completion:nil];
-        [UIView animateWithDuration:0.25 delay:0.18 options:fade animations:^{ bar.alpha = 1; } completion:nil];
-        [UIView animateWithDuration:0.22 delay:0.26 options:fade animations:^{
+        }
+    }];
+    if (minimized) {
+        [fade addAnimations:^{
+            for (SGRDockButton *button in buttons) button.glyph.alpha = 1;
+        } delayFactor:0.25];
+    } else {
+        [fade addAnimations:^{
+            bar.alpha = 1;
+        } delayFactor:0.25];
+        [fade addAnimations:^{
             for (SGRDockButton *button in buttons) button.alpha = 0;
-        } completion:nil];
+        } delayFactor:0.55];
     }
+
+    sg_barAnimator = morph;
+    sg_fadeAnimator = fade;
+    [morph startAnimation];
+    [fade startAnimation];
 }
 
 #pragma mark - the system bar
@@ -756,7 +806,7 @@ static void syncBar(UIView *stockBar) {
     place(bar, host.bounds);
     if (host.superview != stockBar) [stockBar addSubview:host];
     else if (stockBar.subviews.lastObject != host) [stockBar bringSubviewToFront:host];
-    if (host.window) {
+    if (host.window && !sg_barAnimating) {
         CGRect row = layoutDock(stockBar, host, bar, NULL, NULL);
         if (sg_minimized) SGRDockNowPlayingCard(YES, row, host, NO);
     }

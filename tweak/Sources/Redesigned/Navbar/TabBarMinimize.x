@@ -24,9 +24,14 @@ static BOOL inContainer(UIView *view) {
 }
 
 static void scrolled(UIScrollView *scrollView) {
-    if ((!scrollView.isTracking && !scrollView.isDecelerating) || scrollView == sg_other) return;
+    if ((!scrollView.isTracking && !scrollView.isDecelerating) || scrollView == sg_other || !scrollView.window) return;
     // Nothing playing: the pill has nothing to show, so the bar is never minimized (one already minimized can come back).
     if (!SGRTabBarMinimized() && !SGRNowPlayingAvailable()) return;
+    UIEdgeInsets inset = scrollView.adjustedContentInset;
+    CGFloat top = -inset.top, bottom = scrollView.contentSize.height + inset.bottom - scrollView.bounds.size.height;
+    // Ignore horizontal shelves, carousels, and short nested scroll views before touching sg_page/sg_track.
+    if (bottom - top < kSGRMinimizeRange) return;
+    if (scrollView.bounds.size.height < scrollView.window.bounds.size.height * 0.45) return;
     CGFloat offset = scrollView.contentOffset.y;
     if (scrollView != sg_page) {
         if (!inContainer(scrollView)) {
@@ -42,8 +47,6 @@ static void scrolled(UIScrollView *scrollView) {
         sg_waitForTouch = YES;
     }
     if (scrollView.isTracking) sg_waitForTouch = NO;
-    UIEdgeInsets inset = scrollView.adjustedContentInset;
-    CGFloat top = -inset.top, bottom = scrollView.contentSize.height + inset.bottom - scrollView.bounds.size.height;
     BOOL minimized = SGRMinimizeStep(&sg_track, offset, top, bottom);
     if (minimized == SGRTabBarMinimized() || (minimized && !SGEnabled(SGRKeyNavbarMinimize))) return;
     if (minimized && sg_waitForTouch) return;
@@ -62,6 +65,6 @@ static void scrolled(UIScrollView *scrollView) {
     sg_containerClass = NSClassFromString(@"_TtC23NavigationUI_TabBarImpl19TabBarContainerImpl");
     if (!sg_containerClass) return;
     %init;
-    [NSNotificationCenter.defaultCenter addObserverForName:SGPlayerTransitionNotification object:nil queue:nil
+    [NSNotificationCenter.defaultCenter addObserverForName:SGPlayerTransitionNotification object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *note) { SGRSetTabBarMinimized(NO, NO); }];
 }

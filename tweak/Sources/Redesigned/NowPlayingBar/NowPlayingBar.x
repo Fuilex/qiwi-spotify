@@ -27,6 +27,10 @@ static BOOL sg_docked;
 static CGRect sg_dockRow;   // window coordinates
 static __weak UIView *sg_dockHost;
 static NSTimer *sg_progressTimer;
+static UIViewPropertyAnimator *sg_dockAnimator;
+static UIViewPropertyAnimator *sg_dockFadeAnimator;
+static BOOL sg_dockAnimating;
+static NSUInteger sg_dockAnimGeneration;
 
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) {
     UIVisualEffectView *glass = sg_cardGlass;
@@ -529,7 +533,14 @@ static NSString *sg_miniTrackURI;
 static SGRMiniPlayerWatcher *sg_miniWatcher;
 static id sg_artworkObserver;
 
+static void stopDockAnimator(UIViewPropertyAnimator *animator) {
+    if (!animator) return;
+    if (animator.state == UIViewAnimatingStateActive) [animator stopAnimation:NO];
+    if (animator.state == UIViewAnimatingStateStopped) [animator finishAnimationAtPosition:UIViewAnimatingPositionCurrent];
+}
+
 static void applyDock(BOOL animated) {
+    if (!animated && sg_dockAnimating) return;
     UIView *view = sg_container.viewIfLoaded;
     UIView *host = sg_dockHost;
     UIVisualEffectView *glass = sg_cardGlass;
@@ -548,10 +559,17 @@ static void applyDock(BOOL animated) {
     CGRect target = docked ? pill : card;
     CGFloat pillAlpha = docked ? 1 : 0, cardAlpha = docked ? 0 : 1;
 
-    BOOL settled = CGRectEqualToRect(mini.frame, target) && mini.alpha == pillAlpha && view.alpha == cardAlpha;
+    BOOL settled = !sg_dockAnimating && CGRectEqualToRect(mini.frame, target) && mini.alpha == pillAlpha && view.alpha == cardAlpha;
     mini.userInteractionEnabled = docked;
     view.userInteractionEnabled = !docked;
     if (settled) return;
+
+    stopDockAnimator(sg_dockAnimator);
+    sg_dockAnimator = nil;
+    stopDockAnimator(sg_dockFadeAnimator);
+    sg_dockFadeAnimator = nil;
+    sg_dockAnimating = NO;
+    NSUInteger generation = ++sg_dockAnimGeneration;
 
     // Out of sight, the pill waits on the card, so it comes out of it on the way down and goes back into it on the way up.
     if (mini.alpha < 0.01 && docked) {
@@ -561,20 +579,55 @@ static void applyDock(BOOL animated) {
             [mini layoutIfNeeded];
         }];
     }
-    void (^apply)(void) = ^{
+    void (^settle)(void) = ^{
         mini.frame = target;
         [mini layoutIfNeeded];
         mini.alpha = pillAlpha;
         view.alpha = cardAlpha;
     };
     if (!animated) {
-        [UIView performWithoutAnimation:apply];
+        [UIView performWithoutAnimation:settle];
         return;
     }
-    // A spring with no bounce: nothing was thrown, and it starts from wherever the pill is now if it is turned around.
-    [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:1 initialSpringVelocity:0
-                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:apply completion:nil];
+    sg_dockAnimating = YES;
+
+    // Exact same spring as TabBar.x so the mini player glides in lockstep with the dock buttons.
+    UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithDampingRatio:0.88];
+    UIViewPropertyAnimator *morph = [[UIViewPropertyAnimator alloc] initWithDuration:0.44 timingParameters:spring];
+    [morph addAnimations:^{
+        mini.frame = target;
+        [mini layoutIfNeeded];
+    }];
+    [morph addCompletion:^(UIViewAnimatingPosition finalPosition) {
+        if (generation != sg_dockAnimGeneration) return;
+        sg_dockAnimating = NO;
+        sg_dockAnimator = nil;
+        sg_dockFadeAnimator = nil;
+        if (finalPosition == UIViewAnimatingPositionEnd) {
+            [UIView performWithoutAnimation:settle];
+        }
+    }];
+
+    // Crisp handoff without ghostly double-overlap: swap fast on minimize, and only swap back as the pill lands on expand.
+    UIViewPropertyAnimator *fade = nil;
+    if (docked) {
+        fade = [[UIViewPropertyAnimator alloc] initWithDuration:0.14 curve:UIViewAnimationCurveEaseOut animations:^{
+            mini.alpha = 1;
+            view.alpha = 0;
+        }];
+    } else {
+        CGFloat delay = view.alpha > 0.2 ? 0.0 : 0.65;
+        fade = [[UIViewPropertyAnimator alloc] initWithDuration:0.34 curve:UIViewAnimationCurveEaseInOut animations:nil];
+        [fade addAnimations:^{
+            view.alpha = 1;
+            mini.alpha = 0;
+        } delayFactor:delay];
+    }
+
+    sg_dockAnimator = morph;
+    sg_dockFadeAnimator = fade;
+    [morph startAnimation];
+    [fade startAnimation];
 }
 
 void SGRDockNowPlayingCard(BOOL docked, CGRect row, UIView *host, BOOL animated) {
@@ -613,7 +666,7 @@ static void styleNowPlayingBar(UIViewController *container) {
     glass.frame = frame;
     SGShapeGlass(glass, radius, NO);
     // A new track can change the card's size and brings its cover; the pill follows them.
-    if (sg_docked) applyDock(NO);
+    if (sg_docked && !sg_dockAnimating) applyDock(NO);
     else refreshMini();
 
     static dispatch_once_t once;
