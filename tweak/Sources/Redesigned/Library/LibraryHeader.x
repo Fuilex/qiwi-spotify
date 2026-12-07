@@ -6,7 +6,7 @@ NSString *const SGRLibraryListIdentifier = @"YourLibraryContent.collectionView";
 
 static const CGFloat kRowInset = 8;
 static char kTitleKey, kRowWatchedKey;
-static char kRecentsKey, kSearchKey, kPlusKey, kHeaderTitleKey;
+static char kRecentsKey, kSearchKey, kPlusKey, kHeaderTitleKey, kFaceKey;
 static char kBackKey, kMenuKey, kFolderPlusKey, kPlayKey, kPauseKey, kFolderTitleKey;
 
 static void vanish(UIView *view) {
@@ -123,6 +123,17 @@ static BOOL isFace(UIView *view) {
     return faceClass && [view isKindOfClass:faceClass];
 }
 
+static UIView *faceIn(UIView *header) {
+    // Spotify 9.1.90 renamed AdaptiveFaceContainer to Components.UI.SideDrawerButton (same as HomeHeader.x).
+    UIView *button = SGRFindByIdentifier(header, @"Components.UI.SideDrawerButton", &kFaceKey);
+    if (button && !button.hidden && button.bounds.size.width > 1) return button;
+    __block UIView *face = nil;
+    SGForEachView(header, ^(UIView *view) {
+        if (!face && isFace(view) && view.bounds.size.width > 1) face = view;
+    });
+    return face;
+}
+
 static NSArray<UIView *> *placeRoot(UIView *header) {
     UIView *spotifyTitle = SGRFindByIdentifier(header, @"YourLibraryHeader.title", &kHeaderTitleKey);
     vanish(spotifyTitle);
@@ -130,10 +141,7 @@ static NSArray<UIView *> *placeRoot(UIView *header) {
     NSMutableArray<UIView *> *trailing = controlsIn(header, @[
         @"YourLibraryHeader.recents", @"YourLibraryHeader.search", @"YourLibraryHeader.plus",
     ], keys);
-    __block UIView *face = nil;
-    SGForEachView(header, ^(UIView *view) {
-        if (!face && isFace(view) && view.bounds.size.width > 1) face = view;
-    });
+    UIView *face = faceIn(header);
     if (face) [trailing addObject:face];
     CGFloat trailingEdge = trailing.count ? placeTrailing(header, trailing) : header.bounds.size.width - kRowInset;
     CGRect rowFrame = SGFrameIn(trailing.firstObject ?: spotifyTitle, header);
