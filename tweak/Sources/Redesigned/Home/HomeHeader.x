@@ -180,9 +180,12 @@ static void layoutHeader(UIViewController *page) {
         vanish(part);
     }
     SGRNavbarSetProfilePhotoVisible(face);
-    if (stack.semanticContentAttribute != UISemanticContentAttributeForceLeftToRight) {
-        stack.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
+    if (stack.semanticContentAttribute != UISemanticContentAttributeForceRightToLeft) {
+        stack.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
         [stack setNeedsLayout];
+    }
+    if (face && face.semanticContentAttribute != UISemanticContentAttributeForceLeftToRight) {
+        face.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
     }
     [stack layoutIfNeeded];
 
@@ -195,10 +198,11 @@ static void layoutHeader(UIViewController *page) {
     UIFont *font = SGRFont(UIFontTextStyleLargeTitle, UIFontWeightBold, UIContentSizeCategoryLarge);
     if (![title.font isEqual:font]) title.font = font;
 
-    // The avatar keeps the leading edge, as in the Library header; the title starts after it.
-    CGFloat leading = face ? CGRectGetMaxX(SGFrameIn(face, header)) + SGRGrid : SGRSideMargin;
+    // Home title sits cleanly on the leading edge; the profile avatar sits on the trailing (right) edge like Apple Music.
+    CGFloat leading = SGRSideMargin;
+    CGFloat trailing = face ? CGRectGetMinX(SGFrameIn(face, header)) - SGRGrid : (header.bounds.size.width - SGRSideMargin);
     CGFloat height = ceil(font.lineHeight);
-    CGRect frame = CGRectMake(leading, round(CGRectGetMidY(stack.frame) - height / 2), MAX(0, header.bounds.size.width - leading - SGRSideMargin), height);
+    CGRect frame = CGRectMake(leading, round(CGRectGetMidY(stack.frame) - height / 2), MAX(0, trailing - leading), height);
     if (!CGRectEqualToRect(title.frame, frame)) title.frame = frame;
 
     sg_title = title;
