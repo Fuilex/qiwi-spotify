@@ -1,7 +1,9 @@
 #import "AutoMix.h"
 #import "Core/SGPrefs.h"
 #import "Core/SGLog.h"
+#import "Shared/Lyrics/Lyrics.h"
 #import "Shared/Player/PlayerState.h"
+#import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #include <math.h>
 
@@ -55,6 +57,12 @@ static BOOL writePreferences(BOOL automix, BOOL crossfade, NSInteger time) {
     if (!available(sg_preferences)) return NO;
     sg_writing = YES;
     @try {
+        SEL gaplessGet = NSSelectorFromString(@"audioGapless");
+        SEL gaplessSet = NSSelectorFromString(@"setAudioGapless:");
+        if ((automix || crossfade) && [sg_preferences respondsToSelector:gaplessGet]
+            && [sg_preferences respondsToSelector:gaplessSet] && !readBool(sg_preferences, @"audioGapless")) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(sg_preferences, gaplessSet, YES);
+        }
         if (readTime(sg_preferences) != time)
             ((void (*)(id, SEL, NSInteger))objc_msgSend)(sg_preferences, NSSelectorFromString(@"setAudioCrossfadeTime:"), time);
         if (readBool(sg_preferences, @"audioCrossfade") != crossfade)
@@ -107,6 +115,9 @@ static void apply(void) {
         setStatus(@"Off · Spotify's playback settings");
         return;
     }
+    if (!sg_player) sg_player = SGKaraokePlayer();
+    id latestState = SGPlayerState() ?: get(sg_player, @"state");
+    if (latestState) sg_state = latestState;
     if (!sg_state) { setStatus(@"Waiting for Spotify's player"); return; }
     if (!eligibleState(sg_state)) {
         restorePreferences();
@@ -154,7 +165,7 @@ BOOL SGAutoMixApplyCurrentPlayback(void) {
 
 BOOL SGAutoMixPreviewTransition(void) {
     if (!SGAutoMixApplyCurrentPlayback()) return NO;
-    id player = sg_player;
+    id player = sg_player ?: SGKaraokePlayer();
     SEL durationSelector = NSSelectorFromString(@"duration");
     SEL seekSelector = NSSelectorFromString(@"seekTo:");
     id future = get(sg_state, @"future");
@@ -178,11 +189,26 @@ void SGAutoMixPreferencesAvailable(id preferences) {
 }
 
 void SGAutoMixPreferenceChanged(id preferences, NSString *key, id value) {
-    if (!NSThread.isMainThread || sg_writing || preferences != sg_preferences || !snapshot()) return;
-    NSMutableDictionary *saved = [snapshot() mutableCopy];
-    saved[key] = value;
-    [NSUserDefaults.standardUserDefaults setObject:saved forKey:kSavedPreferences];
+    if (sg_writing) return;
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ SGAutoMixPreferenceChanged(preferences, key, value); });
+        return;
+    }
+    if (preferences != sg_preferences) return;
+    if (snapshot()) {
+        NSMutableDictionary *saved = [snapshot() mutableCopy];
+        saved[key] = value;
+        [NSUserDefaults.standardUserDefaults setObject:saved forKey:kSavedPreferences];
+    }
     sg_applied = nil;
+    // Prevent Spotify's background Free-account preference sync from silently disabling AutoMix/Crossfade,
+    // with a 1s cooldown so a rejected write can never ping-pong.
+    static CFTimeInterval lastReapplyAt;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (SGAutoMixEnabled() && now - lastReapplyAt > 1.0) {
+        lastReapplyAt = now;
+        dispatch_async(dispatch_get_main_queue(), ^{ apply(); });
+    }
 }
 
 void SGAutoMixPlayerStateChanged(id state) {
@@ -309,9 +335,12 @@ BOOL SGAutoMixMixWindow(double *outStart, double *outEnd, NSString **outNext) {
 
 NSString *SGAutoMixTransitionDetails(void) {
     id state = SGPlayerState() ?: sg_state;
+    id player = sg_player ?: SGKaraokePlayer();
     NSDictionary *details = metadata(get(state, @"track"));
     NSMutableArray *lines = [NSMutableArray array];
-    [lines addObject:sg_player ? @"Playback controls: connected" : @"Playback controls: waiting for the player"];
+    [lines addObject:player ? @"Playback controls: connected" : @"Playback controls: waiting for the player"];
+    NSString *ctx = SGURIString(get(state, @"contextURI"));
+    if (ctx.length) [lines addObject:[NSString stringWithFormat:@"Context: %@", ctx]];
     if (available(sg_preferences)) {
         [lines addObject:[NSString stringWithFormat:@"Spotify AutoMix: %@", readBool(sg_preferences, @"audioAutomix") ? @"on" : @"off"]];
         [lines addObject:[NSString stringWithFormat:@"Spotify crossfade: %@ · %.1f s", readBool(sg_preferences, @"audioCrossfade") ? @"on" : @"off", readTime(sg_preferences) / 1000.0]];

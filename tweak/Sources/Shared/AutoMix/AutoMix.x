@@ -47,10 +47,23 @@
 %end
 
 %hook _TtC31Preferences_CorePreferencesImpl28SPTPreferencesImplementation
+- (id)init {
+    id preferences = %orig;
+    SGAutoMixPreferencesAvailable(preferences);
+    return preferences;
+}
 - (id)initWithScheduler:(id)scheduler {
     id preferences = %orig;
     SGAutoMixPreferencesAvailable(preferences);
     return preferences;
+}
+- (BOOL)audioGapless {
+    SGAutoMixPreferencesAvailable(self);
+    return %orig;
+}
+- (BOOL)audioNormalised {
+    SGAutoMixPreferencesAvailable(self);
+    return %orig;
 }
 - (BOOL)audioAutomix {
     SGAutoMixPreferencesAvailable(self);
@@ -90,12 +103,11 @@
 %ctor {
     NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
     if (!SGAutoMixSupportedVersion(version)) return;
-    if (SGAutoMixEnabled()) {
-        SGFlagForcer force = ^id(NSString *key) {
-            return SGAutoMixForcedFlagValue(key);
-        };
-        SGRegisterFlagForcer(YES, force, force);
-    }
+    // Register dynamically so enabling AutoMix takes effect on flag reads without requiring an extra relaunch.
+    SGFlagForcer force = ^id(NSString *key) {
+        return SGAutoMixEnabled() ? SGAutoMixForcedFlagValue(key) : nil;
+    };
+    SGRegisterFlagForcer(YES, force, force);
     %init;
     static SGAutoMixWatch *watch;
     watch = [SGAutoMixWatch new];

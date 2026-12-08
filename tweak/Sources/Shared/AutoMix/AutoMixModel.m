@@ -6,7 +6,8 @@
 NSNotificationName const SGAutoMixStatusDidChangeNotification = @"spotifyglass.automix.statusChanged";
 
 BOOL SGAutoMixSupportedVersion(NSString *version) {
-    return [version isEqualToString:@"9.1.90"] || [version isEqualToString:@"9.1.94"];
+    if (![version isKindOfClass:NSString.class]) return NO;
+    return [version hasPrefix:@"9.1."] || [version hasPrefix:@"9.2."];
 }
 
 BOOL SGAutoMixEnabled(void) {
@@ -22,21 +23,27 @@ NSInteger SGAutoMixBlendSeconds(void) {
 }
 
 BOOL SGAutoMixContextAllowed(NSString *uri) {
-    if (![uri isKindOfClass:NSString.class]) return NO;
+    if (![uri isKindOfClass:NSString.class] || !uri.length) return SGFlag(SGKeyAutoMixQueue, YES);
     if ([uri hasPrefix:@"context://"]) uri = [uri substringFromIndex:10];
     NSArray<NSString *> *parts = [uri componentsSeparatedByString:@":"];
-    if (parts.count < 3 || ![parts[0] isEqualToString:@"spotify"]) return NO;
+    if (parts.count < 2 || ![parts[0] isEqualToString:@"spotify"]) return NO;
     NSString *kind = parts[1];
     if ([kind isEqualToString:@"collection"] || [kind isEqualToString:@"user"]) {
-        if ([parts.lastObject isEqualToString:@"tracks"])
-            return SGFlag(SGKeyAutoMixLikedSongs, YES);
         if ([parts containsObject:@"playlist"]) return SGFlag(SGKeyAutoMixPlaylists, YES);
+        // Liked Songs uses spotify:user:<id>:collection, spotify:collection:tracks, or spotify:collection.
+        if ([parts.lastObject isEqualToString:@"tracks"] || [parts.lastObject isEqualToString:@"collection"]
+            || [kind isEqualToString:@"collection"]) {
+            return SGFlag(SGKeyAutoMixLikedSongs, YES);
+        }
         return NO;
     }
     if ([kind isEqualToString:@"playlist"]) return SGFlag(SGKeyAutoMixPlaylists, YES);
     if ([kind isEqualToString:@"album"]) return SGFlag(SGKeyAutoMixAlbums, YES);
-    if ([kind isEqualToString:@"station"] || [kind isEqualToString:@"radio"] || [kind isEqualToString:@"artist"])
+    if ([kind isEqualToString:@"station"] || [kind isEqualToString:@"radio"] || [kind isEqualToString:@"artist"]
+        || [kind isEqualToString:@"mix"] || [kind isEqualToString:@"genre"]) {
         return SGFlag(SGKeyAutoMixRadio, YES);
+    }
+    if ([kind isEqualToString:@"track"]) return SGFlag(SGKeyAutoMixQueue, YES);
     return NO;
 }
 
@@ -88,6 +95,8 @@ static NSDictionary<NSString *, NSNumber *> *playbackFlags(void) {
             @"ios-feature-settings.crossfade_enabled": @YES,
             @"ios-feature-settings.use_playback_settings_crossfade": @NO,
             @"playback-settings.use_playback_settings_crossfade": @NO,
+            @"ios-feature-settings.use_playback_settings_gapless": @NO,
+            @"playback-settings.use_playback_settings_gapless": @NO,
         };
     });
     return flags;
@@ -95,6 +104,11 @@ static NSDictionary<NSString *, NSNumber *> *playbackFlags(void) {
 
 id SGAutoMixForcedFlagValue(NSString *key) {
     return playbackFlags()[key];
+}
+
+// Canonical proto3 BoolValue: field 1 = true, empty message = false.
+static NSData *autoMixBoolValue(BOOL on) {
+    return on ? SGPBSerialize(@[SGPBVarint(1, 1)]) : [NSData data];
 }
 
 NSData *SGAutoMixConfiguration(NSData *configuration) {
@@ -118,7 +132,7 @@ NSData *SGAutoMixConfiguration(NSData *configuration) {
             return entry.number >= 3 && entry.number <= 5;
         }];
         [value removeObjectsAtIndexes:oldValue];
-        [value addObject:SGPBBytes(3, SGPBSerialize(@[SGPBVarint(1, forced.boolValue)]))];
+        [value addObject:SGPBBytes(3, autoMixBoolValue(forced.boolValue))];
         field.payload = SGPBSerialize(value);
     }
     for (NSString *key in [required.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
@@ -128,7 +142,7 @@ NSData *SGAutoMixConfiguration(NSData *configuration) {
         NSString *property = [key substringFromIndex:separator.location + 1];
         NSData *identifier = SGPBSerialize(@[SGPBString(1, component), SGPBString(2, property)]);
         [fields addObject:SGPBBytes(3, SGPBSerialize(@[SGPBBytes(1, identifier),
-            SGPBBytes(3, SGPBSerialize(@[SGPBVarint(1, required[key].boolValue)]))]))];
+            SGPBBytes(3, autoMixBoolValue(required[key].boolValue))]))];
     }
     return SGPBSerialize(fields);
 }
