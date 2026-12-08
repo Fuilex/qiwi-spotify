@@ -6,6 +6,21 @@
 static char kGlassKey, kCloseKey, kMoreKey, kWatchKey;
 static __weak UIViewController *sg_headerUnit;
 
+static void sanitizeGlassAncestors(UIView *host) {
+    if (!host || !host.window) return;
+    CGSize screen = UIScreen.mainScreen.bounds.size;
+    for (UIView *v = host; v && ![v isKindOfClass:UIWindow.class]; v = v.superview) {
+        CALayer *layer = v.layer;
+        if (layer.shouldRasterize) layer.shouldRasterize = NO;
+        if (v.alpha > 0.95 && v.alpha < 1.0) v.alpha = 1.0;
+        if (layer.opacity > 0.95f && layer.opacity < 1.0f) layer.opacity = 1.0f;
+        if (!CATransform3DIsIdentity(layer.sublayerTransform)) layer.sublayerTransform = CATransform3DIdentity;
+        if (layer.mask && v.bounds.size.width >= screen.width - 2 && v.bounds.size.height >= screen.height - 2) {
+            layer.mask = nil;
+        }
+    }
+}
+
 static void keepGlass(UIView *button, BOOL resetEffect) {
     if (!button) return;
     if (resetEffect && !SGRReduceTransparency()) {
@@ -16,6 +31,7 @@ static void keepGlass(UIView *button, BOOL resetEffect) {
                     [old removeFromSuperview];
                     objc_setAssociatedObject(button, &kGlassKey, nil, OBJC_ASSOCIATION_ASSIGN);
                 }];
+                [CATransaction flush];
             }
         }
     }
@@ -66,6 +82,7 @@ static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers
 void SGRPlayerHeaderRefreshGlass(BOOL resetEffect) {
     UIViewController *unit = sg_headerUnit;
     if (!unit) return;
+    if (resetEffect) sanitizeGlassAncestors(unit.viewIfLoaded);
     static const void *keys[] = {&kCloseKey, &kMoreKey};
     glassInside(unit, @[@"now-playing-minimize-button", @"Context menu"], keys, resetEffect);
 }
@@ -88,5 +105,13 @@ void SGRPlayerHeaderRefreshGlass(BOOL resetEffect) {
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
+    static NSObject *transitionOwner;
+    transitionOwner = [NSObject new];
+    SGRObservePlayerTransition(transitionOwner, nil, ^(id owner) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SGRPlayerHeaderRefreshGlass(YES);
+            SGRPlayerMixPillRefreshGlass();
+        });
+    });
     SGRequireClasses(@[@"_TtC20NowPlaying_ModesImpl18HeaderElementsUnit"]);
 }

@@ -1,6 +1,5 @@
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
-#import "Shared/Navigation/Links.h"
 #import "Library.h"
 
 NSString *const SGRLibraryListIdentifier = @"YourLibraryContent.collectionView";
@@ -9,151 +8,6 @@ static const CGFloat kRowInset = 8;
 static char kTitleKey, kRowWatchedKey;
 static char kRecentsKey, kSearchKey, kPlusKey, kHeaderTitleKey, kFaceKey;
 static char kBackKey, kMenuKey, kFolderPlusKey, kPlayKey, kPauseKey, kFolderTitleKey;
-static char kFollowingChipKey, kFilterBaseInsetKey, kFilterWatchedKey;
-
-static UIView *childNamed(UIView *host, NSString *marker);
-
-@interface SGRFollowingChipButton : UIButton
-@property (nonatomic) BOOL flashActive;
-@end
-
-@implementation SGRFollowingChipButton
-
-- (instancetype)initWithFrame:(CGRect)frame {
-    if (!(self = [super initWithFrame:frame])) return nil;
-    self.clipsToBounds = YES;
-    self.layer.cornerCurve = kCACornerCurveContinuous;
-    self.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
-    [self setTitle:@"Following" forState:UIControlStateNormal];
-    self.accessibilityLabel = @"Following, new releases from artists you follow";
-    [self addTarget:self action:@selector(sgr_openFollowing) forControlEvents:UIControlEventTouchUpInside];
-    [self applyAppearanceAnimated:NO];
-    return self;
-}
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    self.layer.cornerRadius = CGRectGetHeight(self.bounds) * 0.5;
-}
-
-- (void)setHighlighted:(BOOL)highlighted {
-    BOOL changed = self.highlighted != highlighted;
-    [super setHighlighted:highlighted];
-    if (changed) [self applyAppearanceAnimated:YES];
-}
-
-- (void)applyAppearanceAnimated:(BOOL)animated {
-    BOOL lit = self.highlighted || self.flashActive;
-    UIColor *bg = lit ? SGRAccent() : [UIColor colorWithWhite:1 alpha:0.13];
-    UIColor *fg = lit ? UIColor.blackColor : UIColor.whiteColor;
-    CGColorRef border = lit ? UIColor.clearColor.CGColor : [UIColor colorWithWhite:1 alpha:0.16].CGColor;
-    CGAffineTransform xf = self.highlighted ? CGAffineTransformMakeScale(0.95, 0.95) : CGAffineTransformIdentity;
-    void (^work)(void) = ^{
-        self.backgroundColor = bg;
-        [self setTitleColor:fg forState:UIControlStateNormal];
-        [self setTitleColor:fg forState:UIControlStateHighlighted];
-        self.layer.borderWidth = lit ? 0 : 0.5;
-        self.layer.borderColor = border;
-        self.transform = xf;
-    };
-    if (animated && !SGRReduceMotion()) {
-        [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:work completion:nil];
-    } else {
-        work();
-    }
-}
-
-- (void)sgr_openFollowing {
-    self.flashActive = YES;
-    [self applyAppearanceAnimated:YES];
-    // Open Spotify's native "What's New" feed showing new releases from artists you follow.
-    NSArray<NSString *> *candidates = @[
-        @"spotify:content-feed",
-        @"spotify:whats-new-feed",
-        @"spotify:internal:content-feed",
-    ];
-    NSURL *chosen = nil;
-    for (NSString *raw in candidates) {
-        NSURL *uri = [NSURL URLWithString:raw];
-        if (SGSpotifyURIRoute(uri, NULL) == SGLinkRouteOpens) {
-            chosen = uri;
-            break;
-        }
-    }
-    SGOpenSpotifyURI(chosen ?: [NSURL URLWithString:@"spotify:content-feed"]);
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        weakSelf.flashActive = NO;
-        [weakSelf applyAppearanceAnimated:YES];
-    });
-}
-
-@end
-
-static void placeFollowingChipIn(UIScrollView *scroll) {
-    if (!scroll || scroll.bounds.size.height < 20 || scroll.bounds.size.width < 60) return;
-    SGRFollowingChipButton *chip = objc_getAssociatedObject(scroll, &kFollowingChipKey);
-    BOOL isNew = NO;
-    if (!chip) {
-        chip = [[SGRFollowingChipButton alloc] initWithFrame:CGRectZero];
-        objc_setAssociatedObject(scroll, &kFollowingChipKey, chip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        isNew = YES;
-    }
-    if (chip.superview != scroll) [scroll addSubview:chip];
-
-    NSNumber *baseNum = objc_getAssociatedObject(scroll, &kFilterBaseInsetKey);
-    CGFloat baseLeft = baseNum ? baseNum.doubleValue : MIN(scroll.contentInset.left, 24.0);
-    if (!baseNum) {
-        objc_setAssociatedObject(scroll, &kFilterBaseInsetKey, @(baseLeft), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-
-    CGFloat chipH = 32.0;
-    CGFloat textW = ceil([@"Following" sizeWithAttributes:@{NSFontAttributeName: chip.titleLabel.font}].width);
-    CGFloat chipW = textW + 28.0;
-    CGFloat slot = chipW + 8.0;
-    CGFloat wantedLeft = baseLeft + slot;
-
-    UIEdgeInsets inset = scroll.contentInset;
-    if (fabs(inset.left - wantedLeft) > 0.5) {
-        BOOL atStart = scroll.contentOffset.x <= -inset.left + 4.0;
-        inset.left = wantedLeft;
-        scroll.contentInset = inset;
-        if (isNew || atStart) {
-            scroll.contentOffset = CGPointMake(-wantedLeft, scroll.contentOffset.y);
-        }
-    }
-    CGFloat chipX = (baseLeft < 8.0) ? (-slot + 16.0) : (-slot);
-    CGRect bounds = CGRectMake(0, 0, chipW, chipH);
-    CGPoint center = CGPointMake(chipX + chipW * 0.5, round(scroll.bounds.size.height * 0.5));
-    if (!CGRectEqualToRect(chip.bounds, bounds)) chip.bounds = bounds;
-    if (!CGPointEqualToPoint(chip.center, center)) chip.center = center;
-}
-
-static void attachFollowingChip(UIView *header) {
-    __block UIView *filters = childNamed(header, @"YourLibraryHeaderContentFiltersView");
-    if (!filters) {
-        SGForEachView(header, ^(UIView *v) {
-            if (!filters && [NSStringFromClass(v.class) containsString:@"YourLibraryHeaderContentFiltersView"]) {
-                filters = v;
-            }
-        });
-    }
-    if (!filters) return;
-    __block UIScrollView *chipScroll = nil;
-    SGForEachView(filters, ^(UIView *v) {
-        if (!chipScroll && [v isKindOfClass:UIScrollView.class] && v.bounds.size.width > 60) {
-            chipScroll = (UIScrollView *)v;
-        }
-    });
-    if (!chipScroll) return;
-    placeFollowingChipIn(chipScroll);
-    if (!objc_getAssociatedObject(chipScroll, &kFilterWatchedKey)) {
-        objc_setAssociatedObject(chipScroll, &kFilterWatchedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        SGRObserveLayout(chipScroll, ^(UIView *v) {
-            if ([v isKindOfClass:UIScrollView.class]) placeFollowingChipIn((UIScrollView *)v);
-        });
-    }
-}
 
 static void vanish(UIView *view) {
     if (!view) return;
@@ -324,7 +178,6 @@ static void layoutRoot(UIView *page) {
     SGRLibraryClearScrim(header);
 
     NSArray<UIView *> *trailing = placeRoot(header);
-    attachFollowingChip(header);
     if (!trailing.count) return;
 
     UIView *face = isFace(trailing.lastObject) ? trailing.lastObject : nil;

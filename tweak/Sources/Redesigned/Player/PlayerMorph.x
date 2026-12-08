@@ -418,8 +418,11 @@ static void followTransition(id transition, id<UIViewControllerContextTransition
     followTransition(self, context);
 }
 - (void)startInteractiveTransition:(id<UIViewControllerContextTransitioning>)context {
+    // Do NOT attach overlay.layer.mask / sublayerTransform / container.layer.speed during an
+    // interactive finger pull: on iOS 26 a cancelled interactive pull with a layer.mask or
+    // sublayerTransform on overlay permanently breaks UIGlassEffect rendering inside the player.
+    // Let Spotify 9.1.90's own native smooth rounded-sheet slide handle interactive drags cleanly.
     %orig;
-    followTransition(self, context);
 }
 - (void)animationEnded:(BOOL)transitionCompleted {
     SGRMorphFollower *follower = objc_getAssociatedObject(self, &kFollowerKey);
@@ -428,8 +431,6 @@ static void followTransition(id transition, id<UIViewControllerContextTransition
         objc_setAssociatedObject(self, &kFollowerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     %orig;
-    // Always rebuild player glass AFTER UIKit finishes reparenting overlay out of UITransitionView
-    // (critical on cancelled slight pulls where follower finished a frame before animationEnded:).
     schedulePlayerGlassRebuild();
 }
 %end
