@@ -11,6 +11,8 @@ static char kRecentsKey, kSearchKey, kPlusKey, kHeaderTitleKey, kFaceKey;
 static char kBackKey, kMenuKey, kFolderPlusKey, kPlayKey, kPauseKey, kFolderTitleKey;
 static char kFollowingChipKey, kFilterBaseInsetKey, kFilterWatchedKey;
 
+static UIView *childNamed(UIView *host, NSString *marker);
+
 @interface SGRFollowingChipButton : UIButton
 @property (nonatomic) BOOL flashActive;
 @end
