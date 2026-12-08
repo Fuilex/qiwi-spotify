@@ -115,22 +115,28 @@ static CGFloat progressThickness(void) {
     return self;
 }
 
-- (void)setProgress:(CGFloat)progress thickness:(CGFloat)thickness {
-    _progress = MIN(1, MAX(0, progress));
-    _thickness = MIN(5, MAX(0, thickness));
-    self.hidden = _thickness <= 0;
-    [self setNeedsLayout];
-}
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
+- (void)layoutProgress {
     CGFloat horizontalInset = 8;
     CGFloat width = MAX(0, self.bounds.size.width - horizontalInset * 2);
+    if (width <= 0 || self.bounds.size.height <= 0) return;
     CGFloat fillY = self.bounds.size.height - 3 - _thickness / 2;
     _track.frame = CGRectMake(horizontalInset, fillY, width, _thickness);
     _fill.frame = CGRectMake(horizontalInset, fillY, width * _progress, _thickness);
     _track.layer.cornerRadius = _thickness / 2;
     _fill.layer.cornerRadius = _thickness / 2;
+}
+
+- (void)setProgress:(CGFloat)progress thickness:(CGFloat)thickness {
+    _progress = MIN(1, MAX(0, progress));
+    _thickness = MIN(5, MAX(0, thickness));
+    self.hidden = _thickness <= 0;
+    [self layoutProgress];
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [self layoutProgress];
 }
 @end
 
@@ -142,9 +148,47 @@ static BOOL isProgressLine(UIView *view, UIView *card) {
     return CGRectGetMaxY(frame) >= card.bounds.size.height - 14;
 }
 
+static NSString *sg_progTrackURI;
+static double sg_progReportedPos = -1;
+static CFTimeInterval sg_progReportedAt;
+
+static CGFloat livePlaybackProgress(void) {
+    id player = SGKaraokePlayer();
+    SPTPlayerState *live = [player respondsToSelector:@selector(state)] ? [(id<SPTPlayer>)player state] : nil;
+    SPTPlayerState *state = live ?: SGPlayerState();
+    if (!state) return 0;
+    double duration = state.duration;
+    if (duration <= 0) duration = SGPlayerState().duration;
+    if (duration <= 0) return 0;
+
+    NSInteger karaokeMs = SGKaraokePositionMs();
+    double reported = karaokeMs >= 0 ? (karaokeMs / 1000.0) : (state.isPaused ? state.positionAsOfTimestamp : state.position);
+    if (!isfinite(reported) || reported < 0) reported = 0;
+
+    NSString *uri = SGURIString(state.track.URI) ?: @"";
+    CFTimeInterval now = CACurrentMediaTime();
+    BOOL trackChanged = ![uri isEqualToString:sg_progTrackURI];
+    if (trackChanged || fabs(reported - sg_progReportedPos) > 0.02 || state.isPaused) {
+        sg_progTrackURI = [uri copy];
+        sg_progReportedPos = reported;
+        sg_progReportedAt = now;
+    } else if (!state.isPaused && sg_progReportedAt > 0) {
+        // Fallback smooth clock in case SPTPlayerState.position stays static between stateDidChange callbacks.
+        double speed = [state respondsToSelector:@selector(playbackSpeed)] ? state.playbackSpeed : 1.0;
+        if (!isfinite(speed) || speed <= 0) speed = 1.0;
+        reported = sg_progReportedPos + (now - sg_progReportedAt) * speed;
+    }
+    return (CGFloat)MIN(1.0, MAX(0.0, reported / duration));
+}
+
+static void updateMiniProgressBarOnPill(CGFloat progress, CGFloat thickness);
+
 static void updateMiniProgress(void) {
     UIView *line = sg_progressLine;
     UIView *custom = sg_miniProgressView;
+    CGFloat thickness = progressThickness();
+    CGFloat progress = livePlaybackProgress();
+    updateMiniProgressBarOnPill(progress, thickness);
     if (!custom) return;
     BOOL transitioning = !SGIsInside(custom, sgr_nowPlayingRoot) || SGPlayerTransitionEnds() > 0;
     if (line) {
@@ -152,13 +196,10 @@ static void updateMiniProgress(void) {
         BOOL hideOriginal = !transitioning && SGIsInside(line, sgr_nowPlayingRoot);
         if (originalAlpha) line.alpha = hideOriginal ? 0 : originalAlpha.doubleValue;
     }
-    custom.hidden = transitioning || progressThickness() <= 0;
+    custom.hidden = transitioning || thickness <= 0;
     if (transitioning) return;
 
-    SPTPlayerState *state = SGPlayerState();
-    double position = state.isPaused ? state.positionAsOfTimestamp : state.position;
-    CGFloat progress = state.duration > 0 ? (CGFloat)(position / state.duration) : 0;
-    [(SGRMiniProgressView *)custom setProgress:progress thickness:progressThickness()];
+    [(SGRMiniProgressView *)custom setProgress:progress thickness:thickness];
 }
 
 static void ensureMiniProgress(UIView *card) {
@@ -298,6 +339,7 @@ static const CGFloat kPillHeight = 48, kPillInset = 4, kPillGap = 10, kToggleWid
 @property (nonatomic, readonly) UILabel *artist;
 @property (nonatomic, readonly) UIView *titleClip;
 @property (nonatomic, readonly) UIImageView *accessories;
+@property (nonatomic, readonly) SGRMiniProgressView *progressBar;
 @property (nonatomic, readonly) UIButton *toggle;
 @property (nonatomic, readonly) UIButton *open;
 @property (nonatomic) BOOL paused;
@@ -363,6 +405,10 @@ static void togglePlayback(void);
     _accessories.alpha = 0;
     [self.contentView addSubview:_accessories];
 
+    _progressBar = [[SGRMiniProgressView alloc] initWithFrame:CGRectZero];
+    _progressBar.alpha = 0;
+    [self.contentView addSubview:_progressBar];
+
     _toggle = [UIButton buttonWithType:UIButtonTypeCustom];
     _toggle.tintColor = SGRPrimary();
     [_toggle addTarget:self action:@selector(toggled) forControlEvents:UIControlEventTouchUpInside];
@@ -385,6 +431,8 @@ static void togglePlayback(void);
     CGFloat targetCoverY = sg_cardCoverY >= 0 ? sg_cardCoverY : dockedCoverY;
     CGFloat coverY = dockedCoverY + (targetCoverY - dockedCoverY) * expandT;
     _open.frame = bounds;
+    _progressBar.frame = bounds;
+    _progressBar.layer.cornerRadius = MIN(kCardRadius, bounds.size.height / 2);
     CGFloat dockedCoverX = kPillInset + (rounded ? 2 : 0);
     CGFloat coverX = dockedCoverX + (sg_cardCoverX - dockedCoverX) * expandT;
     _cover.frame = CGRectMake(coverX, coverY, side, side);
@@ -583,6 +631,12 @@ static UIImage *bluetoothGlyphImage(UIColor *color) {
 
 static SGRMiniPlayer *sg_mini;
 static void refreshMini(void);
+
+static void updateMiniProgressBarOnPill(CGFloat progress, CGFloat thickness) {
+    if (sg_mini && sg_mini.progressBar) {
+        [sg_mini.progressBar setProgress:progress thickness:thickness];
+    }
+}
 
 static SGRMiniPlayer *miniPlayer(void) {
     if (!sg_mini) {
@@ -887,22 +941,23 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
     }
 }
 
-// Resets Spotify's own marquee scroll/animation inside the expanded Now Playing card back to x = 0
+// Resets Spotify's own marquee animation inside the expanded Now Playing card back to x = 0
 // so every expand starts cleanly from the beginning of the title with zero desync.
+// IMPORTANT: NEVER touch UIScrollView / UICollectionView contentOffset — Spotify uses a paged
+// horizontal scroll view ([prev | current | next]) for swipe-to-skip, and zeroing its offset
+// jumps the title/artist back to the previous track!
 static void resetCardMarquee(UIView *cardRoot) {
     if (!cardRoot) return;
     SEL restartSel = NSSelectorFromString(@"restartLabel");
     SEL resetSel = NSSelectorFromString(@"resetLabel");
     SGForEachView(cardRoot, ^(UIView *v) {
-        if ([v isKindOfClass:UIScrollView.class]) {
-            UIScrollView *sv = (UIScrollView *)v;
-            [sv.layer removeAllAnimations];
-            if (sv.contentOffset.x != 0) [sv setContentOffset:CGPointMake(0, sv.contentOffset.y) animated:NO];
-        }
+        if ([v isKindOfClass:UIScrollView.class]) return;
         NSString *cls = NSStringFromClass(v.class).lowercaseString;
         if ([cls containsString:@"marquee"]) {
             [v.layer removeAllAnimations];
-            for (UIView *sub in v.subviews) [sub.layer removeAllAnimations];
+            for (UIView *sub in v.subviews) {
+                if (![sub isKindOfClass:UIScrollView.class]) [sub.layer removeAllAnimations];
+            }
             if ([v respondsToSelector:restartSel]) {
                 ((void (*)(id, SEL))objc_msgSend)(v, restartSel);
             } else if ([v respondsToSelector:resetSel]) {
@@ -915,9 +970,8 @@ static void resetCardMarquee(UIView *cardRoot) {
             [v layoutIfNeeded];
         } else if ([v isKindOfClass:UILabel.class]) {
             UILabel *l = (UILabel *)v;
-            if (l.layer.animationKeys.count || l.superview.layer.animationKeys.count) {
+            if (l.layer.animationKeys.count) {
                 [l.layer removeAllAnimations];
-                [l.superview.layer removeAllAnimations];
                 if (l.attributedText.length) {
                     NSAttributedString *copy = [l.attributedText copy];
                     l.attributedText = nil;
@@ -968,12 +1022,15 @@ static void applyDock(BOOL animated) {
     if (wasAnimating) {
         freezeDockAlpha(mini);
         freezeDockAlpha(mini.accessories);
+        freezeDockAlpha(mini.progressBar);
         freezeDockAlpha(view);
     }
     sg_dockAnimating = NO;
     NSUInteger generation = ++sg_dockAnimGeneration;
+    BOOL showProgress = progressThickness() > 0;
+    updateMiniProgress();
 
-    // Start from the exact card silhouette at t=0 with pixel-matched cover, accessories & text (zero scale shift!).
+    // Start from the exact card silhouette at t=0 with pixel-matched cover, accessories, progress & text (zero scale shift!).
     // Atomic 1-frame handoff on dock: hide `view` in the exact same transaction `mini` becomes opaque so two
     // UIGlassEffect cards are NEVER stacked (eliminating the bright white double-glass flash).
     if (docked) {
@@ -985,6 +1042,7 @@ static void applyDock(BOOL animated) {
                 [mini layoutIfNeeded];
                 mini.accessories.alpha = sg_cardAccessoriesImage ? 1 : 0;
                 mini.accessories.transform = CGAffineTransformIdentity;
+                mini.progressBar.alpha = showProgress ? 1 : 0;
             }
             mini.alpha = 1;
             view.alpha = 0;
@@ -998,6 +1056,7 @@ static void applyDock(BOOL animated) {
             if (!wasAnimating) {
                 mini.accessories.alpha = 0;
                 mini.accessories.transform = CGAffineTransformMakeScale(0.80, 0.80);
+                mini.progressBar.alpha = 0;
             }
             mini.alpha = 1;
             view.alpha = 0;
@@ -1008,9 +1067,13 @@ static void applyDock(BOOL animated) {
         [mini layoutIfNeeded];
         mini.accessories.alpha = 0;
         mini.accessories.transform = CGAffineTransformIdentity;
+        mini.progressBar.alpha = 0;
         mini.alpha = pillAlpha;
         mini.hidden = !docked;
-        if (!docked) resetCardMarquee(sgr_nowPlayingCard ?: sgr_nowPlayingRoot);
+        if (!docked) {
+            resetCardMarquee(sgr_nowPlayingCard ?: sgr_nowPlayingRoot);
+            updateMiniProgress();
+        }
         view.alpha = cardAlpha;
     };
     if (!animated) {
@@ -1043,22 +1106,28 @@ static void applyDock(BOOL animated) {
     }];
 
     if (docked) {
-        // Smoothly fade & shrink the right-side accessory icons (Connect, Liked/Add) as the pill narrows into the dock.
-        if (sg_cardAccessoriesImage) {
+        // Smoothly fade & shrink the right-side accessory icons and bottom progress bar as the pill narrows into the dock.
+        if (sg_cardAccessoriesImage || showProgress) {
             [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
-                mini.accessories.alpha = 0;
-                mini.accessories.transform = CGAffineTransformMakeScale(0.80, 0.80);
+                if (sg_cardAccessoriesImage) {
+                    mini.accessories.alpha = 0;
+                    mini.accessories.transform = CGAffineTransformMakeScale(0.80, 0.80);
+                }
+                mini.progressBar.alpha = 0;
             } completion:nil];
         }
     } else {
-        // Smoothly bloom the right-side accessory icons (Connect, Liked/Add) into place as the card expands,
-        // so by the 0.29s atomic handoff every icon is already at 100% alpha in its exact pixel position!
-        if (sg_cardAccessoriesImage) {
+        // Smoothly bloom the right-side accessory icons (Connect, Liked/Add) and bottom progress bar into place
+        // as the card expands, so by the 0.29s handoff everything is already at 100% alpha in its exact position!
+        if (sg_cardAccessoriesImage || showProgress) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.07 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (generation != sg_dockAnimGeneration) return;
                 [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
-                    mini.accessories.alpha = 1;
-                    mini.accessories.transform = CGAffineTransformIdentity;
+                    if (sg_cardAccessoriesImage) {
+                        mini.accessories.alpha = 1;
+                        mini.accessories.transform = CGAffineTransformIdentity;
+                    }
+                    if (showProgress) mini.progressBar.alpha = 1;
                 } completion:nil];
             });
         }
