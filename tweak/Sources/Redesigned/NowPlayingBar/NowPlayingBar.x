@@ -43,6 +43,8 @@ static NSString *sg_cardAccessoriesTrackURI;
 static CGRect sg_cardAccessoriesRect;
 static UIImage *sg_cardPlayImage, *sg_cardPauseImage;
 static CGFloat sg_cardPlayRightOffset = 28, sg_cardPlayCenterY = -1;
+static BOOL sg_lastWatchedPaused;
+static CFTimeInterval sg_lastPlayStateChangeAt;
 static CGFloat sg_cardRefWidth = 366, sg_pillRefWidth = 246;
 
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) {
@@ -571,8 +573,7 @@ static UIImage *bluetoothGlyphImage(UIColor *color) {
 }
 
 - (void)applyToggleGlyph {
-    UIImage *realGlyph = _paused ? sg_cardPlayImage : sg_cardPauseImage;
-    UIImage *glyph = realGlyph ? [realGlyph imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal] : nil;
+    UIImage *glyph = _paused ? sg_cardPlayImage : sg_cardPauseImage;
     if (!glyph) {
         UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
         glyph = [UIImage systemImageNamed:_paused ? @"play.fill" : @"pause.fill" withConfiguration:config];
@@ -766,6 +767,18 @@ static NSString *sg_miniTrackURI;
     NSUInteger refreshGeneration = ++sg_miniRefreshGeneration;
     NSString *trackURI = SGURIString(state.track.URI);
     BOOL trackChanged = ![trackURI isEqualToString:sg_miniTrackURI];
+    BOOL pausedChanged = (state.isPaused != sg_lastWatchedPaused);
+    if (pausedChanged) {
+        sg_lastWatchedPaused = state.isPaused;
+        sg_lastPlayStateChangeAt = CACurrentMediaTime();
+        // Re-snapshot Spotify's Play/Pause button after its 150ms crossfade finishes so we never capture a stale state.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.40 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (sg_cardGlass && !sg_docked && !sg_dockAnimating) {
+                syncCardMetrics(sg_cardGlass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot, YES);
+            }
+            refreshMini();
+        });
+    }
     if (trackChanged) {
         sg_miniTrackURI = [trackURI copy];
         sg_miniTrackGeneration++;
@@ -1003,9 +1016,12 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
         }
         // Snapshot Spotify's exact Play / Pause button glyph & center from the rightmost slot so the
         // pause bars (||) and play triangle match Spotify's real button 1:1 with zero resize or bar-shift!
+        // Wait 0.35s after a play/pause state change so we never capture Spotify's button mid-crossfade.
         BOOL pausedNow = SGPlayerState().isPaused;
         BOOL needPlaySnap = pausedNow ? !sg_cardPlayImage : !sg_cardPauseImage;
-        if ((captureAccessories || needPlaySnap) && cardRoot.window && sg_container.viewIfLoaded.alpha > 0.5 && !sg_dockAnimating) {
+        BOOL playStateSettled = (CACurrentMediaTime() - sg_lastPlayStateChangeAt) > 0.35;
+        if ((captureAccessories || needPlaySnap) && playStateSettled
+            && cardRoot.window && sg_container.viewIfLoaded.alpha > 0.5 && !sg_dockAnimating) {
             __block CGRect playRect = CGRectNull;
             SGForEachView(cardRoot, ^(UIView *v) {
                 if (v == cardRoot || [v isKindOfClass:UILabel.class] || v == sg_miniProgressView) return;
@@ -1026,18 +1042,20 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
             if (!CGRectIsNull(playRect)) {
                 CGFloat cx = CGRectGetMidX(playRect), cy = CGRectGetMidY(playRect);
                 CGFloat side = MIN(34, MAX(24, MAX(playRect.size.width, playRect.size.height) + 4));
-                CGRect clip = CGRectMake(cx - side / 2, MAX(2, cy - side / 2), side, MIN(side, glass.bounds.size.height - 6));
+                CGFloat clipY = MAX(2, MIN(glass.bounds.size.height - 6 - side, cy - side / 2));
+                CGRect clip = CGRectMake(cx - side / 2, clipY, side, MIN(side, glass.bounds.size.height - 6));
                 CGRect cardInGlass = [glass convertRect:cardRoot.bounds fromView:cardRoot];
                 UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
                 fmt.opaque = NO;
-                UIImage *snap = [[[UIGraphicsImageRenderer alloc] initWithSize:clip.size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+                UIImage *snap = [[[[UIGraphicsImageRenderer alloc] initWithSize:clip.size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
                     CGContextTranslateCTM(ctx.CGContext, cardInGlass.origin.x - clip.origin.x, cardInGlass.origin.y - clip.origin.y);
                     [cardRoot.layer renderInContext:ctx.CGContext];
-                }];
+                }] imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
                 if (pausedNow) sg_cardPlayImage = snap;
                 else sg_cardPauseImage = snap;
-                sg_cardPlayRightOffset = glass.bounds.size.width - cx;
-                sg_cardPlayCenterY = cy;
+                // Anchor to clip's exact geometric center so UIButton centers the pixels with 0.00px error.
+                sg_cardPlayRightOffset = glass.bounds.size.width - CGRectGetMidX(clip);
+                sg_cardPlayCenterY = CGRectGetMidY(clip);
             }
         }
     }
