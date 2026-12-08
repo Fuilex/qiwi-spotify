@@ -7,7 +7,7 @@
 #import "Headers/SPTEncoreIconView.h"
 #import <objc/message.h>
 
-static char kBarKey, kHostKey, kDockKey, kDockContainerKey, kTravelGlyphsKey;
+static char kBarKey, kHostKey, kDockKey, kDockContainerKey, kTravelGlyphsKey, kMiddleGlyphsKey;
 static __weak UIView *sg_stockBar;
 static CGFloat sg_room, sg_glassHeight;   // see "room for the glass bar"
 
@@ -400,11 +400,11 @@ static SGRGlassDockContainer *dockContainer(UIView *stockBar, UIView *host) {
     CGRect frame = CGRectMake(0, -kDockContainerTopPad, host.bounds.size.width, host.bounds.size.height + kDockContainerTopPad);
     if (!CGRectEqualToRect(container.frame, frame)) container.frame = frame;
     if (container.superview != host) [host addSubview:container];
-    // Keep travel glyphs above the glass container if they exist.
+    // Keep travel and middle glyphs above the glass container if they exist.
     NSArray<UIImageView *> *travel = objc_getAssociatedObject(stockBar, &kTravelGlyphsKey);
-    if (travel.count) {
-        for (UIImageView *g in travel) if (g.superview == host) [host bringSubviewToFront:g];
-    }
+    for (UIImageView *g in travel) if (g.superview == host) [host bringSubviewToFront:g];
+    NSArray<UIImageView *> *middle = objc_getAssociatedObject(stockBar, &kMiddleGlyphsKey);
+    for (UIImageView *g in middle) if (g.superview == host) [host bringSubviewToFront:g];
     return container;
 }
 
@@ -541,6 +541,29 @@ static NSArray<UIImageView *> *travelGlyphs(UIView *stockBar, UIView *host) {
     return glyphs;
 }
 
+// Non-endpoint tab icons (e.g. Your Library, Create) bloom smoothly in on expand and fade cleanly out on collapse
+// at their exact UITabBar positions so they never pop in abruptly or vanish on frame 0.
+static NSArray<UIImageView *> *middleGlyphs(UIView *stockBar, UIView *host, NSUInteger count) {
+    NSMutableArray<UIImageView *> *glyphs = objc_getAssociatedObject(stockBar, &kMiddleGlyphsKey);
+    if (!glyphs) {
+        glyphs = [NSMutableArray array];
+        objc_setAssociatedObject(stockBar, &kMiddleGlyphsKey, glyphs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    while (glyphs.count < count) {
+        UIImageView *g = [UIImageView new];
+        g.contentMode = UIViewContentModeCenter;
+        g.userInteractionEnabled = NO;
+        g.hidden = YES;
+        g.alpha = 0;
+        [glyphs addObject:g];
+    }
+    for (UIImageView *g in glyphs) {
+        if (g.superview != host) [host addSubview:g];
+        else [host bringSubviewToFront:g];
+    }
+    return glyphs;
+}
+
 static void freezeAlphaAtPresentation(UIView *view) {
     if (!view) return;
     CALayer *pres = view.layer.presentationLayer;
@@ -598,6 +621,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
 
     NSArray<SGRDockButton *> *buttons = dockButtons(stockBar);
     NSArray<UIImageView *> *travel = travelGlyphs(stockBar, host);
+    NSArray<UIImageView *> *existingMiddle = objc_getAssociatedObject(stockBar, &kMiddleGlyphsKey);
 
     // Freeze any in-flight spring and opacity animations at their exact live presentation values.
     BOOL wasAnimating = sg_barAnimating;
@@ -610,6 +634,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             freezeAlphaAtPresentation(b.glyph);
         }
         for (UIImageView *g in travel) freezeAlphaAtPresentation(g);
+        for (UIImageView *g in existingMiddle) freezeAlphaAtPresentation(g);
     }
     sg_barAnimating = NO;
     NSUInteger generation = ++sg_barAnimGeneration;
@@ -617,7 +642,14 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     CGRect circles[2], shapes[2];
     UIView *glassHost = nil;
     CGRect row = layoutDock(stockBar, host, bar, circles, shapes, &glassHost);
-    // Re-ensure travel glyphs sit above dockContainer after layoutDock.
+    // Collect middle tab sources (everything except left active tab and right Search tab).
+    NSMutableArray<UIView *> *midSources = [NSMutableArray array];
+    for (UIView *s in ((SGRSystemTabBar *)bar).sources) {
+        if (s != buttons[0].source && s != buttons[1].source) [midSources addObject:s];
+    }
+    NSArray<UIImageView *> *midViews = middleGlyphs(stockBar, host, midSources.count);
+    // Re-ensure travel and middle glyphs sit above dockContainer after layoutDock.
+    for (UIImageView *g in midViews) [host bringSubviewToFront:g];
     for (UIImageView *g in travel) [host bringSubviewToFront:g];
 
     CGRect circle0 = circles[0], circle1 = circles[1];
@@ -641,6 +673,10 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     CGRect circle1InHost = glassHost ? [host convertRect:circle1 fromView:glassHost] : circle1;
     CGPoint dockCenter0 = CGPointMake(CGRectGetMidX(circle0InHost), CGRectGetMidY(circle0InHost));
     CGPoint dockCenter1 = CGPointMake(CGRectGetMidX(circle1InHost), CGRectGetMidY(circle1InHost));
+    NSMutableArray<NSValue *> *midCenters = [NSMutableArray arrayWithCapacity:midSources.count];
+    for (UIView *s in midSources) {
+        [midCenters addObject:[NSValue valueWithCGPoint:barIconCenter(bar, s, host, pillInHost)]];
+    }
 
     void (^syncTravelImages)(void) = ^{
         for (NSUInteger i = 0; i < 2; i++) {
@@ -649,6 +685,20 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             g.image = b.glyph.image;
             g.tintColor = b.glyph.tintColor;
             g.bounds = CGRectMake(0, 0, kDockSize, kDockSize);
+        }
+        UIColor *inactiveTint = [UIColor colorWithWhite:1 alpha:0.92];
+        for (NSUInteger i = 0; i < midViews.count; i++) {
+            UIImageView *g = midViews[i];
+            if (i < midSources.count) {
+                UIView *s = midSources[i];
+                g.image = glyphOf(s, NO);
+                g.tintColor = inactiveTint;
+                g.bounds = CGRectMake(0, 0, kDockSize, kDockSize);
+                g.center = midCenters[i].CGPointValue;
+            } else {
+                g.hidden = YES;
+                g.alpha = 0;
+            }
         }
     };
 
@@ -689,6 +739,14 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
                 g.alpha = enabled ? 1 : 0;
             }
         }
+        for (NSUInteger i = 0; i < midSources.count; i++) {
+            UIImageView *g = midViews[i];
+            g.hidden = NO;
+            if (!wasAnimating) {
+                g.transform = minimized ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.74, 0.74);
+                g.alpha = minimized ? 1 : 0;
+            }
+        }
     };
     void (^settle)(void) = ^{
         bar.transform = CGAffineTransformIdentity;
@@ -700,6 +758,11 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             button.glyph.alpha = (minimized && (i == 0 || hasRight)) ? 1 : 0;
             button.hidden = !minimized || (i == 1 && !hasRight);
             UIImageView *g = travel[i];
+            g.transform = CGAffineTransformIdentity;
+            g.alpha = 0;
+            g.hidden = YES;
+        }
+        for (UIImageView *g in midViews) {
             g.transform = CGAffineTransformIdentity;
             g.alpha = 0;
             g.hidden = YES;
@@ -745,6 +808,15 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
 
     UIViewAnimationOptions curveOpt = UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseInOut;
     if (minimized) {
+        // Middle tab icons (Your Library, Create) smoothly shrink & fade out as the pill collapses.
+        if (midSources.count) {
+            [UIView animateWithDuration:0.11 delay:0 options:curveOpt animations:^{
+                for (NSUInteger i = 0; i < midSources.count; i++) {
+                    midViews[i].alpha = 0;
+                    midViews[i].transform = CGAffineTransformMakeScale(0.74, 0.74);
+                }
+            } completion:nil];
+        }
         // `bar` was already swapped out atomically in `start()` so only one glass pill is ever visible.
         // Right glass droplet pinches into view smoothly inside the same UIGlassContainerEffect (native merge, zero double-stack).
         if (hasRight) {
@@ -762,6 +834,18 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
                 if (generation != sg_barAnimGeneration) return;
                 [UIView animateWithDuration:0.10 delay:0 options:curveOpt animations:^{
                     buttons[1].alpha = 0;
+                } completion:nil];
+            });
+        }
+        // Middle tab icons (Your Library, Create) bloom smoothly into place as the expanding pill sweeps over them.
+        if (midSources.count) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.07 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (generation != sg_barAnimGeneration) return;
+                [UIView animateWithDuration:0.17 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+                    for (NSUInteger i = 0; i < midSources.count; i++) {
+                        midViews[i].alpha = 1;
+                        midViews[i].transform = CGAffineTransformIdentity;
+                    }
                 } completion:nil];
             });
         }

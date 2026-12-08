@@ -35,6 +35,8 @@ static CGFloat sg_cardTitleY = -1, sg_cardTitleH = 17, sg_cardArtistY = -1, sg_c
 static UIFont *sg_cardTitleFont, *sg_cardArtistFont;
 static NSString *sg_cardDeviceName;
 static UIColor *sg_cardDeviceColor;
+static UIImage *sg_cardAccessoriesImage;
+static CGRect sg_cardAccessoriesRect;
 static CGFloat sg_cardRefWidth = 366, sg_pillRefWidth = 246;
 
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) {
@@ -293,6 +295,7 @@ static const CGFloat kPillHeight = 48, kPillInset = 4, kPillGap = 10, kToggleWid
 @property (nonatomic, readonly) UILabel *title;
 @property (nonatomic, readonly) UILabel *artist;
 @property (nonatomic, readonly) UIView *titleClip;
+@property (nonatomic, readonly) UIImageView *accessories;
 @property (nonatomic, readonly) UIButton *toggle;
 @property (nonatomic, readonly) UIButton *open;
 @property (nonatomic) BOOL paused;
@@ -352,6 +355,12 @@ static void togglePlayback(void);
     [self.contentView addSubview:_artist];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resumeMarquee) name:UIApplicationDidBecomeActiveNotification object:nil];
 
+    _accessories = [UIImageView new];
+    _accessories.contentMode = UIViewContentModeScaleAspectFit;
+    _accessories.userInteractionEnabled = NO;
+    _accessories.alpha = 0;
+    [self.contentView addSubview:_accessories];
+
     _toggle = [UIButton buttonWithType:UIButtonTypeCustom];
     _toggle.tintColor = SGRPrimary();
     [_toggle addTarget:self action:@selector(toggled) forControlEvents:UIControlEventTouchUpInside];
@@ -388,7 +397,19 @@ static void togglePlayback(void);
     CGFloat dockedLeft = CGRectGetMaxX(_cover.frame) + kPillGap;
     CGFloat left = dockedLeft + (sg_cardTextLeft - dockedLeft) * expandT;
     CGFloat toggleMinX = bounds.size.width - toggleRightInset - toggleWidth;
-    CGFloat textWidth = MAX(0, toggleMinX - kPillGap - left);
+    CGFloat accReserve = 0;
+    if (sg_cardAccessoriesImage && sg_cardAccessoriesRect.size.width > 14 && sg_cardRefWidth > 100) {
+        if (_accessories.image != sg_cardAccessoriesImage) _accessories.image = sg_cardAccessoriesImage;
+        CGFloat rightGap = sg_cardRefWidth - CGRectGetMaxX(sg_cardAccessoriesRect);
+        CGFloat accX = bounds.size.width - rightGap - sg_cardAccessoriesRect.size.width;
+        CGFloat accCenterY = bounds.size.height / 2 + (CGRectGetMidY(sg_cardAccessoriesRect) - bounds.size.height / 2) * expandT;
+        _accessories.bounds = (CGRect){CGPointZero, sg_cardAccessoriesRect.size};
+        _accessories.center = CGPointMake(accX + sg_cardAccessoriesRect.size.width / 2, accCenterY);
+        accReserve = MAX(0, toggleMinX - accX) * expandT;
+    } else {
+        _accessories.image = nil;
+    }
+    CGFloat textWidth = MAX(0, toggleMinX - accReserve - kPillGap - left);
     if (sg_cardTitleFont && ![_title.font isEqual:sg_cardTitleFont]) _title.font = sg_cardTitleFont;
     if (sg_cardArtistFont && ![_artist.font isEqual:sg_cardArtistFont]) _artist.font = sg_cardArtistFont;
     if (_artist.text.length) {
@@ -597,12 +618,12 @@ BOOL SGRNowPlayingAvailable(void) {
     return hasTrack();
 }
 
-static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot);
+static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL captureAccessories);
 
 static void refreshMini(void) {
     SGRMiniPlayer *mini = sg_mini;
     if (!mini) return;
-    if (sg_cardGlass) syncCardMetrics(sg_cardGlass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot);
+    if (sg_cardGlass) syncCardMetrics(sg_cardGlass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot, NO);
     SPTPlayerState *state = SGPlayerState();
     SPTPlayerTrack *track = state.track;
     NSString *title = track.trackTitle;
@@ -712,7 +733,7 @@ static UIColor *resolvedBrightColor(UILabel *label) {
     return nil;
 }
 
-static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot) {
+static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL captureAccessories) {
     if (!glass || glass.bounds.size.width < 100) return;
     sg_cardRefWidth = glass.bounds.size.width;
     BOOL gotArtwork = NO;
@@ -797,6 +818,43 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot) {
                 sg_cardDeviceColor = nil;
             }
         }
+        // Snapshot the transparent right-side accessory icons (Connect headphones, Liked/Add button)
+        // when the real card is visible so SGRMiniPlayer fades them smoothly out on collapse and in on expand!
+        if ((captureAccessories || !sg_cardAccessoriesImage) && cardRoot.window && sg_container.viewIfLoaded.alpha > 0.5 && !sg_dockAnimating) {
+            __block CGRect accRect = CGRectNull;
+            SGForEachView(cardRoot, ^(UIView *v) {
+                if (v == cardRoot || [v isKindOfClass:UILabel.class] || v == sg_miniProgressView) return;
+                for (UIView *p = v; p && p != cardRoot; p = p.superview) {
+                    if (p.hidden || p.alpha < 0.01) return;
+                }
+                BOOL isAccessory = [v isKindOfClass:UIControl.class] || [v isKindOfClass:UIImageView.class]
+                    || [NSStringFromClass(v.class) containsString:@"Icon"]
+                    || [NSStringFromClass(v.class) containsString:@"Button"];
+                if (!isAccessory) return;
+                CGRect r = [glass convertRect:v.bounds fromView:v];
+                if (r.size.width < 14 || r.size.width > 54 || r.size.height < 14 || r.size.height > 54) return;
+                if (CGRectGetMidX(r) <= glass.bounds.size.width * 0.52 || CGRectGetMaxX(r) > glass.bounds.size.width - 48) return;
+                accRect = CGRectIsNull(accRect) ? r : CGRectUnion(accRect, r);
+            });
+            if (!CGRectIsNull(accRect) && accRect.size.width >= 16) {
+                accRect = CGRectInset(accRect, -2, -2);
+                CGFloat minY = MAX(2, accRect.origin.y);
+                CGFloat maxY = MIN(glass.bounds.size.height - 6, CGRectGetMaxY(accRect));
+                CGFloat minX = MAX(glass.bounds.size.width * 0.50, accRect.origin.x);
+                CGFloat maxX = MIN(glass.bounds.size.width - 50, CGRectGetMaxX(accRect));
+                if (maxX > minX + 14 && maxY > minY + 14) {
+                    CGRect clip = CGRectMake(minX, minY, maxX - minX, maxY - minY);
+                    CGRect cardInGlass = [glass convertRect:cardRoot.bounds fromView:cardRoot];
+                    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+                    fmt.opaque = NO;
+                    sg_cardAccessoriesImage = [[[UIGraphicsImageRenderer alloc] initWithSize:clip.size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+                        CGContextTranslateCTM(ctx.CGContext, cardInGlass.origin.x - clip.origin.x, cardInGlass.origin.y - clip.origin.y);
+                        [cardRoot.layer renderInContext:ctx.CGContext];
+                    }];
+                    sg_cardAccessoriesRect = clip;
+                }
+            }
+        }
     }
 }
 
@@ -814,7 +872,7 @@ static void applyDock(BOOL animated) {
     else if (host.subviews.lastObject != mini) [host bringSubviewToFront:mini];
 
     view.transform = CGAffineTransformIdentity;
-    syncCardMetrics(glass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot);
+    syncCardMetrics(glass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot, docked);
     refreshMini();
     CGRect card = [host convertRect:glass.bounds fromView:glass];
     CGRect row = [host convertRect:sg_dockRow fromView:nil];
@@ -835,12 +893,13 @@ static void applyDock(BOOL animated) {
     sg_dockAnimator = nil;
     if (wasAnimating) {
         freezeDockAlpha(mini);
+        freezeDockAlpha(mini.accessories);
         freezeDockAlpha(view);
     }
     sg_dockAnimating = NO;
     NSUInteger generation = ++sg_dockAnimGeneration;
 
-    // Start from the exact card silhouette at t=0 with pixel-matched cover & text (zero scale shift!).
+    // Start from the exact card silhouette at t=0 with pixel-matched cover, accessories & text (zero scale shift!).
     // Atomic 1-frame handoff on dock: hide `view` in the exact same transaction `mini` becomes opaque so two
     // UIGlassEffect cards are NEVER stacked (eliminating the bright white double-glass flash).
     if (docked) {
@@ -850,6 +909,8 @@ static void applyDock(BOOL animated) {
             if (!wasAnimating) {
                 placeMini(mini, card);
                 [mini layoutIfNeeded];
+                mini.accessories.alpha = sg_cardAccessoriesImage ? 1 : 0;
+                mini.accessories.transform = CGAffineTransformIdentity;
             }
             mini.alpha = 1;
             view.alpha = 0;
@@ -857,6 +918,10 @@ static void applyDock(BOOL animated) {
     } else {
         [UIView performWithoutAnimation:^{
             mini.hidden = NO;
+            if (!wasAnimating) {
+                mini.accessories.alpha = 0;
+                mini.accessories.transform = CGAffineTransformMakeScale(0.80, 0.80);
+            }
             mini.alpha = 1;
             view.alpha = 0;
         }];
@@ -864,6 +929,8 @@ static void applyDock(BOOL animated) {
     void (^settle)(void) = ^{
         placeMini(mini, target);
         [mini layoutIfNeeded];
+        mini.accessories.alpha = 0;
+        mini.accessories.transform = CGAffineTransformIdentity;
         mini.alpha = pillAlpha;
         mini.hidden = !docked;
         view.alpha = cardAlpha;
@@ -897,7 +964,26 @@ static void applyDock(BOOL animated) {
         }
     }];
 
-    if (!docked) {
+    if (docked) {
+        // Smoothly fade & shrink the right-side accessory icons (Connect, Liked/Add) as the pill narrows into the dock.
+        if (sg_cardAccessoriesImage) {
+            [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+                mini.accessories.alpha = 0;
+                mini.accessories.transform = CGAffineTransformMakeScale(0.80, 0.80);
+            } completion:nil];
+        }
+    } else {
+        // Smoothly bloom the right-side accessory icons (Connect, Liked/Add) into place as the card expands,
+        // so by the 0.29s atomic handoff every icon is already at 100% alpha in its exact pixel position!
+        if (sg_cardAccessoriesImage) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.07 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (generation != sg_dockAnimGeneration) return;
+                [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+                    mini.accessories.alpha = 1;
+                    mini.accessories.transform = CGAffineTransformIdentity;
+                } completion:nil];
+            });
+        }
         // At 0.29s (0.275s into spring after 15ms stagger), mini is within 0.2% (<0.3pt) of `card`:
         // perform immediate atomic 1-frame handoff in sync with the dock bar (zero cooldown, zero jump, zero flash!).
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.29 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -955,7 +1041,7 @@ static void styleNowPlayingBar(UIViewController *container) {
     glass.frame = frame;
     SGShapeGlass(glass, radius, NO);
     // A new track can change the card's size and brings its cover; the pill follows them.
-    if (!sg_docked) syncCardMetrics(glass, card ?: bar);
+    if (!sg_docked) syncCardMetrics(glass, card ?: bar, NO);
     if (sg_docked && !sg_dockAnimating) applyDock(NO);
     else refreshMini();
 
