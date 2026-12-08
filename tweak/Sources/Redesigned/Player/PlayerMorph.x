@@ -67,18 +67,6 @@ static CGFloat screenRadius(void) {
     return radius;
 }
 
-static void schedulePlayerGlassRebuild(void) {
-    static NSUInteger token;
-    NSUInteger mine = ++token;
-    void (^rebuild)(void) = ^{
-        if (mine != token) return;
-        SGRPlayerHeaderRefreshGlass(YES);
-        SGRPlayerMixPillRefreshGlass();
-    };
-    dispatch_async(dispatch_get_main_queue(), rebuild);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), rebuild);
-}
-
 @interface SGRPlayerMorph : NSObject
 @property (nonatomic, readonly) CGFloat restY;
 @end
@@ -254,9 +242,11 @@ static void schedulePlayerGlassRebuild(void) {
     if (_coverHidden) SGRPlayerSetCoverHidden(NO);
     _coverHidden = NO;
     _cover = nil;
-    // After clearing overlay.layer.mask and sublayerTransform, rebuild iOS 26 UIGlassEffect views on the
-    // player's top header circles and mixing pill so a cancelled or slight pull never leaves them glassless.
-    schedulePlayerGlassRebuild();
+    // After clearing overlay.layer.mask and sublayerTransform, re-bind iOS 26 UIGlassEffect portals on the
+    // player's top header circles so a cancelled or slight interactive pull never leaves them glassless.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SGRPlayerHeaderRefreshGlass(YES);
+    });
 }
 
 @end
@@ -290,7 +280,6 @@ static SGRPlayerMorph *morphFor(SPTBarOverlayPresentationTransition *transition,
         objc_setAssociatedObject(self, &kMorphKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     %orig;
-    schedulePlayerGlassRebuild();
 }
 %end
 
@@ -418,11 +407,8 @@ static void followTransition(id transition, id<UIViewControllerContextTransition
     followTransition(self, context);
 }
 - (void)startInteractiveTransition:(id<UIViewControllerContextTransitioning>)context {
-    // Do NOT attach overlay.layer.mask / sublayerTransform / container.layer.speed during an
-    // interactive finger pull: on iOS 26 a cancelled interactive pull with a layer.mask or
-    // sublayerTransform on overlay permanently breaks UIGlassEffect rendering inside the player.
-    // Let Spotify 9.1.90's own native smooth rounded-sheet slide handle interactive drags cleanly.
     %orig;
+    followTransition(self, context);
 }
 - (void)animationEnded:(BOOL)transitionCompleted {
     SGRMorphFollower *follower = objc_getAssociatedObject(self, &kFollowerKey);
@@ -431,7 +417,6 @@ static void followTransition(id transition, id<UIViewControllerContextTransition
         objc_setAssociatedObject(self, &kFollowerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     %orig;
-    schedulePlayerGlassRebuild();
 }
 %end
 

@@ -48,7 +48,7 @@ static void pillResize(CGFloat width) {
     filled.size.height = kRailHeight;
     filled.size.width = MIN(filled.size.width, sg_rail.bounds.size.width);
     sg_fill.frame = filled;
-    SGRGlassCapsuleInside(sg_pill, &kCapsuleKey, frame.size, NO);   // material follows the size, as PlayerHeader.x keeps its pill
+    SGRPlayerResilientGlass(sg_pill, &kCapsuleKey, frame.size);
 }
 
 static void pillPlace(UIView *parent, CGFloat top) {
@@ -187,7 +187,7 @@ static void pillMount(UIView *parent) {
         sg_fill.layer.cornerRadius = kRailHeight / 2;
         [sg_rail addSubview:sg_fill];
         [sg_pill addSubview:sg_rail];
-        SGRGlassCapsuleInside(sg_pill, &kCapsuleKey, CGSizeMake(kMinWidth, pillHeight()), NO);
+        SGRPlayerResilientGlass(sg_pill, &kCapsuleKey, CGSizeMake(kMinWidth, pillHeight()));
     }
     if (sg_pill.superview != parent) {
         [sg_pill removeFromSuperview];
@@ -219,20 +219,6 @@ static void pillMount(UIView *parent) {
 void SGRPlayerMixPillRelayout(UIViewController *unit) {
     if (!unit) return;
     pillMount(unit.viewIfLoaded);
-}
-
-void SGRPlayerMixPillRefreshGlass(void) {
-    if (!sg_pill || SGRReduceTransparency()) return;
-    if (@available(iOS 26.0, *)) {
-        UIView *old = objc_getAssociatedObject(sg_pill, &kCapsuleKey);
-        if ([old isKindOfClass:UIVisualEffectView.class]) {
-            [UIView performWithoutAnimation:^{
-                [old removeFromSuperview];
-                objc_setAssociatedObject(sg_pill, &kCapsuleKey, nil, OBJC_ASSOCIATION_ASSIGN);
-                SGRGlassCapsuleInside(sg_pill, &kCapsuleKey, sg_pill.bounds.size, NO);
-            }];
-        }
-    }
 }
 
 %hook _TtC20NowPlaying_ModesImpl18HeaderElementsUnit

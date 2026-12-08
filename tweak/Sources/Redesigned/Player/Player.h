@@ -32,7 +32,9 @@ void SGRPlayerApplyBackgroundToField(SGRArtworkField *field, SGRPlayerBackground
 
 void SGRPlayerMenuWatchMoreButton(UIView *button);
 void SGRPlayerHeaderRefreshGlass(BOOL resetEffect);
-void SGRPlayerMixPillRefreshGlass(void);
+// Builds or updates a Liquid Glass circle/capsule backed by UIBlurEffect + frost tint + specular rim,
+// immune to iOS 26 UIGlassEffect disappearing after cancelled CompactOverlayTransition pulls.
+UIView *SGRPlayerResilientGlass(UIView *host, const void *key, CGSize size);
 
 // The field behind the player, nil until the player has laid out once (PlayerField.x).
 SGRArtworkField *SGRPlayerField(void);
