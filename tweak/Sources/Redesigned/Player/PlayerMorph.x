@@ -67,6 +67,18 @@ static CGFloat screenRadius(void) {
     return radius;
 }
 
+static void schedulePlayerGlassRebuild(void) {
+    static NSUInteger token;
+    NSUInteger mine = ++token;
+    void (^rebuild)(void) = ^{
+        if (mine != token) return;
+        SGRPlayerHeaderRefreshGlass(YES);
+        SGRPlayerMixPillRefreshGlass();
+    };
+    dispatch_async(dispatch_get_main_queue(), rebuild);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), rebuild);
+}
+
 @interface SGRPlayerMorph : NSObject
 @property (nonatomic, readonly) CGFloat restY;
 @end
@@ -242,11 +254,9 @@ static CGFloat screenRadius(void) {
     if (_coverHidden) SGRPlayerSetCoverHidden(NO);
     _coverHidden = NO;
     _cover = nil;
-    // After clearing overlay.layer.mask and sublayerTransform, re-bind iOS 26 UIGlassEffect portals on the
-    // player's top header circles so a cancelled or slight interactive pull never leaves them glassless.
-    dispatch_async(dispatch_get_main_queue(), ^{
-        SGRPlayerHeaderRefreshGlass(YES);
-    });
+    // After clearing overlay.layer.mask and sublayerTransform, rebuild iOS 26 UIGlassEffect views on the
+    // player's top header circles and mixing pill so a cancelled or slight pull never leaves them glassless.
+    schedulePlayerGlassRebuild();
 }
 
 @end
@@ -280,6 +290,7 @@ static SGRPlayerMorph *morphFor(SPTBarOverlayPresentationTransition *transition,
         objc_setAssociatedObject(self, &kMorphKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     %orig;
+    schedulePlayerGlassRebuild();
 }
 %end
 
@@ -417,6 +428,9 @@ static void followTransition(id transition, id<UIViewControllerContextTransition
         objc_setAssociatedObject(self, &kFollowerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     %orig;
+    // Always rebuild player glass AFTER UIKit finishes reparenting overlay out of UITransitionView
+    // (critical on cancelled slight pulls where follower finished a frame before animationEnded:).
+    schedulePlayerGlassRebuild();
 }
 %end
 

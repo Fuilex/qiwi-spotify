@@ -8,18 +8,21 @@ static __weak UIViewController *sg_headerUnit;
 
 static void keepGlass(UIView *button, BOOL resetEffect) {
     if (!button) return;
-    UIView *shape = SGRGlassInside(button, &kGlassKey, SGRGlassCircleSize);
-    if (!shape) return;
-    if (shape.alpha < 1) shape.alpha = 1;
-    if (resetEffect && [shape isKindOfClass:UIVisualEffectView.class] && !SGRReduceTransparency()) {
+    if (resetEffect && !SGRReduceTransparency()) {
         if (@available(iOS 26.0, *)) {
-            UIVisualEffectView *vev = (UIVisualEffectView *)shape;
-            [UIView performWithoutAnimation:^{
-                vev.effect = nil;
-                vev.effect = SGGlassEffect();
-            }];
+            UIView *old = objc_getAssociatedObject(button, &kGlassKey);
+            if ([old isKindOfClass:UIVisualEffectView.class]) {
+                [UIView performWithoutAnimation:^{
+                    [old removeFromSuperview];
+                    objc_setAssociatedObject(button, &kGlassKey, nil, OBJC_ASSOCIATION_ASSIGN);
+                }];
+            }
         }
     }
+    UIView *shape = SGRGlassInside(button, &kGlassKey, SGRGlassCircleSize);
+    if (!shape) return;
+    if (shape.hidden) shape.hidden = NO;
+    if (shape.alpha < 1) shape.alpha = 1;
 }
 
 static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers, const void **findKeys, BOOL resetEffect) {
@@ -78,7 +81,7 @@ void SGRPlayerHeaderRefreshGlass(BOOL resetEffect) {
     %orig;
     sg_headerUnit = (UIViewController *)self;
     static const void *keys[] = {&kCloseKey, &kMoreKey};
-    glassInside((UIViewController *)self, @[@"now-playing-minimize-button", @"Context menu"], keys, NO);
+    glassInside((UIViewController *)self, @[@"now-playing-minimize-button", @"Context menu"], keys, YES);
 }
 %end
 

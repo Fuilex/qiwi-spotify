@@ -221,6 +221,20 @@ void SGRPlayerMixPillRelayout(UIViewController *unit) {
     pillMount(unit.viewIfLoaded);
 }
 
+void SGRPlayerMixPillRefreshGlass(void) {
+    if (!sg_pill || SGRReduceTransparency()) return;
+    if (@available(iOS 26.0, *)) {
+        UIView *old = objc_getAssociatedObject(sg_pill, &kCapsuleKey);
+        if ([old isKindOfClass:UIVisualEffectView.class]) {
+            [UIView performWithoutAnimation:^{
+                [old removeFromSuperview];
+                objc_setAssociatedObject(sg_pill, &kCapsuleKey, nil, OBJC_ASSOCIATION_ASSIGN);
+                SGRGlassCapsuleInside(sg_pill, &kCapsuleKey, sg_pill.bounds.size, NO);
+            }];
+        }
+    }
+}
+
 %hook _TtC20NowPlaying_ModesImpl18HeaderElementsUnit
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
