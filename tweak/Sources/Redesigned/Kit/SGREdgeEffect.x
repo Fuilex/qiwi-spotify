@@ -1,8 +1,22 @@
 #import <objc/runtime.h>
 #import "Core/SGCore.h"
 
+static NSHashTable<UIScrollView *> *sg_edgeScrollViews;
+
+static void applyBottomEdge(UIScrollView *scrollView) {
+    if (@available(iOS 26.0, *)) {
+        BOOL showGradient = SGFlag(@"spotifyglass.redesign.navbar.bottomGradient", YES);
+        if (scrollView.bottomEdgeEffect.hidden != !showGradient) {
+            scrollView.bottomEdgeEffect.hidden = !showGradient;
+        }
+    }
+}
+
 static void soften(UIScrollView *scrollView) {
     if (@available(iOS 26.0, *)) {
+        if (!sg_edgeScrollViews) sg_edgeScrollViews = [NSHashTable weakObjectsHashTable];
+        [sg_edgeScrollViews addObject:scrollView];
+        applyBottomEdge(scrollView);
         // The style last set here, so a layout pass the setter itself causes does not set it again.
         static char setKey;
         UIScrollEdgeEffect *top = scrollView.topEdgeEffect;
@@ -30,4 +44,10 @@ static void soften(UIScrollView *scrollView) {
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
+    [NSNotificationCenter.defaultCenter addObserverForName:@"spotifyglass.redesign.navbar.bottomGradientChanged"
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification *note) {
+        for (UIScrollView *sv in sg_edgeScrollViews.allObjects) applyBottomEdge(sv);
+    }];
 }

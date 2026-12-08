@@ -41,6 +41,8 @@ static CGSize sg_cardDeviceIconSize;
 static UIImage *sg_cardAccessoriesImage;
 static NSString *sg_cardAccessoriesTrackURI;
 static CGRect sg_cardAccessoriesRect;
+static UIImage *sg_cardPlayImage, *sg_cardPauseImage;
+static CGFloat sg_cardPlayRightOffset = 28, sg_cardPlayCenterY = -1;
 static CGFloat sg_cardRefWidth = 366, sg_pillRefWidth = 246;
 
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) {
@@ -363,7 +365,9 @@ static void togglePlayback(void);
     if ([effect respondsToSelector:@selector(setInteractive:)]) ((void (*)(id, SEL, BOOL))objc_msgSend)(effect, @selector(setInteractive:), YES);
     if (!(self = [super initWithEffect:effect])) return nil;
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    SGShapeGlass(self, kPillHeight / 2, YES);
+    // Match sg_cardGlass's exact kCardRadius (24pt, capsule=NO): at 48pt docked height 24pt is a full pill,
+    // and at 56pt expanded height it matches Spotify's card corners 1:1 with zero shape jump at handoff!
+    SGShapeGlass(self, kCardRadius, NO);
     self.contentView.clipsToBounds = YES;
 
     // Behind everything: a touch anywhere on the pill but the button opens the player, and VoiceOver finds one element.
@@ -441,14 +445,19 @@ static void togglePlayback(void);
     _cover.layer.cornerRadius = rounded ? MIN(9, side * 0.22) : side / 2;
     _cover.layer.cornerCurve = kCACornerCurveContinuous;
     CGFloat toggleWidth = MIN(kToggleWidth, bounds.size.width / 3);
-    CGFloat toggleRightInset = 6 + 2 * expandT; // 6pt docked, 8pt expanded (matches Spotify's real play button cx 1:1)
+    CGFloat dockedToggleCenterX = bounds.size.width - 6 - toggleWidth / 2;
+    CGFloat expandedToggleCenterX = bounds.size.width - sg_cardPlayRightOffset;
+    CGFloat toggleCenterX = dockedToggleCenterX + (expandedToggleCenterX - dockedToggleCenterX) * expandT;
+    CGFloat dockedToggleCenterY = bounds.size.height / 2;
+    CGFloat targetToggleCenterY = sg_cardPlayCenterY >= 0 ? sg_cardPlayCenterY : dockedToggleCenterY;
+    CGFloat toggleCenterY = dockedToggleCenterY + (targetToggleCenterY - dockedToggleCenterY) * expandT;
     _toggle.bounds = CGRectMake(0, 0, toggleWidth, bounds.size.height);
-    _toggle.center = CGPointMake(bounds.size.width - toggleRightInset - toggleWidth / 2, bounds.size.height / 2);
-    CGFloat toggleScale = 0.86 + 0.14 * expandT; // smoothly scales from compact 17.2pt docked -> full 20pt expanded
+    _toggle.center = CGPointMake(toggleCenterX, toggleCenterY);
+    CGFloat toggleScale = 0.86 + 0.14 * expandT;
     _toggle.transform = CGAffineTransformMakeScale(toggleScale, toggleScale);
     CGFloat dockedLeft = CGRectGetMaxX(_cover.frame) + kPillGap;
     CGFloat left = dockedLeft + (sg_cardTextLeft - dockedLeft) * expandT;
-    CGFloat toggleMinX = bounds.size.width - toggleRightInset - toggleWidth;
+    CGFloat toggleMinX = toggleCenterX - toggleWidth / 2;
     CGFloat accReserve = 0;
     if (sg_cardAccessoriesImage && sg_cardAccessoriesRect.size.width > 14 && sg_cardRefWidth > 100) {
         if (_accessories.image != sg_cardAccessoriesImage) _accessories.image = sg_cardAccessoriesImage;
@@ -561,13 +570,20 @@ static UIImage *bluetoothGlyphImage(UIColor *color) {
     }];
 }
 
+- (void)applyToggleGlyph {
+    UIImage *realGlyph = _paused ? sg_cardPlayImage : sg_cardPauseImage;
+    UIImage *glyph = realGlyph ? [realGlyph imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal] : nil;
+    if (!glyph) {
+        UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
+        glyph = [UIImage systemImageNamed:_paused ? @"play.fill" : @"pause.fill" withConfiguration:config];
+    }
+    if (_toggle.currentImage != glyph) [_toggle setImage:glyph forState:UIControlStateNormal];
+    _toggle.accessibilityLabel = _paused ? @"Play" : @"Pause";
+}
+
 - (void)setPaused:(BOOL)paused {
     _paused = paused;
-    // 20pt matches Spotify's expanded play/pause glyph 1:1; layoutSubviews scales it to 0.86x (~17.2pt) while docked.
-    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
-    UIImage *glyph = [UIImage systemImageNamed:paused ? @"play.fill" : @"pause.fill" withConfiguration:config];
-    if (_toggle.currentImage != glyph) [_toggle setImage:glyph forState:UIControlStateNormal];
-    _toggle.accessibilityLabel = paused ? @"Play" : @"Pause";
+    [self applyToggleGlyph];
 }
 
 - (void)showTitle:(NSString *)title artist:(NSString *)artist cover:(UIImage *)cover paused:(BOOL)paused {
@@ -624,6 +640,9 @@ static UIImage *bluetoothGlyphImage(UIColor *color) {
         // The glyph swaps in place, so the button does not jump while the track goes on.
         [UIView transitionWithView:_toggle duration:SGRReduceMotion() ? 0 : 0.15 options:UIViewAnimationOptionTransitionCrossDissolve
                         animations:^{ [self setPaused:paused]; } completion:nil];
+    } else {
+        // Upgrade fallback SF Symbol to Spotify's exact captured Play/Pause pixels as soon as captured.
+        [self applyToggleGlyph];
     }
 }
 
@@ -697,6 +716,19 @@ static void refreshMini(void) {
     NSString *artist = track.artistName;
     if (track) {
         NSDictionary *metadata = [track.metadata isKindOfClass:NSDictionary.class] ? track.metadata : nil;
+        if (metadata) {
+            // Collect ALL credited artists (artist_name, artist_name:1, artist_name:2, ...) so multi-artist
+            // tracks match Spotify's card 1:1 and the 2nd artist never pops in abruptly on expand!
+            NSMutableArray<NSString *> *artists = [NSMutableArray array];
+            NSString *first = [metadata[@"artist_name"] isKindOfClass:NSString.class] ? metadata[@"artist_name"] : nil;
+            if (first.length) [artists addObject:first];
+            for (NSUInteger i = 1; i < 16; i++) {
+                id next = metadata[[NSString stringWithFormat:@"artist_name:%lu", (unsigned long)i]];
+                if (![next isKindOfClass:NSString.class] || !((NSString *)next).length) break;
+                if (![artists containsObject:next]) [artists addObject:next];
+            }
+            if (artists.count) artist = [artists componentsJoinedByString:@", "];
+        }
         NSString *albumURI = [metadata[@"album_uri"] isKindOfClass:NSString.class] ? metadata[@"album_uri"] : nil;
         NSDictionary *edit = SGTrackEditFor(SGURIString(track.URI), albumURI);
         if ([edit[@"title"] isKindOfClass:NSString.class] && ((NSString *)edit[@"title"]).length) title = edit[@"title"];
@@ -967,6 +999,45 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
                 sg_cardAccessoriesImage = nil;
                 sg_cardAccessoriesRect = CGRectZero;
                 sg_cardAccessoriesTrackURI = [currentURI copy];
+            }
+        }
+        // Snapshot Spotify's exact Play / Pause button glyph & center from the rightmost slot so the
+        // pause bars (||) and play triangle match Spotify's real button 1:1 with zero resize or bar-shift!
+        BOOL pausedNow = SGPlayerState().isPaused;
+        BOOL needPlaySnap = pausedNow ? !sg_cardPlayImage : !sg_cardPauseImage;
+        if ((captureAccessories || needPlaySnap) && cardRoot.window && sg_container.viewIfLoaded.alpha > 0.5 && !sg_dockAnimating) {
+            __block CGRect playRect = CGRectNull;
+            SGForEachView(cardRoot, ^(UIView *v) {
+                if (v == cardRoot || [v isKindOfClass:UILabel.class] || v == sg_miniProgressView) return;
+                for (UIView *p = v; p && p != cardRoot; p = p.superview) {
+                    if (p.hidden || p.alpha < 0.01) return;
+                }
+                BOOL isBtn = [v isKindOfClass:UIControl.class] || [v isKindOfClass:UIImageView.class]
+                    || [NSStringFromClass(v.class) containsString:@"Icon"]
+                    || [NSStringFromClass(v.class) containsString:@"Button"];
+                if (!isBtn) return;
+                CGRect r = [glass convertRect:v.bounds fromView:v];
+                if (r.size.width < 14 || r.size.width > 56 || r.size.height < 14 || r.size.height > 56) return;
+                if (CGRectGetMidX(r) <= glass.bounds.size.width - 52) return;
+                if (CGRectIsNull(playRect) || r.size.width * r.size.height < playRect.size.width * playRect.size.height) {
+                    playRect = r;
+                }
+            });
+            if (!CGRectIsNull(playRect)) {
+                CGFloat cx = CGRectGetMidX(playRect), cy = CGRectGetMidY(playRect);
+                CGFloat side = MIN(34, MAX(24, MAX(playRect.size.width, playRect.size.height) + 4));
+                CGRect clip = CGRectMake(cx - side / 2, MAX(2, cy - side / 2), side, MIN(side, glass.bounds.size.height - 6));
+                CGRect cardInGlass = [glass convertRect:cardRoot.bounds fromView:cardRoot];
+                UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+                fmt.opaque = NO;
+                UIImage *snap = [[[UIGraphicsImageRenderer alloc] initWithSize:clip.size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+                    CGContextTranslateCTM(ctx.CGContext, cardInGlass.origin.x - clip.origin.x, cardInGlass.origin.y - clip.origin.y);
+                    [cardRoot.layer renderInContext:ctx.CGContext];
+                }];
+                if (pausedNow) sg_cardPlayImage = snap;
+                else sg_cardPauseImage = snap;
+                sg_cardPlayRightOffset = glass.bounds.size.width - cx;
+                sg_cardPlayCenterY = cy;
             }
         }
     }

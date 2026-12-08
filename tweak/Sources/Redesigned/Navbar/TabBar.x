@@ -1132,18 +1132,34 @@ static const NSUInteger kFadeStops = 7;
     _fade = [CAGradientLayer layer];
     NSNull *off = NSNull.null;
     _fade.actions = @{@"bounds": off, @"position": off, @"frame": off};
-    // Fade to half black on a smoothstep, so there is no edge where it starts.
+    // Smoothstep black bottom gradient (0.0 -> 0.85) so toggling "Bottom navbar gradient" ON/OFF is clearly visible.
     NSMutableArray *colors = [NSMutableArray array], *locations = [NSMutableArray array];
     for (NSUInteger i = 0; i < kFadeStops; i++) {
         CGFloat t = (CGFloat)i / (kFadeStops - 1);
-        [colors addObject:(id)[UIColor colorWithWhite:0 alpha:0.5 * t * t * (3 - 2 * t)].CGColor];
+        [colors addObject:(id)[UIColor colorWithWhite:0 alpha:0.85 * t * t * (3 - 2 * t)].CGColor];
         [locations addObject:@(t)];
     }
     _fade.colors = colors;
     _fade.locations = locations;
+    self.clipsToBounds = NO;
     _fade.hidden = !SGFlag(SGRKeyNavbarBottomGradient, YES);
     [self.layer insertSublayer:_fade atIndex:0];
     return self;
+}
+
+static void applyBottomGradientToStockBar(UIView *stockBar, BOOL visible) {
+    if (!stockBar) return;
+    stockBar.clipsToBounds = NO;
+    UIView *parent = stockBar.superview;
+    if (!parent) return;
+    for (UIView *sub in parent.subviews) {
+        if (sub == stockBar) continue;
+        NSString *cls = NSStringFromClass(sub.class);
+        if ([cls containsString:@"GradientView"] || [sub.layer isKindOfClass:CAGradientLayer.class]) {
+            sub.hidden = !visible;
+            sub.alpha = visible ? 1 : 0;
+        }
+    }
 }
 
 - (void)setFadeVisible:(BOOL)visible {
@@ -1176,13 +1192,17 @@ static const NSUInteger kFadeStops = 7;
 
 void SGRSetTabBarGradientVisible(BOOL visible) {
     UIView *stockBar = sg_stockBar;
-    if (stockBar) syncBar(stockBar);
+    if (stockBar) {
+        applyBottomGradientToStockBar(stockBar, visible);
+        syncBar(stockBar);
+    }
     UIView *host = objc_getAssociatedObject(stockBar, &kHostKey);
     if ([host isKindOfClass:SGRTabBarHost.class]) {
         [(SGRTabBarHost *)host setFadeVisible:visible];
         [host setNeedsLayout];
         [host layoutIfNeeded];
     }
+    [NSNotificationCenter.defaultCenter postNotificationName:@"spotifyglass.redesign.navbar.bottomGradientChanged" object:nil];
     SGRRefreshTabBar();
 }
 
@@ -1275,6 +1295,7 @@ static void syncBar(UIView *stockBar) {
         if (sub.userInteractionEnabled) sub.userInteractionEnabled = NO;
     }
     stockBar.superview.layer.backgroundColor = NULL;
+    applyBottomGradientToStockBar(stockBar, SGFlag(SGRKeyNavbarBottomGradient, YES));
 
     NSArray<UIView *> *sources = tabItems(stockBar);
     if (!sources.count) return;
