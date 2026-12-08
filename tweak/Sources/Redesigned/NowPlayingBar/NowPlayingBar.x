@@ -34,10 +34,12 @@ static CGFloat sg_cardCoverX = 6, sg_cardCoverY = -1, sg_cardCoverSide = 40, sg_
 static CGFloat sg_cardTitleY = -1, sg_cardTitleH = 17, sg_cardArtistY = -1, sg_cardArtistH = 15;
 static UIFont *sg_cardTitleFont, *sg_cardArtistFont;
 static NSString *sg_cardDeviceName;
+static NSString *sg_cardDeviceIconName;
 static UIColor *sg_cardDeviceColor;
 static UIImage *sg_cardDeviceIcon;
 static CGSize sg_cardDeviceIconSize;
 static UIImage *sg_cardAccessoriesImage;
+static NSString *sg_cardAccessoriesTrackURI;
 static CGRect sg_cardAccessoriesRect;
 static CGFloat sg_cardRefWidth = 366, sg_pillRefWidth = 246;
 
@@ -735,6 +737,9 @@ static NSString *sg_miniTrackURI;
     if (trackChanged) {
         sg_miniTrackURI = [trackURI copy];
         sg_miniTrackGeneration++;
+        // Clear cached accessory buttons so the new track never flashes the previous track's Liked/Add icon.
+        sg_cardAccessoriesImage = nil;
+        sg_cardAccessoriesTrackURI = nil;
     }
     NSUInteger generation = sg_miniTrackGeneration;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -744,10 +749,14 @@ static NSString *sg_miniTrackURI;
         refreshMini();
     });
     if (!trackChanged) return;
-    // A new track's cover reaches the card a little after the state does.
+    // A new track's cover and Liked/Connect button state reach the card a little after the state does.
     for (NSNumber *delay in @[@0.3, @1, @2.5]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (generation == sg_miniTrackGeneration) refreshMini();
+            if (generation != sg_miniTrackGeneration) return;
+            if (sg_cardGlass && !sg_docked && !sg_dockAnimating) {
+                syncCardMetrics(sg_cardGlass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot, YES);
+            }
+            refreshMini();
         });
     }
 }
@@ -828,6 +837,8 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
         }
     }
     if (cardRoot) {
+        CGFloat textZoneMinX = sg_cardCoverX + sg_cardCoverSide - 2;
+        CGFloat textZoneMaxX = glass.bounds.size.width * 0.65;
         NSMutableArray<UILabel *> *labels = [NSMutableArray array];
         SGForEachView(cardRoot, ^(UIView *v) {
             if (![v isKindOfClass:UILabel.class] || !((UILabel *)v).text.length) return;
@@ -836,7 +847,11 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
                 if (p.hidden || p.alpha < 0.01) return;
             }
             CGRect r = [glass convertRect:v.bounds fromView:v];
-            if (r.origin.x >= sg_cardCoverX + sg_cardCoverSide - 2 && r.origin.x < glass.bounds.size.width * 0.65
+            // A scrolled marquee title can temporarily have r.origin.x < textZoneMinX while its clip superview
+            // remains inside the current track cell; check both label & superview intersection with the text zone.
+            CGRect sv = v.superview ? [glass convertRect:v.superview.bounds fromView:v.superview] : r;
+            if (CGRectGetMaxX(r) > textZoneMinX && r.origin.x < textZoneMaxX
+                && CGRectGetMaxX(sv) > textZoneMinX && sv.origin.x < textZoneMaxX
                 && r.origin.y >= -2 && CGRectGetMaxY(r) <= glass.bounds.size.height + 2
                 && r.size.height >= 10 && r.size.height <= 28) {
                 [labels addObject:(UILabel *)v];
@@ -850,7 +865,9 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
         if (labels.count > 0) {
             UILabel *titleLabel = labels.firstObject;
             CGRect tr = [glass convertRect:titleLabel.bounds fromView:titleLabel];
-            sg_cardTextLeft = tr.origin.x;
+            CGRect tsv = titleLabel.superview ? [glass convertRect:titleLabel.superview.bounds fromView:titleLabel.superview] : tr;
+            // If the title marquee is currently scrolled left, anchor textLeft to its clip container instead of negative X.
+            sg_cardTextLeft = tr.origin.x >= textZoneMinX ? tr.origin.x : MAX(textZoneMinX + 4, tsv.origin.x);
             sg_cardTitleY = tr.origin.y;
             sg_cardTitleH = tr.size.height;
             if (titleLabel.font) sg_cardTitleFont = titleLabel.font;
@@ -876,15 +893,20 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
             BOOL topHasSeparator = [titleText containsString:@"•"] || [titleText containsString:@"·"];
             BOOL isDeviceRow = topHasSeparator && subLabel && subText.length > 0 && bestSubW > 20;
             if (isDeviceRow) {
+                BOOL deviceChanged = ![subText isEqualToString:sg_cardDeviceIconName];
+                if (deviceChanged) {
+                    sg_cardDeviceIcon = nil;
+                    sg_cardDeviceIconSize = CGSizeZero;
+                }
                 sg_cardDeviceName = [subText copy];
                 sg_cardDeviceColor = resolvedBrightColor(subLabel) ?: SGRAccent();
                 // Capture Spotify's exact Bluetooth/Connect icon + spacing directly from the slot left of subLabel
                 // so collapsed & expanded icon sizes are 100% pixel-identical (zero snap after animation!).
                 CGRect subRect = [glass convertRect:subLabel.bounds fromView:subLabel];
-                CGFloat slotW = subRect.origin.x - tr.origin.x;
+                CGFloat slotW = subRect.origin.x - sg_cardTextLeft;
                 if ((captureAccessories || !sg_cardDeviceIcon) && slotW >= 8 && slotW <= 26 && subRect.size.height >= 10
                     && cardRoot.window && sg_container.viewIfLoaded.alpha > 0.5 && !sg_dockAnimating) {
-                    CGRect iconClip = CGRectMake(tr.origin.x, subRect.origin.y - 1, slotW, subRect.size.height + 2);
+                    CGRect iconClip = CGRectMake(sg_cardTextLeft, subRect.origin.y - 1, slotW, subRect.size.height + 2);
                     CGRect cardInGlass = [glass convertRect:cardRoot.bounds fromView:cardRoot];
                     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
                     fmt.opaque = NO;
@@ -893,9 +915,11 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
                         [cardRoot.layer renderInContext:ctx.CGContext];
                     }];
                     sg_cardDeviceIconSize = iconClip.size;
+                    sg_cardDeviceIconName = [subText copy];
                 }
             } else {
                 sg_cardDeviceName = nil;
+                sg_cardDeviceIconName = nil;
                 sg_cardDeviceColor = nil;
                 sg_cardDeviceIcon = nil;
                 sg_cardDeviceIconSize = CGSizeZero;
@@ -903,7 +927,9 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
         }
         // Snapshot the transparent right-side accessory icons (Connect headphones, Liked/Add button)
         // when the real card is visible so SGRMiniPlayer fades them smoothly out on collapse and in on expand!
-        if ((captureAccessories || !sg_cardAccessoriesImage) && cardRoot.window && sg_container.viewIfLoaded.alpha > 0.5 && !sg_dockAnimating) {
+        NSString *currentURI = SGURIString(SGPlayerState().track.URI) ?: @"";
+        BOOL accStale = !sg_cardAccessoriesImage || ![currentURI isEqualToString:sg_cardAccessoriesTrackURI];
+        if ((captureAccessories || accStale) && cardRoot.window && sg_container.viewIfLoaded.alpha > 0.5 && !sg_dockAnimating) {
             __block CGRect accRect = CGRectNull;
             SGForEachView(cardRoot, ^(UIView *v) {
                 if (v == cardRoot || [v isKindOfClass:UILabel.class] || v == sg_miniProgressView) return;
@@ -935,7 +961,12 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
                         [cardRoot.layer renderInContext:ctx.CGContext];
                     }];
                     sg_cardAccessoriesRect = clip;
+                    sg_cardAccessoriesTrackURI = [currentURI copy];
                 }
+            } else {
+                sg_cardAccessoriesImage = nil;
+                sg_cardAccessoriesRect = CGRectZero;
+                sg_cardAccessoriesTrackURI = [currentURI copy];
             }
         }
     }

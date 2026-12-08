@@ -36,13 +36,16 @@ void SGRTabBarMarkCustomSelected(UIView *customItem) {
 // TabBarMinimize.x decides this from a page's scroll. Minimized, the bar gives way to its first and last tab as two
 // round glass buttons at its ends, and the now playing card takes the row between them (applyMinimized).
 static BOOL sg_minimized;
+static BOOL sg_barAnimating;
 
 BOOL SGRTabBarMinimized(void) {
     return sg_minimized;
 }
 
 void SGRSetTabBarMinimized(BOOL minimized, BOOL animated) {
-    if (sg_minimized == minimized) return;
+    // Allow a non-animated request (e.g. full-screen player opening mid-expand) to immediately
+    // settle an in-flight animation even when sg_minimized already equals minimized.
+    if (sg_minimized == minimized && (animated || !sg_barAnimating)) return;
     // With nothing playing there is no pill for the row between the buttons: the bar stays whole.
     if (minimized && !SGRNowPlayingAvailable()) return;
     sg_minimized = minimized;
@@ -284,7 +287,6 @@ static const CGFloat kDockSize = 48, kDockGap = 8, kDockContainerTopPad = 120;
 // Snappy near-critically-damped Apple Music Liquid Glass spring (ζ ≈ 0.856, 99.5% settled by 0.25s, zero long tail).
 static const CGFloat kDockSpringMass = 1.0, kDockSpringStiffness = 360.0, kDockSpringDampingVal = 32.5;
 static UIViewPropertyAnimator *sg_barAnimator;
-static BOOL sg_barAnimating;
 static NSUInteger sg_barAnimGeneration;
 
 // Hosts the two dock buttons and the docked mini player in one UIGlassContainerEffect so iOS 26 morphs
@@ -788,7 +790,13 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     CGRect circle1InHost = glassHost ? [host convertRect:circle1 fromView:glassHost] : circle1;
     CGPoint dockCenter0 = CGPointMake(CGRectGetMidX(circle0InHost), CGRectGetMidY(circle0InHost));
     CGPoint dockCenter1 = CGPointMake(CGRectGetMidX(circle1InHost), CGRectGetMidY(circle1InHost));
-    CGRect selRect = barSelectionRect(bar, barCenter0, allSources.count, host, pillInHost);
+    // Track whichever endpoint (left active tab or right Search tab) is actually selected so the
+    // dark selection capsule and green active label highlight the right tab (including Search!).
+    BOOL rightActive = hasRight && (buttons[1].source == sg_customSource || isActive(buttons[1].source));
+    UIView *activeSrc = rightActive ? buttons[1].source : buttons[0].source;
+    CGPoint activeBarCenter = rightActive ? barCenter1 : barCenter0;
+    CGRect activeCircleInHost = rightActive ? circle1InHost : circle0InHost;
+    CGRect selRect = barSelectionRect(bar, activeBarCenter, allSources.count, host, pillInHost);
     NSMutableArray<NSValue *> *midCenters = [NSMutableArray arrayWithCapacity:midSources.count];
     for (UIView *s in midSources) {
         [midCenters addObject:[NSValue valueWithCGPoint:barIconCenter(bar, s, host, pillInHost)]];
@@ -827,7 +835,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
                 CGRect lr = barLabelRect(bar, s, i, ic, host, pillInHost, &font, &text);
                 l.font = font;
                 l.text = text;
-                l.textColor = (s == buttons[0].source) ? accent : inactiveTint;
+                l.textColor = (s == activeSrc) ? accent : inactiveTint;
                 l.bounds = (CGRect){CGPointZero, CGSizeMake(lr.size.width + 4, lr.size.height + 2)};
                 l.center = CGPointMake(CGRectGetMidX(lr), CGRectGetMidY(lr));
             } else {
@@ -846,7 +854,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         }
         travel[0].center = minimized ? dockCenter0 : barCenter0;
         if (hasRight) travel[1].center = minimized ? dockCenter1 : barCenter1;
-        CGRect selTarget = minimized ? circle0InHost : selRect;
+        CGRect selTarget = minimized ? activeCircleInHost : selRect;
         place(selPill, selTarget);
         selPill.layer.cornerRadius = MIN(selTarget.size.width, selTarget.size.height) / 2;
     };
@@ -879,7 +887,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         }
         selPill.hidden = NO;
         if (!wasAnimating) {
-            CGRect selStart = minimized ? selRect : circle0InHost;
+            CGRect selStart = minimized ? selRect : activeCircleInHost;
             place(selPill, selStart);
             selPill.layer.cornerRadius = MIN(selStart.size.width, selStart.size.height) / 2;
             selPill.alpha = minimized ? 1 : 0;
