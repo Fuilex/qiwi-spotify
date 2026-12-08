@@ -1147,17 +1147,76 @@ static const NSUInteger kFadeStops = 7;
     return self;
 }
 
+static UIViewController *containerOf(UIView *stockBar);
+
+static char kSavedBottomMaskKey;
+
+static void walkBottomScrims(UIView *view, UIView *stockBar, UIView *host, UIWindow *window, BOOL visible) {
+    if (!view || view == stockBar || view == host || [view isKindOfClass:UITableViewCell.class] || [view isKindOfClass:UICollectionViewCell.class]) return;
+    if ([view isKindOfClass:UIVisualEffectView.class]) return;
+    CGFloat screenW = window.bounds.size.width;
+    CGFloat screenH = window.bounds.size.height;
+    if (screenW > 0 && screenH > 0) {
+        CGRect inWin = [view convertRect:view.bounds toView:window];
+        NSString *cls = NSStringFromClass(view.class);
+        BOOL bottomBand = (CGRectGetMaxY(inWin) >= screenH - 40 && inWin.size.height >= 30 && inWin.size.height <= 300
+                           && inWin.size.width >= screenW * 0.85);
+        if (bottomBand) {
+            BOOL isGrad = [cls containsString:@"Gradient"] || [cls containsString:@"Scrim"] || [cls containsString:@"Fade"]
+                || [view.layer isKindOfClass:CAGradientLayer.class];
+            if (isGrad) {
+                view.hidden = !visible;
+                view.alpha = visible ? 1 : 0;
+            }
+            for (CALayer *layer in view.layer.sublayers) {
+                if ([layer isKindOfClass:CAGradientLayer.class] && layer.bounds.size.width >= screenW * 0.85) {
+                    layer.hidden = !visible;
+                    layer.opacity = visible ? 1 : 0;
+                }
+            }
+        }
+        // Also handle full-screen containers whose layer.mask is a bottom-fading CAGradientLayer.
+        if (inWin.size.width >= screenW * 0.85 && inWin.size.height >= screenH * 0.5) {
+            CALayer *saved = objc_getAssociatedObject(view, &kSavedBottomMaskKey);
+            if (!visible && [view.layer.mask isKindOfClass:CAGradientLayer.class]) {
+                CAGradientLayer *grad = (CAGradientLayer *)view.layer.mask;
+                id lastColor = grad.colors.lastObject;
+                if (lastColor && CGColorGetAlpha((__bridge CGColorRef)lastColor) < 0.5) {
+                    objc_setAssociatedObject(view, &kSavedBottomMaskKey, grad, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    view.layer.mask = nil;
+                }
+            } else if (visible && saved && !view.layer.mask) {
+                view.layer.mask = saved;
+            }
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        walkBottomScrims(sub, stockBar, host, window, visible);
+    }
+}
+
 static void applyBottomGradientToStockBar(UIView *stockBar, BOOL visible) {
     if (!stockBar) return;
     stockBar.clipsToBounds = NO;
-    UIView *parent = stockBar.superview;
-    if (!parent) return;
-    for (UIView *sub in parent.subviews) {
-        if (sub == stockBar) continue;
-        NSString *cls = NSStringFromClass(sub.class);
-        if ([cls containsString:@"GradientView"] || [sub.layer isKindOfClass:CAGradientLayer.class]) {
-            sub.hidden = !visible;
-            sub.alpha = visible ? 1 : 0;
+    UIView *host = objc_getAssociatedObject(stockBar, &kHostKey);
+    UIWindow *window = stockBar.window;
+    if (!window) return;
+    // Walk from TabBarContainerImpl's root view so Spotify 9.1.90's wrapped LiquidGlass.GradientView
+    // bottom scrims (siblings of stockBar's superview or inside child containers) are toggled cleanly.
+    UIViewController *container = containerOf(stockBar);
+    UIView *root = container.viewIfLoaded ?: stockBar.superview;
+    if (root) {
+        for (UIView *sub in root.subviews) {
+            walkBottomScrims(sub, stockBar, host, window, visible);
+        }
+        // Also check root's direct sublayers for any bottom CAGradientLayer scrim.
+        for (CALayer *layer in root.layer.sublayers) {
+            if ([layer isKindOfClass:CAGradientLayer.class]
+                && CGRectGetMaxY(layer.frame) >= root.bounds.size.height - 40
+                && layer.frame.size.width >= window.bounds.size.width * 0.85) {
+                layer.hidden = !visible;
+                layer.opacity = visible ? 1 : 0;
+            }
         }
     }
 }
@@ -1428,6 +1487,11 @@ static void itemDidLayOut(UIView *item) {
 
 // A tab changed from elsewhere (a link, the side drawer) repaints the labels without a layout pass.
 %hook _TtC23NavigationUI_TabBarImpl19TabBarContainerImpl
+- (void)viewDidLayoutSubviews {
+    %orig;
+    UIView *bar = sg_stockBar;
+    if (bar) applyBottomGradientToStockBar(bar, SGFlag(SGRKeyNavbarBottomGradient, YES));
+}
 - (void)setSelectedViewController:(UIViewController *)controller {
     %orig;
     dispatch_async(dispatch_get_main_queue(), ^{
