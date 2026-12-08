@@ -12,13 +12,21 @@
 #define SGKeyAutoMixQueue @"spotifyglass.automix.queue"
 #define SGKeyAutoMixAutoplay @"spotifyglass.automix.autoplay"
 
+typedef NS_ENUM(NSInteger, SGAutoMixStyleMode) {
+    SGAutoMixStyleSmart = 0,
+    SGAutoMixStyleCrossfade = 1,
+    SGAutoMixStyleClub = 2,
+};
+
 extern NSNotificationName const SGAutoMixStatusDidChangeNotification;
 
 BOOL SGAutoMixEnabled(void);
 BOOL SGAutoMixSupportedVersion(NSString *version);
 BOOL SGAutoMixContextAllowed(NSString *uri);
 NSInteger SGAutoMixBlendSeconds(void);
+SGAutoMixStyleMode SGAutoMixStyle(void);
 BOOL SGAutoMixUsesBeatMatching(void);
+double SGAutoMixCurrentBPM(void);
 BOOL SGAutoMixTrackAllowed(NSString *uri, NSString *provider);
 BOOL SGAutoMixHasTransition(NSDictionary *metadata);
 NSDictionary *SGAutoMixContextMetadata(NSString *uri, NSDictionary *metadata);

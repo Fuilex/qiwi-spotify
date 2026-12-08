@@ -14,8 +14,15 @@ BOOL SGAutoMixEnabled(void) {
     return SGFlag(SGKeyAutoMix, NO);
 }
 
+SGAutoMixStyleMode SGAutoMixStyle(void) {
+    NSInteger raw = SGInt(SGKeyAutoMixStyle, 0);
+    if (raw == SGAutoMixStyleCrossfade) return SGAutoMixStyleCrossfade;
+    if (raw == SGAutoMixStyleClub) return SGAutoMixStyleClub;
+    return SGAutoMixStyleSmart;
+}
+
 BOOL SGAutoMixUsesBeatMatching(void) {
-    return SGInt(SGKeyAutoMixStyle, 0) == 0;
+    return SGAutoMixStyle() != SGAutoMixStyleCrossfade;
 }
 
 NSInteger SGAutoMixBlendSeconds(void) {

@@ -1,35 +1,42 @@
 #import <Foundation/Foundation.h>
+#import "AutoMix.h"
 
 typedef struct {
     BOOL valid;
     BOOL hasNextBPM;
     BOOL harmonic;
     BOOL tempoMatch;
-    BOOL phaseLocked;
     double bpmA;
     double bpmB;
     double matchedBpmB;
     double crossfadeSeconds;
     NSInteger bars;
-    float glidePeakRate;
     NSInteger camelotA;
     NSInteger camelotB;
     char camelotModeA;
     char camelotModeB;
+    // Per-pair DJ Transition DSP profile applied smoothly during the overlap window.
+    float bassCutDB;     // negative dB at 90 Hz (clears competing kicks)
+    float mudCutDB;      // negative dB at 230 Hz (clears low-mid mud)
+    float airLiftDB;     // positive dB at 7.5 kHz (glue/clarity)
+    float reverbWet;     // 0..0.30 band-limited vocal/synth transition wash
+    float gainBoostDB;   // positive dB equal-power midpoint compensation
 } SGAutoMixBeatPlan;
 
-// Installs the lock-free audio tap on SGAudioPipeline for live kick/beat-phase and BPM tracking.
+// Installs the lock-free audio processor on SGAudioPipeline (DJ transition DSP + live BPM/outro energy).
 void SGAutoMixBeatInstallAudioStage(void);
 
-// Updates the beat engine with the latest player state; prefetches BPM/key for current + upcoming tracks
-// and runs the tempo-glide driver only while Smart blend is active and playing.
-void SGAutoMixBeatUpdate(id state, BOOL activeSmartBlend, void (^onPlanChanged)(void));
+// Updates the beat engine & DJ DSP with the latest player state; prefetches BPM/key for current + upcoming tracks.
+void SGAutoMixBeatUpdate(id state, id player, SGAutoMixStyleMode style, BOOL active, void (^onPlanChanged)(void));
 
-// Computes a musical bar-aligned, beat-phase-snapped transition plan for the current -> next track.
-SGAutoMixBeatPlan SGAutoMixBeatPlanForState(id state, NSInteger userBlendSeconds);
+// Computes a musical bar-aligned transition plan & DJ DSP profile for the current -> next track.
+SGAutoMixBeatPlan SGAutoMixBeatPlanForState(id state, NSInteger userBlendSeconds, SGAutoMixStyleMode style);
 
-// Resets any temporary AutoMix tempo glide back to 1.0x and pauses live listening.
+// Stops DJ transition DSP and live monitoring cleanly.
 void SGAutoMixBeatReset(void);
 
-// Human-readable summary lines for Transition details (BPMs, Camelot keys, glide, beat-phase lock).
-NSArray<NSString *> *SGAutoMixBeatDetailLines(id state, NSInteger userBlendSeconds);
+// Current track BPM (from ReccoBeats, Deezer, or live beat detector; 0 if unknown).
+double SGAutoMixBeatCurrentBPM(id state);
+
+// Human-readable summary lines for Transition details.
+NSArray<NSString *> *SGAutoMixBeatDetailLines(id state, NSInteger userBlendSeconds, SGAutoMixStyleMode style);

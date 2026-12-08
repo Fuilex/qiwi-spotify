@@ -130,12 +130,13 @@ static void apply(void) {
     if (!available(sg_preferences)) { setStatus(@"Waiting for Spotify's playback preferences"); return; }
     id track = get(sg_state, @"track");
     BOOL planned = SGAutoMixHasTransition(metadata(track));
+    SGAutoMixStyleMode style = SGAutoMixStyle();
     BOOL beat = SGAutoMixUsesBeatMatching();
     BOOL clientBeat = beat && !planned;
     SGAutoMixBeatPlan beatPlan = {0};
     if (clientBeat) {
-        SGAutoMixBeatUpdate(sg_state, YES, ^{ apply(); });
-        beatPlan = SGAutoMixBeatPlanForState(sg_state, SGAutoMixBlendSeconds());
+        SGAutoMixBeatUpdate(sg_state, sg_player ?: SGKaraokePlayer(), style, YES, ^{ apply(); });
+        beatPlan = SGAutoMixBeatPlanForState(sg_state, SGAutoMixBlendSeconds(), style);
     } else {
         SGAutoMixBeatReset();
     }
@@ -158,20 +159,23 @@ static void apply(void) {
         if (!writePreferences(useSpotifyAutoMix, fade, time)) { setStatus(@"Spotify's playback preferences unavailable"); return; }
         sg_applied = signature;
     }
+    NSString *modeLabel = (style == SGAutoMixStyleClub) ? @"Club DJ" : @"AutoMix";
     if (beat && planned) {
         setStatus(@"Next transition · Spotify plan");
     } else if (clientBeat && beatPlan.valid) {
         if (beatPlan.hasNextBPM) {
-            setStatus([NSString stringWithFormat:@"Beat-match · %.0f→%.0f BPM · %.1f s%@",
-                       beatPlan.bpmA, beatPlan.bpmB, beatPlan.crossfadeSeconds,
+            setStatus([NSString stringWithFormat:@"%@ · %.0f→%.0f BPM · %.0f s%@",
+                       modeLabel, beatPlan.bpmA, beatPlan.bpmB, beatPlan.crossfadeSeconds,
                        beatPlan.harmonic ? @" · harmonic" : @""]);
         } else {
-            setStatus([NSString stringWithFormat:@"Beat-match · %.0f BPM · %.1f s (%ld %@)",
-                       beatPlan.bpmA, beatPlan.crossfadeSeconds, (long)beatPlan.bars,
+            setStatus([NSString stringWithFormat:@"%@ · %.0f BPM · %.0f s (%ld %@)",
+                       modeLabel, beatPlan.bpmA, beatPlan.crossfadeSeconds, (long)beatPlan.bars,
                        beatPlan.bars == 1 ? @"bar" : @"bars"]);
         }
+    } else if (beat) {
+        setStatus([NSString stringWithFormat:@"%@ · %ld s + DJ DSP", modeLabel, (long)SGAutoMixBlendSeconds()]);
     } else {
-        setStatus([NSString stringWithFormat:beat ? @"Next transition · %ld s crossfade (analyzing BPM)" : @"Next transition · %ld s crossfade", (long)SGAutoMixBlendSeconds()]);
+        setStatus([NSString stringWithFormat:@"Next transition · %ld s crossfade", (long)SGAutoMixBlendSeconds()]);
     }
 }
 
@@ -266,8 +270,10 @@ void SGAutoMixPlayerStateChanged(id state) {
         sg_lastTrackURI = [uri copy];
         if (SGAutoMixUsesBeatMatching() && SGAutoMixHasTransition(metadata(track))) {
             sg_lastEngine = @"Spotify plan selected";
-        } else if (SGAutoMixUsesBeatMatching() && SGAutoMixBeatPlanForState(state, SGAutoMixBlendSeconds()).valid) {
-            sg_lastEngine = @"beat-match selected";
+        } else if (SGAutoMixStyle() == SGAutoMixStyleClub) {
+            sg_lastEngine = @"Club DJ mix";
+        } else if (SGAutoMixUsesBeatMatching()) {
+            sg_lastEngine = @"Smart AutoMix";
         } else {
             sg_lastEngine = @"crossfade selected";
         }
@@ -290,6 +296,10 @@ NSString *SGAutoMixStatus(void) {
 
 NSString *SGAutoMixLastTransition(void) {
     return sg_lastTransition;
+}
+
+double SGAutoMixCurrentBPM(void) {
+    return SGAutoMixBeatCurrentBPM(SGPlayerState() ?: sg_state);
 }
 
 // Spotify writes fade times in milliseconds on long songs and seconds on short ones. Decide the
@@ -348,7 +358,7 @@ BOOL SGAutoMixMixWindow(double *outStart, double *outEnd, NSString **outNext) {
         if (!isfinite(length) || length <= 0) return NO;
     } else {
         SGAutoMixBeatPlan beatPlan = SGAutoMixUsesBeatMatching()
-            ? SGAutoMixBeatPlanForState(state, SGAutoMixBlendSeconds())
+            ? SGAutoMixBeatPlanForState(state, SGAutoMixBlendSeconds(), SGAutoMixStyle())
             : (SGAutoMixBeatPlan){0};
         length = beatPlan.valid ? beatPlan.crossfadeSeconds : SGAutoMixBlendSeconds();
         if (duration <= length) return NO;
@@ -393,8 +403,8 @@ NSString *SGAutoMixTransitionDetails(void) {
     }
     if (lines.count == before) [lines addObject:@"Spotify has supplied no transition metadata for this song."];
     if (SGAutoMixUsesBeatMatching()) {
-        [lines addObject:@"\nQiwi beat-matching:"];
-        [lines addObjectsFromArray:SGAutoMixBeatDetailLines(state, SGAutoMixBlendSeconds())];
+        [lines addObject:@"\nQiwi DJ AutoMix:"];
+        [lines addObjectsFromArray:SGAutoMixBeatDetailLines(state, SGAutoMixBlendSeconds(), SGAutoMixStyle())];
     }
     return [lines componentsJoinedByString:@"\n"];
 }

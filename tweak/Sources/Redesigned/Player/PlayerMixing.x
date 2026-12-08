@@ -14,9 +14,11 @@
 #import "Player.h"
 
 static const CGFloat kPadX = 14, kRailHeight = 3, kPadTop = 5, kGap = 5, kPadBottom = 6, kMinWidth = 60;
+static const CGFloat kWaveWidth = 16, kWaveGap = 7, kWaveBarW = 2.5, kWaveBarGap = 2.0, kWaveMaxH = 12.0;
 
 static char kCapsuleKey;
 static UIView *sg_pill, *sg_rail, *sg_fill;
+static UIView *sg_waveBars[4];
 static UILabel *sg_label;
 static BOOL sg_shown;
 static float sg_rate;
@@ -31,7 +33,16 @@ static void pillResize(CGFloat width) {
     CGRect frame = sg_pill.frame;
     frame.size = CGSizeMake(width, height);
     sg_pill.frame = frame;
-    sg_label.frame = CGRectMake(kPadX, kPadTop, MAX(0, width - 2 * kPadX), line);
+    CGFloat textX = kPadX + kWaveWidth + kWaveGap;
+    CGFloat textW = MAX(0, width - textX - kPadX);
+    sg_label.frame = CGRectMake(textX, kPadTop, textW, line);
+    CGFloat waveMidY = kPadTop + line * 0.5;
+    for (int i = 0; i < 4; i++) {
+        if (!sg_waveBars[i]) continue;
+        CGFloat x = kPadX + i * (kWaveBarW + kWaveBarGap);
+        CGFloat h = MAX(3.5, sg_waveBars[i].bounds.size.height);
+        sg_waveBars[i].frame = CGRectMake(x, round(waveMidY - h * 0.5), kWaveBarW, h);
+    }
     sg_rail.frame = CGRectMake(kPadX, kPadTop + line + kGap, MAX(0, width - 2 * kPadX), kRailHeight);
     CGRect filled = sg_fill.frame;
     filled.size.height = kRailHeight;
@@ -85,7 +96,7 @@ static void pillTick(CADisplayLink *link) {
     double progress = window && end > start ? (at - start) / (end - start) : 0;
     BOOL mixing = window && at >= start - 0.4 && progress < 1.12;
     pillShow(mixing);
-    float rate = SGRReduceMotion() ? 4 : (mixing ? 10 : 2);
+    float rate = SGRReduceMotion() ? 4 : (mixing ? 30 : 2);
     if (rate != sg_rate) {
         sg_rate = rate;
         sg_link.preferredFrameRateRange = CAFrameRateRangeMake(rate / 2, rate, rate);
@@ -95,7 +106,7 @@ static void pillTick(CADisplayLink *link) {
     NSMutableString *text = [NSMutableString stringWithString:@"Mixing"];
     if (next.length) [text appendString:[@" into " stringByAppendingString:next]];
     CGFloat most = MAX(sg_pill.superview.bounds.size.width - 24, kMinWidth);
-    CGFloat measured = MIN(ceil([text sizeWithAttributes:@{NSFontAttributeName: sg_label.font}].width) + 2 * kPadX, most);
+    CGFloat measured = MIN(ceil([text sizeWithAttributes:@{NSFontAttributeName: sg_label.font}].width) + 2 * kPadX + kWaveWidth + kWaveGap, most);
     if (![sg_label.text isEqualToString:text] || fabs(CGRectGetWidth(sg_pill.frame) - measured) > 1) {
         CGFloat top = CGRectGetMinY(sg_pill.frame);
         sg_label.text = text;
@@ -107,6 +118,21 @@ static void pillTick(CADisplayLink *link) {
         CGRect filled = sg_fill.frame;
         filled.size.width = width;
         sg_fill.frame = filled;
+    }
+    // Pulse the 4-bar waveform in time with the track's BPM (static balanced heights under Reduce Motion).
+    double bpm = SGAutoMixCurrentBPM();
+    if (bpm < 50.0 || bpm > 220.0) bpm = 120.0;
+    double phase = CACurrentMediaTime() * (bpm / 60.0) * M_PI * 2.0;
+    double intensity = 0.45 + 0.55 * sin(M_PI * MAX(0.0, MIN(1.0, progress)));
+    CGFloat waveMidY = kPadTop + ceil(sg_label.font.lineHeight) * 0.5;
+    static const double kOffsets[4] = {0.0, 1.35, 2.7, 4.1};
+    static const CGFloat kStaticH[4] = {5.5, 10.5, 8.0, 6.0};
+    for (int i = 0; i < 4; i++) {
+        if (!sg_waveBars[i]) continue;
+        CGFloat h = SGRReduceMotion() ? kStaticH[i]
+            : (CGFloat)(3.5 + (kWaveMaxH - 3.5) * intensity * (0.5 + 0.5 * sin(phase + kOffsets[i])));
+        CGFloat x = kPadX + i * (kWaveBarW + kWaveBarGap);
+        sg_waveBars[i].frame = CGRectMake(x, waveMidY - h * 0.5, kWaveBarW, h);
     }
 }
 
@@ -147,6 +173,13 @@ static void pillMount(UIView *parent) {
         sg_label.lineBreakMode = NSLineBreakByTruncatingTail;
         sg_label.text = @"Mixing";
         [sg_pill addSubview:sg_label];
+        for (int i = 0; i < 4; i++) {
+            UIView *bar = [UIView new];
+            bar.layer.cornerRadius = kWaveBarW * 0.5;
+            bar.frame = CGRectMake(0, 0, kWaveBarW, 6);
+            sg_waveBars[i] = bar;
+            [sg_pill addSubview:bar];
+        }
         sg_rail = [UIView new];
         sg_rail.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:0.2];
         sg_rail.layer.cornerRadius = kRailHeight / 2;
@@ -160,7 +193,9 @@ static void pillMount(UIView *parent) {
         [sg_pill removeFromSuperview];
         [parent addSubview:sg_pill];
     }
-    sg_fill.backgroundColor = SGRAccent();
+    UIColor *accent = SGRAccent();
+    sg_fill.backgroundColor = accent;
+    for (int i = 0; i < 4; i++) sg_waveBars[i].backgroundColor = accent;
     UILabel *anchor = anchorIn(parent);
     CGFloat top = floor(parent.bounds.size.height * 0.24);
     if (anchor && anchor.superview) {
@@ -170,7 +205,7 @@ static void pillMount(UIView *parent) {
         top = center.y + capsule / 2 + 6;
     }
     CGFloat most = MAX(parent.bounds.size.width - 24, kMinWidth);
-    CGFloat measured = MIN(ceil([sg_label.text sizeWithAttributes:@{NSFontAttributeName: sg_label.font}].width) + 2 * kPadX, most);
+    CGFloat measured = MIN(ceil([sg_label.text sizeWithAttributes:@{NSFontAttributeName: sg_label.font}].width) + 2 * kPadX + kWaveWidth + kWaveGap, most);
     pillResize(MAX(measured, kMinWidth));
     pillPlace(parent, top);
     if (!sg_link) {

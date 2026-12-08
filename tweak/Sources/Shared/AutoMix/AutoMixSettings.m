@@ -28,11 +28,12 @@ static NSString *configLines(void) {
 }
 
 UIViewController *SGAutoMixSettingsPage(void) {
-    SGModRow *enabled = SGOptionRow(@"AutoMix", @"Beat-matched transitions (works on Free & Premium)", SGKeyAutoMix);
+    SGModRow *enabled = SGOptionRow(@"AutoMix", @"DJ EQ, reverb wash, BPM phrasing & outro trim (Free & Premium)", SGKeyAutoMix);
     enabled.changed = ^(BOOL on) { SGAutoMixSettingsChanged(); };
-    SGModRow *style = SGChoiceRow(@"Style", nil, SGKeyAutoMixStyle, @[@"Smart blend", @"Crossfade"], 0);
-    style.choiceNotes = @[@"Uses Spotify's transition plan or on-device BPM/harmonic beat-matching with pitch-preserved tempo glide.",
-                          @"Use the selected fixed crossfade duration."];
+    SGModRow *style = SGChoiceRow(@"Style", nil, SGKeyAutoMixStyle, @[@"Smart AutoMix", @"Crossfade", @"Club DJ"], 0);
+    style.choiceNotes = @[@"BPM/harmonic phrasing + smooth DJ EQ bass-handoff, silk reverb wash and silent-outro trim.",
+                          @"Classic linear crossfade with fixed duration and no DJ effects.",
+                          @"Longer 4–8 bar club blends with deeper bass-swap EQ, richer reverb wash and faster outro trim."];
     style.waitsOn = SGKeyAutoMix;
     style.chosen = ^(NSInteger index) { SGAutoMixSettingsChanged(); };
     SGModRow *length = SGSliderRow(@"Crossfade length", @"Also used when no Spotify transition is available",
