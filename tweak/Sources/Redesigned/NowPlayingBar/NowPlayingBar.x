@@ -35,6 +35,8 @@ static CGFloat sg_cardTitleY = -1, sg_cardTitleH = 17, sg_cardArtistY = -1, sg_c
 static UIFont *sg_cardTitleFont, *sg_cardArtistFont;
 static NSString *sg_cardDeviceName;
 static UIColor *sg_cardDeviceColor;
+static UIImage *sg_cardDeviceIcon;
+static CGSize sg_cardDeviceIconSize;
 static UIImage *sg_cardAccessoriesImage;
 static CGRect sg_cardAccessoriesRect;
 static CGFloat sg_cardRefWidth = 366, sg_pillRefWidth = 246;
@@ -489,21 +491,21 @@ static const CGFloat kMarqueeSpeed = 32, kMarqueePause = 1.4, kMarqueeFade = 18;
 }
 
 static UIImage *bluetoothGlyphImage(UIColor *color) {
-    CGSize size = CGSizeMake(10, 12);
+    // Slender 4.5x9.6pt geometric Bluetooth rune matching Spotify's exact Connect subtitle icon proportions.
+    CGSize size = CGSizeMake(6, 10.5);
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
     fmt.opaque = NO;
     return [[[UIGraphicsImageRenderer alloc] initWithSize:size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         UIBezierPath *p = [UIBezierPath bezierPath];
-        p.lineWidth = 1.25;
+        p.lineWidth = 1.0;
         p.lineCapStyle = kCGLineCapRound;
         p.lineJoinStyle = kCGLineJoinRound;
-        // Classic geometric Bluetooth rune matching Spotify's Connect device subtitle icon.
-        [p moveToPoint:CGPointMake(2.0, 3.4)];
-        [p addLineToPoint:CGPointMake(8.0, 8.6)];
-        [p addLineToPoint:CGPointMake(5.0, 11.0)];
-        [p addLineToPoint:CGPointMake(5.0, 1.0)];
-        [p addLineToPoint:CGPointMake(8.0, 3.4)];
-        [p addLineToPoint:CGPointMake(2.0, 8.6)];
+        [p moveToPoint:CGPointMake(1.0, 3.0)];
+        [p addLineToPoint:CGPointMake(5.0, 7.5)];
+        [p addLineToPoint:CGPointMake(3.0, 9.7)];
+        [p addLineToPoint:CGPointMake(3.0, 0.8)];
+        [p addLineToPoint:CGPointMake(5.0, 3.0)];
+        [p addLineToPoint:CGPointMake(1.0, 7.5)];
         [(color ?: SGRAccent()) setStroke];
         [p stroke];
     }];
@@ -522,7 +524,8 @@ static UIImage *bluetoothGlyphImage(UIColor *color) {
     NSString *titleText = title ?: @"";
     NSString *artistText = artist ?: @"";
     NSString *deviceText = sg_cardDeviceName ?: @"";
-    NSString *renderKey = [NSString stringWithFormat:@"%@|%@|%@", titleText, artistText, deviceText];
+    BOOL hasRealIcon = sg_cardDeviceIcon != nil && sg_cardDeviceIconSize.width > 4;
+    NSString *renderKey = [NSString stringWithFormat:@"%@|%@|%@|%d", titleText, artistText, deviceText, hasRealIcon];
     if (![renderKey isEqualToString:_renderKey]) {
         _renderKey = renderKey;
         UIFont *titleFont = sg_cardTitleFont ?: _title.font;
@@ -541,10 +544,18 @@ static UIImage *bluetoothGlyphImage(UIColor *color) {
 
             UIColor *devColor = sg_cardDeviceColor ?: SGRAccent();
             NSTextAttachment *bt = [NSTextAttachment new];
-            bt.image = bluetoothGlyphImage(devColor);
-            bt.bounds = CGRectMake(0, -1.8, 10, 12);
+            if (hasRealIcon) {
+                // Exact 1:1 snapshot of Spotify's device icon + leading/trailing padding (zero size shift!).
+                bt.image = sg_cardDeviceIcon;
+                CGFloat dy = round((subFont.capHeight - sg_cardDeviceIconSize.height) / 2.0) - 0.5;
+                bt.bounds = CGRectMake(0, dy, sg_cardDeviceIconSize.width, sg_cardDeviceIconSize.height);
+            } else {
+                bt.image = bluetoothGlyphImage(devColor);
+                bt.bounds = CGRectMake(0, -1.6, 6, 10.5);
+            }
             NSMutableAttributedString *devAttr = [[NSMutableAttributedString alloc] initWithAttributedString:[NSAttributedString attributedStringWithAttachment:bt]];
-            [devAttr appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"  %@", deviceText]
+            NSString *prefix = hasRealIcon ? @"" : @"  ";
+            [devAttr appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"%@%@", prefix, deviceText]
                 attributes:@{NSFontAttributeName: subFont, NSForegroundColorAttributeName: devColor}]];
             _artist.attributedText = devAttr;
         } else {
@@ -813,9 +824,27 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
             if (isDeviceRow) {
                 sg_cardDeviceName = [subText copy];
                 sg_cardDeviceColor = resolvedBrightColor(subLabel) ?: SGRAccent();
+                // Capture Spotify's exact Bluetooth/Connect icon + spacing directly from the slot left of subLabel
+                // so collapsed & expanded icon sizes are 100% pixel-identical (zero snap after animation!).
+                CGRect subRect = [glass convertRect:subLabel.bounds fromView:subLabel];
+                CGFloat slotW = subRect.origin.x - tr.origin.x;
+                if ((captureAccessories || !sg_cardDeviceIcon) && slotW >= 8 && slotW <= 26 && subRect.size.height >= 10
+                    && cardRoot.window && sg_container.viewIfLoaded.alpha > 0.5 && !sg_dockAnimating) {
+                    CGRect iconClip = CGRectMake(tr.origin.x, subRect.origin.y - 1, slotW, subRect.size.height + 2);
+                    CGRect cardInGlass = [glass convertRect:cardRoot.bounds fromView:cardRoot];
+                    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+                    fmt.opaque = NO;
+                    sg_cardDeviceIcon = [[[UIGraphicsImageRenderer alloc] initWithSize:iconClip.size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+                        CGContextTranslateCTM(ctx.CGContext, cardInGlass.origin.x - iconClip.origin.x, cardInGlass.origin.y - iconClip.origin.y);
+                        [cardRoot.layer renderInContext:ctx.CGContext];
+                    }];
+                    sg_cardDeviceIconSize = iconClip.size;
+                }
             } else {
                 sg_cardDeviceName = nil;
                 sg_cardDeviceColor = nil;
+                sg_cardDeviceIcon = nil;
+                sg_cardDeviceIconSize = CGSizeZero;
             }
         }
         // Snapshot the transparent right-side accessory icons (Connect headphones, Liked/Add button)
@@ -856,6 +885,51 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
             }
         }
     }
+}
+
+// Resets Spotify's own marquee scroll/animation inside the expanded Now Playing card back to x = 0
+// so every expand starts cleanly from the beginning of the title with zero desync.
+static void resetCardMarquee(UIView *cardRoot) {
+    if (!cardRoot) return;
+    SEL restartSel = NSSelectorFromString(@"restartLabel");
+    SEL resetSel = NSSelectorFromString(@"resetLabel");
+    SGForEachView(cardRoot, ^(UIView *v) {
+        if ([v isKindOfClass:UIScrollView.class]) {
+            UIScrollView *sv = (UIScrollView *)v;
+            [sv.layer removeAllAnimations];
+            if (sv.contentOffset.x != 0) [sv setContentOffset:CGPointMake(0, sv.contentOffset.y) animated:NO];
+        }
+        NSString *cls = NSStringFromClass(v.class).lowercaseString;
+        if ([cls containsString:@"marquee"]) {
+            [v.layer removeAllAnimations];
+            for (UIView *sub in v.subviews) [sub.layer removeAllAnimations];
+            if ([v respondsToSelector:restartSel]) {
+                ((void (*)(id, SEL))objc_msgSend)(v, restartSel);
+            } else if ([v respondsToSelector:resetSel]) {
+                ((void (*)(id, SEL))objc_msgSend)(v, resetSel);
+            } else if (!v.hidden) {
+                v.hidden = YES;
+                v.hidden = NO;
+            }
+            [v setNeedsLayout];
+            [v layoutIfNeeded];
+        } else if ([v isKindOfClass:UILabel.class]) {
+            UILabel *l = (UILabel *)v;
+            if (l.layer.animationKeys.count || l.superview.layer.animationKeys.count) {
+                [l.layer removeAllAnimations];
+                [l.superview.layer removeAllAnimations];
+                if (l.attributedText.length) {
+                    NSAttributedString *copy = [l.attributedText copy];
+                    l.attributedText = nil;
+                    l.attributedText = copy;
+                } else if (l.text.length) {
+                    NSString *copy = [l.text copy];
+                    l.text = nil;
+                    l.text = copy;
+                }
+            }
+        }
+    });
 }
 
 static void applyDock(BOOL animated) {
@@ -916,6 +990,9 @@ static void applyDock(BOOL animated) {
             view.alpha = 0;
         }];
     } else {
+        // Reset SGRMiniPlayer's marquee to the start during expand so it matches the reset expanded card 1:1.
+        [mini.title.layer removeAnimationForKey:@"marquee"];
+        [mini resumeMarquee];
         [UIView performWithoutAnimation:^{
             mini.hidden = NO;
             if (!wasAnimating) {
@@ -933,6 +1010,7 @@ static void applyDock(BOOL animated) {
         mini.accessories.transform = CGAffineTransformIdentity;
         mini.alpha = pillAlpha;
         mini.hidden = !docked;
+        if (!docked) resetCardMarquee(sgr_nowPlayingCard ?: sgr_nowPlayingRoot);
         view.alpha = cardAlpha;
     };
     if (!animated) {

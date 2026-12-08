@@ -7,7 +7,7 @@
 #import "Headers/SPTEncoreIconView.h"
 #import <objc/message.h>
 
-static char kBarKey, kHostKey, kDockKey, kDockContainerKey, kTravelGlyphsKey, kMiddleGlyphsKey;
+static char kBarKey, kHostKey, kDockKey, kDockContainerKey, kTravelGlyphsKey, kMiddleGlyphsKey, kTabLabelsKey, kSelectionPillKey;
 static __weak UIView *sg_stockBar;
 static CGFloat sg_room, sg_glassHeight;   // see "room for the glass bar"
 
@@ -400,11 +400,15 @@ static SGRGlassDockContainer *dockContainer(UIView *stockBar, UIView *host) {
     CGRect frame = CGRectMake(0, -kDockContainerTopPad, host.bounds.size.width, host.bounds.size.height + kDockContainerTopPad);
     if (!CGRectEqualToRect(container.frame, frame)) container.frame = frame;
     if (container.superview != host) [host addSubview:container];
-    // Keep travel and middle glyphs above the glass container if they exist.
-    NSArray<UIImageView *> *travel = objc_getAssociatedObject(stockBar, &kTravelGlyphsKey);
-    for (UIImageView *g in travel) if (g.superview == host) [host bringSubviewToFront:g];
+    // Keep selection pill, labels, middle glyphs, and travel glyphs stacked in order above dockContainer.
+    UIView *selPill = objc_getAssociatedObject(stockBar, &kSelectionPillKey);
+    if (selPill && selPill.superview == host) [host bringSubviewToFront:selPill];
     NSArray<UIImageView *> *middle = objc_getAssociatedObject(stockBar, &kMiddleGlyphsKey);
     for (UIImageView *g in middle) if (g.superview == host) [host bringSubviewToFront:g];
+    NSArray<UILabel *> *labels = objc_getAssociatedObject(stockBar, &kTabLabelsKey);
+    for (UILabel *l in labels) if (l.superview == host) [host bringSubviewToFront:l];
+    NSArray<UIImageView *> *travel = objc_getAssociatedObject(stockBar, &kTravelGlyphsKey);
+    for (UIImageView *g in travel) if (g.superview == host) [host bringSubviewToFront:g];
     return container;
 }
 
@@ -564,6 +568,107 @@ static NSArray<UIImageView *> *middleGlyphs(UIView *stockBar, UIView *host, NSUI
     return glyphs;
 }
 
+// Active-tab dark selection capsule matching iOS 26 UITabBar's highlight pill (RGB 13 over 29 -> black @ 0.55)
+// so it blooms smoothly with the expanding bar instead of popping in at the end.
+static UIView *selectionPillView(UIView *stockBar, UIView *host) {
+    UIView *pill = objc_getAssociatedObject(stockBar, &kSelectionPillKey);
+    if (!pill) {
+        pill = [UIView new];
+        pill.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+        pill.layer.cornerCurve = kCACornerCurveContinuous;
+        pill.userInteractionEnabled = NO;
+        pill.hidden = YES;
+        pill.alpha = 0;
+        objc_setAssociatedObject(stockBar, &kSelectionPillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (pill.superview != host) [host addSubview:pill];
+    else [host bringSubviewToFront:pill];
+    return pill;
+}
+
+// Tab bar text labels shown during expand/collapse when "Hide tab bar labels" is OFF so labels bloom
+// smoothly right alongside the icons instead of appearing with a delay after handoff.
+static NSArray<UILabel *> *tabLabelViews(UIView *stockBar, UIView *host, NSUInteger count) {
+    NSMutableArray<UILabel *> *labels = objc_getAssociatedObject(stockBar, &kTabLabelsKey);
+    if (!labels) {
+        labels = [NSMutableArray array];
+        objc_setAssociatedObject(stockBar, &kTabLabelsKey, labels, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    while (labels.count < count) {
+        UILabel *l = [UILabel new];
+        l.textAlignment = NSTextAlignmentCenter;
+        l.userInteractionEnabled = NO;
+        l.hidden = YES;
+        l.alpha = 0;
+        [labels addObject:l];
+    }
+    for (UILabel *l in labels) {
+        if (l.superview != host) [host addSubview:l];
+        else [host bringSubviewToFront:l];
+    }
+    return labels;
+}
+
+static CGRect barSelectionRect(SGRSystemTabBar *bar, CGPoint activeCenter, NSUInteger tabCount, UIView *host, CGRect pillInHost) {
+    // Try to locate iOS 26 UITabBar's real selection indicator view centered near the active tab.
+    __block CGRect best = CGRectNull;
+    __block CGFloat bestDist = CGFLOAT_MAX;
+    SGForEachView(bar, ^(UIView *v) {
+        if (v == bar) return;
+        CGSize s = v.bounds.size;
+        if (s.width < 56 || s.width > pillInHost.size.width * 0.55 || s.height < 42 || s.height > pillInHost.size.height + 2) return;
+        if (v.layer.cornerRadius < 14 && (![v respondsToSelector:@selector(cornerConfiguration)] || ![(id)v cornerConfiguration])) return;
+        CGRect r = [host convertRect:v.bounds fromView:v];
+        CGFloat d = fabs(CGRectGetMidX(r) - activeCenter.x);
+        if (d < 24 && d < bestDist) {
+            bestDist = d;
+            best = r;
+        }
+    });
+    if (!CGRectIsNull(best)) return best;
+    CGRect inset = CGRectInset(pillInHost, 4, 4);
+    CGFloat w = tabCount > 0 ? MIN(inset.size.width * 0.32, inset.size.width / (CGFloat)tabCount + 14) : inset.size.width;
+    CGFloat x = MAX(CGRectGetMinX(inset), MIN(CGRectGetMaxX(inset) - w, activeCenter.x - w / 2));
+    return CGRectMake(x, inset.origin.y, w, inset.size.height);
+}
+
+static CGRect barLabelRect(SGRSystemTabBar *bar, UIView *source, NSUInteger idx, CGPoint iconCenter, UIView *host, CGRect pillInHost, UIFont **fontOut, NSString **textOut) {
+    NSArray<UIView *> *sources = bar.sources;
+    if (idx != NSNotFound && sources.count > 0) {
+        NSMutableArray<UILabel *> *found = [NSMutableArray array];
+        SGForEachView(bar, ^(UIView *v) {
+            if (![v isKindOfClass:UILabel.class]) return;
+            UILabel *l = (UILabel *)v;
+            if (!l.text.length || l.bounds.size.width < 4 || l.bounds.size.height < 6 || l.bounds.size.height > 22) return;
+            [found addObject:l];
+        });
+        [found sortUsingComparator:^NSComparisonResult(UILabel *a, UILabel *b) {
+            CGFloat ax = [bar convertPoint:CGPointMake(CGRectGetMidX(a.bounds), 0) fromView:a].x;
+            CGFloat bx = [bar convertPoint:CGPointMake(CGRectGetMidX(b.bounds), 0) fromView:b].x;
+            return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
+        }];
+        NSMutableArray<UILabel *> *unique = [NSMutableArray array];
+        for (UILabel *l in found) {
+            CGFloat x = [bar convertPoint:CGPointMake(CGRectGetMidX(l.bounds), 0) fromView:l].x;
+            UILabel *prev = unique.lastObject;
+            CGFloat prevX = prev ? [bar convertPoint:CGPointMake(CGRectGetMidX(prev.bounds), 0) fromView:prev].x : -1000;
+            if (fabs(x - prevX) > 12) [unique addObject:l];
+        }
+        if (unique.count == sources.count && idx < unique.count) {
+            UILabel *m = unique[idx];
+            if (fontOut) *fontOut = m.font;
+            if (textOut) *textOut = m.text;
+            return [host convertRect:m.bounds fromView:m];
+        }
+    }
+    UIFont *fallback = [UIFont systemFontOfSize:10 weight:UIFontWeightMedium];
+    NSString *title = labelIn(source).text ?: @"";
+    if (fontOut) *fontOut = fallback;
+    if (textOut) *textOut = title;
+    CGFloat w = ceil([title sizeWithAttributes:@{NSFontAttributeName: fallback}].width) + 6;
+    return CGRectMake(iconCenter.x - w / 2, CGRectGetMaxY(pillInHost) - 18, w, 13);
+}
+
 static void freezeAlphaAtPresentation(UIView *view) {
     if (!view) return;
     CALayer *pres = view.layer.presentationLayer;
@@ -622,6 +727,8 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     NSArray<SGRDockButton *> *buttons = dockButtons(stockBar);
     NSArray<UIImageView *> *travel = travelGlyphs(stockBar, host);
     NSArray<UIImageView *> *existingMiddle = objc_getAssociatedObject(stockBar, &kMiddleGlyphsKey);
+    NSArray<UILabel *> *existingLabels = objc_getAssociatedObject(stockBar, &kTabLabelsKey);
+    UIView *existingSelPill = objc_getAssociatedObject(stockBar, &kSelectionPillKey);
 
     // Freeze any in-flight spring and opacity animations at their exact live presentation values.
     BOOL wasAnimating = sg_barAnimating;
@@ -629,12 +736,14 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     sg_barAnimator = nil;
     if (wasAnimating) {
         freezeAlphaAtPresentation(bar);
+        freezeAlphaAtPresentation(existingSelPill);
         for (SGRDockButton *b in buttons) {
             freezeAlphaAtPresentation(b);
             freezeAlphaAtPresentation(b.glyph);
         }
         for (UIImageView *g in travel) freezeAlphaAtPresentation(g);
         for (UIImageView *g in existingMiddle) freezeAlphaAtPresentation(g);
+        for (UILabel *l in existingLabels) freezeAlphaAtPresentation(l);
     }
     sg_barAnimating = NO;
     NSUInteger generation = ++sg_barAnimGeneration;
@@ -642,14 +751,20 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     CGRect circles[2], shapes[2];
     UIView *glassHost = nil;
     CGRect row = layoutDock(stockBar, host, bar, circles, shapes, &glassHost);
+    NSArray<UIView *> *allSources = ((SGRSystemTabBar *)bar).sources;
     // Collect middle tab sources (everything except left active tab and right Search tab).
     NSMutableArray<UIView *> *midSources = [NSMutableArray array];
-    for (UIView *s in ((SGRSystemTabBar *)bar).sources) {
+    for (UIView *s in allSources) {
         if (s != buttons[0].source && s != buttons[1].source) [midSources addObject:s];
     }
+    BOOL showLabels = !SGFlag(SGRKeyNavbarHideLabels, YES);
+    UIView *selPill = selectionPillView(stockBar, host);
     NSArray<UIImageView *> *midViews = middleGlyphs(stockBar, host, midSources.count);
-    // Re-ensure travel and middle glyphs sit above dockContainer after layoutDock.
+    NSArray<UILabel *> *labelViews = tabLabelViews(stockBar, host, showLabels ? allSources.count : 0);
+    // Keep z-order clean above dockContainer: selectionPill < middleGlyphs < tabLabels < travelGlyphs.
+    [host bringSubviewToFront:selPill];
     for (UIImageView *g in midViews) [host bringSubviewToFront:g];
+    for (UILabel *l in labelViews) [host bringSubviewToFront:l];
     for (UIImageView *g in travel) [host bringSubviewToFront:g];
 
     CGRect circle0 = circles[0], circle1 = circles[1];
@@ -673,6 +788,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     CGRect circle1InHost = glassHost ? [host convertRect:circle1 fromView:glassHost] : circle1;
     CGPoint dockCenter0 = CGPointMake(CGRectGetMidX(circle0InHost), CGRectGetMidY(circle0InHost));
     CGPoint dockCenter1 = CGPointMake(CGRectGetMidX(circle1InHost), CGRectGetMidY(circle1InHost));
+    CGRect selRect = barSelectionRect(bar, barCenter0, allSources.count, host, pillInHost);
     NSMutableArray<NSValue *> *midCenters = [NSMutableArray arrayWithCapacity:midSources.count];
     for (UIView *s in midSources) {
         [midCenters addObject:[NSValue valueWithCGPoint:barIconCenter(bar, s, host, pillInHost)]];
@@ -686,6 +802,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             g.tintColor = b.glyph.tintColor;
             g.bounds = CGRectMake(0, 0, kDockSize, kDockSize);
         }
+        UIColor *accent = SGRAccent();
         UIColor *inactiveTint = [UIColor colorWithWhite:1 alpha:0.92];
         for (NSUInteger i = 0; i < midViews.count; i++) {
             UIImageView *g = midViews[i];
@@ -700,6 +817,24 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
                 g.alpha = 0;
             }
         }
+        for (NSUInteger i = 0; i < labelViews.count; i++) {
+            UILabel *l = labelViews[i];
+            if (showLabels && i < allSources.count) {
+                UIView *s = allSources[i];
+                CGPoint ic = barIconCenter(bar, s, host, pillInHost);
+                UIFont *font = nil;
+                NSString *text = nil;
+                CGRect lr = barLabelRect(bar, s, i, ic, host, pillInHost, &font, &text);
+                l.font = font;
+                l.text = text;
+                l.textColor = (s == buttons[0].source) ? accent : inactiveTint;
+                l.bounds = (CGRect){CGPointZero, CGSizeMake(lr.size.width + 4, lr.size.height + 2)};
+                l.center = CGPointMake(CGRectGetMidX(lr), CGRectGetMidY(lr));
+            } else {
+                l.hidden = YES;
+                l.alpha = 0;
+            }
+        }
     };
 
     void (^move)(void) = ^{
@@ -711,6 +846,9 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         }
         travel[0].center = minimized ? dockCenter0 : barCenter0;
         if (hasRight) travel[1].center = minimized ? dockCenter1 : barCenter1;
+        CGRect selTarget = minimized ? circle0InHost : selRect;
+        place(selPill, selTarget);
+        selPill.layer.cornerRadius = MIN(selTarget.size.width, selTarget.size.height) / 2;
     };
     void (^start)(void) = ^{
         syncTravelImages();
@@ -739,6 +877,13 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
                 g.alpha = enabled ? 1 : 0;
             }
         }
+        selPill.hidden = NO;
+        if (!wasAnimating) {
+            CGRect selStart = minimized ? selRect : circle0InHost;
+            place(selPill, selStart);
+            selPill.layer.cornerRadius = MIN(selStart.size.width, selStart.size.height) / 2;
+            selPill.alpha = minimized ? 1 : 0;
+        }
         for (NSUInteger i = 0; i < midSources.count; i++) {
             UIImageView *g = midViews[i];
             g.hidden = NO;
@@ -747,10 +892,22 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
                 g.alpha = minimized ? 1 : 0;
             }
         }
+        if (showLabels) {
+            for (NSUInteger i = 0; i < allSources.count; i++) {
+                UILabel *l = labelViews[i];
+                l.hidden = NO;
+                if (!wasAnimating) {
+                    l.transform = minimized ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.80, 0.80);
+                    l.alpha = minimized ? 1 : 0;
+                }
+            }
+        }
     };
     void (^settle)(void) = ^{
         bar.transform = CGAffineTransformIdentity;
         bar.alpha = minimized ? 0 : 1;
+        selPill.alpha = 0;
+        selPill.hidden = YES;
         for (NSUInteger i = 0; i < 2; i++) {
             SGRDockButton *button = buttons[i];
             button.useCustomGlyphX = NO;
@@ -766,6 +923,11 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             g.transform = CGAffineTransformIdentity;
             g.alpha = 0;
             g.hidden = YES;
+        }
+        for (UILabel *l in labelViews) {
+            l.transform = CGAffineTransformIdentity;
+            l.alpha = 0;
+            l.hidden = YES;
         }
     };
     if (!willAnimate) {
@@ -808,15 +970,20 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
 
     UIViewAnimationOptions curveOpt = UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseInOut;
     if (minimized) {
-        // Middle tab icons (Your Library, Create) smoothly shrink & fade out as the pill collapses.
-        if (midSources.count) {
-            [UIView animateWithDuration:0.11 delay:0 options:curveOpt animations:^{
-                for (NSUInteger i = 0; i < midSources.count; i++) {
-                    midViews[i].alpha = 0;
-                    midViews[i].transform = CGAffineTransformMakeScale(0.74, 0.74);
+        // Active selection capsule, middle tab icons, and labels smoothly fade out as the pill collapses.
+        [UIView animateWithDuration:0.10 delay:0 options:curveOpt animations:^{
+            selPill.alpha = 0;
+            for (NSUInteger i = 0; i < midSources.count; i++) {
+                midViews[i].alpha = 0;
+                midViews[i].transform = CGAffineTransformMakeScale(0.74, 0.74);
+            }
+            if (showLabels) {
+                for (NSUInteger i = 0; i < allSources.count; i++) {
+                    labelViews[i].alpha = 0;
+                    labelViews[i].transform = CGAffineTransformMakeScale(0.80, 0.80);
                 }
-            } completion:nil];
-        }
+            }
+        } completion:nil];
         // `bar` was already swapped out atomically in `start()` so only one glass pill is ever visible.
         // Right glass droplet pinches into view smoothly inside the same UIGlassContainerEffect (native merge, zero double-stack).
         if (hasRight) {
@@ -837,11 +1004,24 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
                 } completion:nil];
             });
         }
+        // Active selection capsule & tab text labels bloom in immediately (0.04s -> 0.21s) with zero delay!
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (generation != sg_barAnimGeneration) return;
+            [UIView animateWithDuration:0.17 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+                selPill.alpha = 1;
+                if (showLabels) {
+                    for (NSUInteger i = 0; i < allSources.count; i++) {
+                        labelViews[i].alpha = 1;
+                        labelViews[i].transform = CGAffineTransformIdentity;
+                    }
+                }
+            } completion:nil];
+        });
         // Middle tab icons (Your Library, Create) bloom smoothly into place as the expanding pill sweeps over them.
         if (midSources.count) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.07 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (generation != sg_barAnimGeneration) return;
-                [UIView animateWithDuration:0.17 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+                [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
                     for (NSUInteger i = 0; i < midSources.count; i++) {
                         midViews[i].alpha = 1;
                         midViews[i].transform = CGAffineTransformIdentity;
