@@ -15,6 +15,9 @@ on:
 
 env:
   THEOS: ${{ github.workspace }}/theos
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
 
 jobs:
   build:
@@ -28,18 +31,52 @@ jobs:
         with:
           xcode-version: latest-stable
 
+      - name: Cache Theos
+        id: cache-theos
+        uses: actions/cache@v4
+        with:
+          path: theos
+          key: theos-macos-v1
+
       - uses: actions/checkout@v5
+        if: steps.cache-theos.outputs.cache-hit != 'true'
         with:
           repository: theos/theos
           path: theos
           submodules: recursive
+
+      - name: Compute IPA URL key
+        id: ipa-key
+        run: echo "hash=$(printf '%s' "${{ inputs.ipa_url }}" | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache vendor audio & flag table
+        uses: actions/cache@v4
+        with:
+          path: |
+            vendor/audio/build/ios
+            tweak/Sources/Shared/Flags/SGFlagList.m
+          key: build-deps-${{ steps.ipa-key.outputs.hash }}-${{ hashFiles('vendor/audio/**', 'scripts/extract-flags.py') }}
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/pip
+          key: pip-pyzule-v1
 
       - name: Install tools
         run: |
           brew install make dpkg ldid
           python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
 
+      - name: Cache Spotify IPA
+        id: cache-ipa
+        uses: actions/cache@v4
+        with:
+          path: ipa/spotify.ipa
+          key: spotify-ipa-${{ steps.ipa-key.outputs.hash }}
+
       - name: Download IPA
+        if: steps.cache-ipa.outputs.cache-hit != 'true'
         run: |
           mkdir -p ipa
           curl -fsSL "${{ inputs.ipa_url }}" -o ipa/spotify.ipa
