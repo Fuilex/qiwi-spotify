@@ -104,9 +104,10 @@
 %ctor {
     NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
     if (!SGAutoMixSupportedVersion(version)) return;
-    // Register dynamically so enabling AutoMix takes effect on flag reads without requiring an extra relaunch.
+    // Force playback-settings crossfade/gapless off whenever AutoMix or Spoof Premium is active.
     SGFlagForcer force = ^id(NSString *key) {
-        return SGAutoMixEnabled() ? SGAutoMixForcedFlagValue(key) : nil;
+        return (SGAutoMixEnabled() || SGFlag(@"spotifyglass.adblock.fakePremium", YES))
+            ? SGAutoMixForcedFlagValue(key) : nil;
     };
     SGRegisterFlagForcer(YES, force, force);
     SGAutoMixBeatInstallAudioStage();

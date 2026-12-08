@@ -65,8 +65,12 @@ static void pillTearDown(void) {
 }
 
 static void pillTick(CADisplayLink *link) {
-    if (!sg_pill || sg_pill.superview == nil || sg_pill.window == nil) {
+    if (!sg_pill || sg_pill.superview == nil) {
         pillTearDown();
+        return;
+    }
+    if (sg_pill.window == nil) {
+        pillShow(NO);
         return;
     }
     SPTPlayerState *state = SGPlayerState();
@@ -87,6 +91,7 @@ static void pillTick(CADisplayLink *link) {
         sg_link.preferredFrameRateRange = CAFrameRateRangeMake(rate / 2, rate, rate);
     }
     if (!mixing) return;
+    [sg_pill.superview bringSubviewToFront:sg_pill];
     NSMutableString *text = [NSMutableString stringWithString:@"Mixing"];
     if (next.length) [text appendString:[@" into " stringByAppendingString:next]];
     CGFloat most = MAX(sg_pill.superview.bounds.size.width - 24, kMinWidth);
@@ -182,6 +187,14 @@ void SGRPlayerMixPillRelayout(UIViewController *unit) {
 }
 
 %hook _TtC20NowPlaying_ModesImpl18HeaderElementsUnit
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    SGRPlayerMixPillRelayout((UIViewController *)self);
+}
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    SGRPlayerMixPillRelayout((UIViewController *)self);
+}
 - (void)viewDidLayoutSubviews {
     %orig;
     SGRPlayerMixPillRelayout((UIViewController *)self);

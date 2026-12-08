@@ -140,20 +140,22 @@ static void apply(void) {
         SGAutoMixBeatReset();
     }
     BOOL fade = !beat || !planned;
+    BOOL useSpotifyAutoMix = beat && planned;
     NSInteger time = 0;
     if (fade) {
-        time = (clientBeat && beatPlan.valid)
-            ? (NSInteger)llround(beatPlan.crossfadeSeconds * 1000.0)
-            : SGAutoMixBlendSeconds() * 1000;
+        NSInteger secs = (clientBeat && beatPlan.valid)
+            ? MAX(1, MIN(12, (NSInteger)llround(beatPlan.crossfadeSeconds)))
+            : SGAutoMixBlendSeconds();
+        time = secs * 1000;
     }
-    NSString *signature = [NSString stringWithFormat:@"%d:%d:%ld", beat, fade, (long)time];
+    NSString *signature = [NSString stringWithFormat:@"%d:%d:%ld", useSpotifyAutoMix, fade, (long)time];
     if (![signature isEqualToString:sg_applied]) {
         if (!snapshot()) {
             NSDictionary *saved = @{@"automix": @(readBool(sg_preferences, @"audioAutomix")),
                 @"crossfade": @(readBool(sg_preferences, @"audioCrossfade")), @"time": @(readTime(sg_preferences))};
             [NSUserDefaults.standardUserDefaults setObject:saved forKey:kSavedPreferences];
         }
-        if (!writePreferences(beat, fade, time)) { setStatus(@"Spotify's playback preferences unavailable"); return; }
+        if (!writePreferences(useSpotifyAutoMix, fade, time)) { setStatus(@"Spotify's playback preferences unavailable"); return; }
         sg_applied = signature;
     }
     if (beat && planned) {

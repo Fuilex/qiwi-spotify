@@ -102,6 +102,8 @@ static const SGRule rules[] = {
     {"core-ad-detection", "use_ad_placements_beta", SGRuleForce, NO, NULL},
     {"ios-feature-settings", "use_playback_settings_crossfade", SGRuleForce, NO, NULL},
     {"ios-feature-settings", "use_playback_settings_gapless", SGRuleForce, NO, NULL},
+    {"playback-settings", "use_playback_settings_crossfade", SGRuleForce, NO, NULL},
+    {"playback-settings", "use_playback_settings_gapless", SGRuleForce, NO, NULL},
     {NULL, "enable_common_capping", SGRuleRemove, NO, NULL},
     {NULL, "enable_pns_common_capping", SGRuleRemove, NO, NULL},
     {NULL, "enable_pick_and_shuffle_common_capping", SGRuleRemove, NO, NULL},

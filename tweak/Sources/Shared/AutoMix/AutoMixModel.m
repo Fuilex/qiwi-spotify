@@ -73,15 +73,9 @@ BOOL SGAutoMixHasTransition(NSDictionary *metadata) {
 }
 
 NSDictionary *SGAutoMixContextMetadata(NSString *uri, NSDictionary *metadata) {
-    if (!SGAutoMixEnabled() || !SGAutoMixUsesBeatMatching() || !SGAutoMixContextAllowed(uri)) return nil;
-    if (metadata && ![metadata isKindOfClass:NSDictionary.class]) return nil;
-    if (metadata[@"automix.mode"] != nil) return nil;
-    NSMutableDictionary *patched = metadata ? [metadata mutableCopy] : [NSMutableDictionary dictionary];
-    patched[@"automix.mode"] = @"regular";
-    patched[@"automix.ignore_setting"] = @"true";
-    patched[@"automix.queue"] = SGFlag(SGKeyAutoMixQueue, YES) ? @"true" : @"false";
-    patched[@"automix.autoplay"] = SGFlag(SGKeyAutoMixAutoplay, YES) ? @"true" : @"false";
-    return patched;
+    // Do not inject automix.ignore_setting=true on contexts without native plans: on Free accounts
+    // Spotify's server returns no track transitions and ignore_setting suppresses legacy crossfade.
+    return nil;
 }
 
 static NSDictionary<NSString *, NSNumber *> *playbackFlags(void) {
@@ -112,7 +106,7 @@ static NSData *autoMixBoolValue(BOOL on) {
 }
 
 NSData *SGAutoMixConfiguration(NSData *configuration) {
-    if (!SGAutoMixEnabled() || ![configuration isKindOfClass:NSData.class]) return configuration;
+    if ((!SGAutoMixEnabled() && !SGFlag(@"spotifyglass.adblock.fakePremium", YES)) || ![configuration isKindOfClass:NSData.class]) return configuration;
     NSMutableArray<SGPBField *> *fields = SGPBParse(configuration);
     if (!fields) return configuration;
     NSDictionary<NSString *, NSNumber *> *required = playbackFlags();

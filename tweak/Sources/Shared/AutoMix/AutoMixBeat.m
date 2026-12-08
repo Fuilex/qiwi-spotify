@@ -476,13 +476,6 @@ static double currentPositionSeconds(id state) {
     return isfinite(pos) && pos >= 0 ? pos : -1;
 }
 
-static double stateDurationSeconds(id state) {
-    SEL durSel = NSSelectorFromString(@"duration");
-    if (!state || ![state respondsToSelector:durSel]) return 0;
-    double d = ((double (*)(id, SEL))objc_msgSend)(state, durSel);
-    return isfinite(d) && d > 0 ? d : 0;
-}
-
 SGAutoMixBeatPlan SGAutoMixBeatPlanForState(id state, NSInteger userBlendSeconds) {
     SGAutoMixBeatPlan plan = {0};
     plan.glidePeakRate = 1.0f;
@@ -559,125 +552,29 @@ SGAutoMixBeatPlan SGAutoMixBeatPlanForState(id state, NSInteger userBlendSeconds
     }
     plan.bars = bestBars;
 
-    // Beat-phase snap: nudge fadeStart (= duration - crossfade) by <= half a beat to land on Track A's live beat.
-    double duration = stateDurationSeconds(state);
-    uint32_t phaseCount = atomic_load_explicit(&sg_phaseCount, memory_order_relaxed);
-    double phaseSec = loadDoubleAtomic(&sg_phaseSecBits);
-    if (phaseCount >= 6 && duration > bestSec + 2.0 && beatSec > 0.25) {
-        double rawStart = duration - bestSec;
-        double rem = fmod(rawStart - phaseSec, beatSec);
-        if (rem < 0) rem += beatSec;
-        if (rem > beatSec * 0.5) rem -= beatSec;
-        double snapped = bestSec + rem;
-        if (snapped >= 1.2 && snapped <= 12.0 && snapped <= duration * 0.45) {
-            bestSec = snapped;
-            plan.phaseLocked = YES;
-        }
-    }
-    plan.crossfadeSeconds = fmax(1.0, fmin(12.0, bestSec));
-
-    // Pitch-preserving tempo glide bridge when both tracks have compatible tempos (1.5%..12% gap).
-    if (plan.hasNextBPM && !spokenHeavy && diff >= 0.015 && diff <= 0.12) {
-        double ratio = plan.matchedBpmB / bpmA;
-        double mid = sqrt(ratio);
-        plan.glidePeakRate = (float)fmax(0.94, fmin(1.06, mid));
-    }
+    // Round cleanly to whole seconds (matching Spotify's native 1000 ms crossfade step grid)
+    // so Spotify's playback engine applies the overlap reliably without mid-track churn.
+    plan.crossfadeSeconds = fmax(1.0, fmin(12.0, round(bestSec)));
+    plan.phaseLocked = NO;
+    plan.glidePeakRate = 1.0f;
     return plan;
 }
 
-#pragma mark - tempo-glide driver & live state sync
+#pragma mark - live state sync
 
-static dispatch_source_t sg_driverTimer;
 static NSString *sg_driverTrackURI;
 static NSString *sg_driverNextURI;
-static BOOL sg_phaseNotified;
 static void (^sg_onPlanChanged)(void);
-
-static void stopDriver(void) {
-    if (sg_driverTimer) {
-        dispatch_source_cancel(sg_driverTimer);
-        sg_driverTimer = nil;
-    }
-    atomic_store_explicit(&sg_listenActive, false, memory_order_relaxed);
-    SGPlayerSetAutoMixRate(1.0f);
-}
-
-static void driverTick(void) {
-    id state = SGPlayerState();
-    if (!state) { SGPlayerSetAutoMixRate(1.0f); return; }
-
-    SEL pausedSel = NSSelectorFromString(@"isPaused");
-    BOOL paused = [state respondsToSelector:pausedSel] && ((BOOL (*)(id, SEL))objc_msgSend)(state, pausedSel);
-    double pos = currentPositionSeconds(state);
-    double dur = stateDurationSeconds(state);
-    if (paused || pos < 0 || dur <= 10.0) {
-        atomic_store_explicit(&sg_listenActive, false, memory_order_relaxed);
-        SGPlayerSetAutoMixRate(1.0f);
-        return;
-    }
-
-    // Keep the render thread's track-position clock anchored cleanly.
-    storeDoubleAtomic(&sg_anchorMediaBits, CACurrentMediaTime());
-    storeDoubleAtomic(&sg_anchorPosBits, pos);
-    atomic_store_explicit(&sg_listenActive, true, memory_order_relaxed);
-
-    // Notify runtime once live beat phase locks (or live BPM appears when API missed).
-    uint32_t pCount = atomic_load_explicit(&sg_phaseCount, memory_order_relaxed);
-    if (!sg_phaseNotified && pCount >= 6) {
-        sg_phaseNotified = YES;
-        void (^cb)(void) = sg_onPlanChanged;
-        if (cb) dispatch_async(dispatch_get_main_queue(), cb);
-    }
-
-    // Tempo glide: only when user has not changed manual Speed/Pitch.
-    if (SGPlayerSpeed() != 1.0 || SGPlayerPitch() != 0.0f) {
-        SGPlayerSetAutoMixRate(1.0f);
-        return;
-    }
-
-    SGAutoMixBeatPlan plan = SGAutoMixBeatPlanForState(state, SGAutoMixBlendSeconds());
-    if (!plan.valid || fabsf(plan.glidePeakRate - 1.0f) < 0.005f) {
-        SGPlayerSetAutoMixRate(1.0f);
-        return;
-    }
-
-    double fadeStart = dur - plan.crossfadeSeconds;
-    double rampDur = MIN(6.0, MAX(2.5, fadeStart * 0.2));
-    double rampStart = fadeStart - rampDur;
-
-    if (pos >= rampStart && pos < fadeStart) {
-        double u = (pos - rampStart) / rampDur;
-        double ease = 0.5 * (1.0 - cos(M_PI * fmax(0.0, fmin(1.0, u))));
-        float rate = (float)(1.0 + ((double)plan.glidePeakRate - 1.0) * ease);
-        SGPlayerSetAutoMixRate(rate);
-    } else if (pos >= fadeStart && pos <= dur + 0.5) {
-        double u = (pos - fadeStart) / MAX(0.5, plan.crossfadeSeconds);
-        double ease = 0.5 * (1.0 - cos(M_PI * fmax(0.0, fmin(1.0, u))));
-        float rate = (float)((double)plan.glidePeakRate + (1.0 - (double)plan.glidePeakRate) * ease);
-        SGPlayerSetAutoMixRate(rate);
-    } else {
-        SGPlayerSetAutoMixRate(1.0f);
-    }
-}
-
-static void startDriverIfNeeded(void) {
-    if (sg_driverTimer) return;
-    sg_driverTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-    dispatch_source_set_timer(sg_driverTimer, dispatch_time(DISPATCH_TIME_NOW, 0),
-                              (uint64_t)(0.12 * NSEC_PER_SEC), (uint64_t)(0.03 * NSEC_PER_SEC));
-    dispatch_source_set_event_handler(sg_driverTimer, ^{ driverTick(); });
-    dispatch_resume(sg_driverTimer);
-}
 
 void SGAutoMixBeatReset(void) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ SGAutoMixBeatReset(); });
         return;
     }
-    stopDriver();
+    atomic_store_explicit(&sg_listenActive, false, memory_order_relaxed);
+    SGPlayerSetAutoMixRate(1.0f);
     sg_driverTrackURI = nil;
     sg_driverNextURI = nil;
-    sg_phaseNotified = NO;
 }
 
 void SGAutoMixBeatUpdate(id state, BOOL activeSmartBlend, void (^onPlanChanged)(void)) {
@@ -686,6 +583,7 @@ void SGAutoMixBeatUpdate(id state, BOOL activeSmartBlend, void (^onPlanChanged)(
         return;
     }
     sg_onPlanChanged = [onPlanChanged copy];
+    SGPlayerSetAutoMixRate(1.0f);
     if (!activeSmartBlend || !state) {
         SGAutoMixBeatReset();
         return;
@@ -699,8 +597,6 @@ void SGAutoMixBeatUpdate(id state, BOOL activeSmartBlend, void (^onPlanChanged)(
 
     if (![uriA isEqualToString:sg_driverTrackURI]) {
         sg_driverTrackURI = [uriA copy];
-        sg_phaseNotified = NO;
-        SGPlayerSetAutoMixRate(1.0f);
         atomic_fetch_add_explicit(&sg_trackEpoch, 1, memory_order_relaxed);
     }
     sg_driverNextURI = [uriB copy];
@@ -715,16 +611,19 @@ void SGAutoMixBeatUpdate(id state, BOOL activeSmartBlend, void (^onPlanChanged)(
         storeDoubleAtomic(&sg_anchorMediaBits, CACurrentMediaTime());
         storeDoubleAtomic(&sg_anchorPosBits, pos);
     }
+    // Only listen passively when BPM is missing from API cache (zero overhead when cached).
+    atomic_store_explicit(&sg_listenActive, featA == nil, memory_order_relaxed);
 
     prefetchTracks(state, ^{
         NSString *curID = spotifyTrackID(sg_driverTrackURI);
         SGAutoMixFeatures *updatedA = curID ? sg_cache[curID] : nil;
-        if (updatedA) storeDoubleAtomic(&sg_knownBpmBits, updatedA.bpm);
-        if (sg_onPlanChanged) sg_onPlanChanged();
+        if (updatedA) {
+            storeDoubleAtomic(&sg_knownBpmBits, updatedA.bpm);
+            atomic_store_explicit(&sg_listenActive, false, memory_order_relaxed);
+        }
+        void (^cb)(void) = sg_onPlanChanged;
+        if (cb) dispatch_async(dispatch_get_main_queue(), cb);
     });
-
-    startDriverIfNeeded();
-    driverTick();
 }
 
 NSArray<NSString *> *SGAutoMixBeatDetailLines(id state, NSInteger userBlendSeconds) {
