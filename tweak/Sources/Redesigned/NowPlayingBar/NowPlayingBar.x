@@ -269,7 +269,11 @@ static void restyleCardContent(UIView *card) {
             u.clipsToBounds = YES;
             outer = u;
         }
-        sg_cardArtwork = outer;
+        // Only record the leading-side artwork view (never let right-side circular buttons like Liked ✓ overwrite it).
+        CGRect inCard = [card convertRect:outer.bounds fromView:outer];
+        if (inCard.origin.x >= -2 && inCard.origin.x < 40 && ![outer isKindOfClass:UIControl.class]) {
+            sg_cardArtwork = outer;
+        }
     });
     ensureMiniProgress(card);
 }
@@ -376,10 +380,15 @@ static void togglePlayback(void);
     _cover.layer.cornerRadius = rounded ? MIN(9, side * 0.22) : side / 2;
     _cover.layer.cornerCurve = kCACornerCurveContinuous;
     CGFloat toggleWidth = MIN(kToggleWidth, bounds.size.width / 3);
-    _toggle.frame = CGRectMake(bounds.size.width - toggleWidth - 6, 0, toggleWidth, bounds.size.height);
+    CGFloat toggleRightInset = 6 + 2 * expandT; // 6pt docked, 8pt expanded (matches Spotify's real play button cx 1:1)
+    _toggle.bounds = CGRectMake(0, 0, toggleWidth, bounds.size.height);
+    _toggle.center = CGPointMake(bounds.size.width - toggleRightInset - toggleWidth / 2, bounds.size.height / 2);
+    CGFloat toggleScale = 0.86 + 0.14 * expandT; // smoothly scales from compact 17.2pt docked -> full 20pt expanded
+    _toggle.transform = CGAffineTransformMakeScale(toggleScale, toggleScale);
     CGFloat dockedLeft = CGRectGetMaxX(_cover.frame) + kPillGap;
     CGFloat left = dockedLeft + (sg_cardTextLeft - dockedLeft) * expandT;
-    CGFloat textWidth = MAX(0, CGRectGetMinX(_toggle.frame) - kPillGap - left);
+    CGFloat toggleMinX = bounds.size.width - toggleRightInset - toggleWidth;
+    CGFloat textWidth = MAX(0, toggleMinX - kPillGap - left);
     if (sg_cardTitleFont && ![_title.font isEqual:sg_cardTitleFont]) _title.font = sg_cardTitleFont;
     if (sg_cardArtistFont && ![_artist.font isEqual:sg_cardArtistFont]) _artist.font = sg_cardArtistFont;
     if (_artist.text.length) {
@@ -458,9 +467,31 @@ static const CGFloat kMarqueeSpeed = 32, kMarqueePause = 1.4, kMarqueeFade = 18;
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
+static UIImage *bluetoothGlyphImage(UIColor *color) {
+    CGSize size = CGSizeMake(10, 12);
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        UIBezierPath *p = [UIBezierPath bezierPath];
+        p.lineWidth = 1.25;
+        p.lineCapStyle = kCGLineCapRound;
+        p.lineJoinStyle = kCGLineJoinRound;
+        // Classic geometric Bluetooth rune matching Spotify's Connect device subtitle icon.
+        [p moveToPoint:CGPointMake(2.0, 3.4)];
+        [p addLineToPoint:CGPointMake(8.0, 8.6)];
+        [p addLineToPoint:CGPointMake(5.0, 11.0)];
+        [p addLineToPoint:CGPointMake(5.0, 1.0)];
+        [p addLineToPoint:CGPointMake(8.0, 3.4)];
+        [p addLineToPoint:CGPointMake(2.0, 8.6)];
+        [(color ?: SGRAccent()) setStroke];
+        [p stroke];
+    }];
+}
+
 - (void)setPaused:(BOOL)paused {
     _paused = paused;
-    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold];
+    // 20pt matches Spotify's expanded play/pause glyph 1:1; layoutSubviews scales it to 0.86x (~17.2pt) while docked.
+    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
     UIImage *glyph = [UIImage systemImageNamed:paused ? @"play.fill" : @"pause.fill" withConfiguration:config];
     if (_toggle.currentImage != glyph) [_toggle setImage:glyph forState:UIControlStateNormal];
     _toggle.accessibilityLabel = paused ? @"Play" : @"Pause";
@@ -474,10 +505,11 @@ static const CGFloat kMarqueeSpeed = 32, kMarqueePause = 1.4, kMarqueeFade = 18;
     if (![renderKey isEqualToString:_renderKey]) {
         _renderKey = renderKey;
         UIFont *titleFont = sg_cardTitleFont ?: _title.font;
+        UIFont *subFont = sg_cardArtistFont ?: _artist.font;
         UIColor *muted = [UIColor colorWithWhite:1 alpha:0.68];
         if (deviceText.length) {
             // Bluetooth / Spotify Connect active: mirror Spotify's exact 2-line card layout so
-            // Line 1 ("Title • Artist") and Line 2 (green device name) morph 1:1 with zero jump.
+            // Line 1 ("Title • Artist") and Line 2 ("ᛒ DeviceName") morph 1:1 with zero jump.
             NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:titleText
                 attributes:@{NSFontAttributeName: titleFont, NSForegroundColorAttributeName: UIColor.whiteColor}];
             if (artistText.length) {
@@ -485,12 +517,20 @@ static const CGFloat kMarqueeSpeed = 32, kMarqueePause = 1.4, kMarqueeFade = 18;
                     attributes:@{NSFontAttributeName: titleFont, NSForegroundColorAttributeName: muted}]];
             }
             _title.attributedText = attr;
-            _artist.text = deviceText;
-            _artist.textColor = sg_cardDeviceColor ?: SGRAccent();
+
+            UIColor *devColor = sg_cardDeviceColor ?: SGRAccent();
+            NSTextAttachment *bt = [NSTextAttachment new];
+            bt.image = bluetoothGlyphImage(devColor);
+            bt.bounds = CGRectMake(0, -1.8, 10, 12);
+            NSMutableAttributedString *devAttr = [[NSMutableAttributedString alloc] initWithAttributedString:[NSAttributedString attributedStringWithAttachment:bt]];
+            [devAttr appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"  %@", deviceText]
+                attributes:@{NSFontAttributeName: subFont, NSForegroundColorAttributeName: devColor}]];
+            _artist.attributedText = devAttr;
         } else {
             _title.attributedText = nil;
             _title.text = titleText;
             _title.textColor = UIColor.whiteColor;
+            _artist.attributedText = nil;
             _artist.text = artistText;
             _artist.textColor = muted;
         }
@@ -675,12 +715,30 @@ static UIColor *resolvedBrightColor(UILabel *label) {
 static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot) {
     if (!glass || glass.bounds.size.width < 100) return;
     sg_cardRefWidth = glass.bounds.size.width;
+    BOOL gotArtwork = NO;
     if (sg_cardArtwork && sg_cardArtwork.window) {
         CGRect art = [glass convertRect:sg_cardArtwork.bounds fromView:sg_cardArtwork];
         if (art.size.width >= 28 && art.size.width <= 52 && art.origin.x >= 0 && art.origin.x <= 24) {
             sg_cardCoverX = art.origin.x;
             sg_cardCoverY = art.origin.y;
             sg_cardCoverSide = art.size.width;
+            gotArtwork = YES;
+        }
+    }
+    if (!gotArtwork && cardRoot) {
+        __block CGRect bestArt = CGRectNull;
+        SGForEachView(cardRoot, ^(UIView *v) {
+            if (!CGRectIsNull(bestArt) || ![v isKindOfClass:UIImageView.class] || !((UIImageView *)v).image) return;
+            CGRect r = [glass convertRect:v.bounds fromView:v];
+            if (r.size.width >= 32 && r.size.width <= 52 && fabs(r.size.width - r.size.height) < 2
+                && r.origin.x >= 0 && r.origin.x <= 24) {
+                bestArt = r;
+            }
+        });
+        if (!CGRectIsNull(bestArt)) {
+            sg_cardCoverX = bestArt.origin.x;
+            sg_cardCoverY = bestArt.origin.y;
+            sg_cardCoverSide = bestArt.size.width;
         }
     }
     if (cardRoot) {
@@ -819,11 +877,11 @@ static void applyDock(BOOL animated) {
     sg_dockAnimating = YES;
     [CATransaction flush];
 
-    // Physical Apple Music Liquid Glass spring (ζ ≈ 0.726, silky ~2.5pt elastic settle) staggered by 25ms
-    // behind the dock bar so the dock clears/opens first and the mini player follows like real liquid choreography!
+    // Snappy near-critically-damped Apple Music Liquid Glass spring (ζ ≈ 0.854, 99.8% settled at 0.275s)
+    // staggered by 15ms behind the dock bar so both arrive and hand off in unison with zero cooldown!
     UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithMass:1.0
-                                                                            stiffness:240.0
-                                                                              damping:22.5
+                                                                            stiffness:340.0
+                                                                              damping:31.5
                                                                       initialVelocity:CGVectorMake(0, 0)];
     UIViewPropertyAnimator *morph = [[UIViewPropertyAnimator alloc] initWithDuration:0 timingParameters:spring];
     [morph addAnimations:^{
@@ -839,14 +897,25 @@ static void applyDock(BOOL animated) {
         }
     }];
 
-    // On expand, `mini` animates all the way to `card` (exact cover & text match) and `settle()` in `morph`
-    // completion performs the atomic 1-frame handoff to `view` at 0 velocity — zero jump, zero flash!
+    if (!docked) {
+        // At 0.29s (0.275s into spring after 15ms stagger), mini is within 0.2% (<0.3pt) of `card`:
+        // perform immediate atomic 1-frame handoff in sync with the dock bar (zero cooldown, zero jump, zero flash!).
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.29 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (generation != sg_dockAnimGeneration) return;
+            sg_dockAnimGeneration++;
+            stopDockAnimator(sg_dockAnimator);
+            sg_dockAnimator = nil;
+            sg_dockAnimating = NO;
+            [UIView performWithoutAnimation:settle];
+        });
+    }
+
     sg_dockAnimator = morph;
     if (wasAnimating) {
         // Mid-flight reversal starts immediately with zero stagger so direction flips feel instantaneous.
         [morph startAnimation];
     } else {
-        [morph startAnimationAfterDelay:0.025];
+        [morph startAnimationAfterDelay:0.015];
     }
 }
 

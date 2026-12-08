@@ -281,8 +281,8 @@ static void forwardTap(UIView *item) {
 #pragma mark - the two round buttons
 
 static const CGFloat kDockSize = 48, kDockGap = 8, kDockContainerTopPad = 120;
-// Physical Apple Music iOS 26 Liquid Glass spring (ζ ≈ 0.747, ~3% silky organic elastic settle).
-static const CGFloat kDockSpringMass = 1.0, kDockSpringStiffness = 280.0, kDockSpringDampingVal = 25.0;
+// Snappy near-critically-damped Apple Music Liquid Glass spring (ζ ≈ 0.856, 99.5% settled by 0.25s, zero long tail).
+static const CGFloat kDockSpringMass = 1.0, kDockSpringStiffness = 360.0, kDockSpringDampingVal = 32.5;
 static UIViewPropertyAnimator *sg_barAnimator;
 static BOOL sg_barAnimating;
 static NSUInteger sg_barAnimGeneration;
@@ -728,15 +728,15 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         }
     }];
 
-    // Subtle organic mid-flight breath on the gliding side icons (1.0 -> 1.07 -> 1.0) so they feel weightless & alive.
+    // Subtle organic mid-flight breath on the gliding side icons (1.0 -> 1.07 -> 1.0), completing before 0.28s handoff.
     for (NSUInteger i = 0; i < 2; i++) {
         if (i == 1 && !hasRight) continue;
         UIImageView *g = travel[i];
-        [UIView animateWithDuration:0.13 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+        [UIView animateWithDuration:0.10 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
             g.transform = CGAffineTransformMakeScale(1.07, 1.07);
         } completion:^(BOOL finished) {
             if (generation != sg_barAnimGeneration) return;
-            [UIView animateWithDuration:0.22 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0
+            [UIView animateWithDuration:0.16 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0
                                 options:UIViewAnimationOptionAllowUserInteraction animations:^{
                 g.transform = CGAffineTransformIdentity;
             } completion:nil];
@@ -750,23 +750,31 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         if (hasRight) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.03 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (generation != sg_barAnimGeneration) return;
-                [UIView animateWithDuration:0.12 delay:0 options:curveOpt animations:^{
+                [UIView animateWithDuration:0.11 delay:0 options:curveOpt animations:^{
                     buttons[1].alpha = 1;
                 } completion:nil];
             });
         }
     } else {
         // Right droplet merges into buttons[0] inside UIGlassContainerEffect while expanding.
-        // `buttons[0]` and `travel` stay live through the entire spring settle, then `settle()` in
-        // `morph` completion performs an atomic 1-frame handoff to `bar` at 0 velocity (zero jump, zero flash!).
         if (hasRight) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.03 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (generation != sg_barAnimGeneration) return;
-                [UIView animateWithDuration:0.12 delay:0 options:curveOpt animations:^{
+                [UIView animateWithDuration:0.10 delay:0 options:curveOpt animations:^{
                     buttons[1].alpha = 0;
                 } completion:nil];
             });
         }
+        // At 0.28s the ζ=0.856 spring is within 0.3% (<0.7pt) of `fullPill`: perform an immediate atomic 1-frame
+        // handoff to `bar` so all tab icons & labels appear the instant the pill opens (zero 400ms cooldown, zero flash!).
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.28 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (generation != sg_barAnimGeneration) return;
+            sg_barAnimGeneration++;
+            stopBarAnimator(sg_barAnimator);
+            sg_barAnimator = nil;
+            sg_barAnimating = NO;
+            [UIView performWithoutAnimation:settle];
+        });
     }
 
     sg_barAnimator = morph;
