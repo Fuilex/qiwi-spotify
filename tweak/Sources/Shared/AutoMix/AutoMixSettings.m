@@ -28,11 +28,11 @@ static NSString *configLines(void) {
 }
 
 UIViewController *SGAutoMixSettingsPage(void) {
-    SGModRow *enabled = SGOptionRow(@"AutoMix", @"Spotify transitions with a crossfade fallback", SGKeyAutoMix);
+    SGModRow *enabled = SGOptionRow(@"AutoMix", @"Beat-matched transitions (works on Free & Premium)", SGKeyAutoMix);
     enabled.changed = ^(BOOL on) { SGAutoMixSettingsChanged(); };
     SGModRow *style = SGChoiceRow(@"Style", nil, SGKeyAutoMixStyle, @[@"Smart blend", @"Crossfade"], 0);
-    style.choiceNotes = @[@"Use Spotify's transition plan when available, with crossfade for other songs.",
-                          @"Use the selected crossfade duration."];
+    style.choiceNotes = @[@"Uses Spotify's transition plan or on-device BPM/harmonic beat-matching with pitch-preserved tempo glide.",
+                          @"Use the selected fixed crossfade duration."];
     style.waitsOn = SGKeyAutoMix;
     style.chosen = ^(NSInteger index) { SGAutoMixSettingsChanged(); };
     SGModRow *length = SGSliderRow(@"Crossfade length", @"Also used when no Spotify transition is available",

@@ -1,4 +1,5 @@
 #import "AutoMix.h"
+#import "AutoMixBeat.h"
 #import "Core/SGPrefs.h"
 #import "Core/SGLog.h"
 #import "Shared/Lyrics/Lyrics.h"
@@ -111,6 +112,7 @@ static BOOL eligibleState(id state) {
 static void apply(void) {
     if (sg_writing) return;
     if (!SGAutoMixEnabled()) {
+        SGAutoMixBeatReset();
         restorePreferences();
         setStatus(@"Off · Spotify's playback settings");
         return;
@@ -118,8 +120,9 @@ static void apply(void) {
     if (!sg_player) sg_player = SGKaraokePlayer();
     id latestState = SGPlayerState() ?: get(sg_player, @"state");
     if (latestState) sg_state = latestState;
-    if (!sg_state) { setStatus(@"Waiting for Spotify's player"); return; }
+    if (!sg_state) { SGAutoMixBeatReset(); setStatus(@"Waiting for Spotify's player"); return; }
     if (!eligibleState(sg_state)) {
+        SGAutoMixBeatReset();
         restorePreferences();
         setStatus(@"Spotify's settings · outside selected music contexts");
         return;
@@ -128,8 +131,21 @@ static void apply(void) {
     id track = get(sg_state, @"track");
     BOOL planned = SGAutoMixHasTransition(metadata(track));
     BOOL beat = SGAutoMixUsesBeatMatching();
+    BOOL clientBeat = beat && !planned;
+    SGAutoMixBeatPlan beatPlan = {0};
+    if (clientBeat) {
+        SGAutoMixBeatUpdate(sg_state, YES, ^{ apply(); });
+        beatPlan = SGAutoMixBeatPlanForState(sg_state, SGAutoMixBlendSeconds());
+    } else {
+        SGAutoMixBeatReset();
+    }
     BOOL fade = !beat || !planned;
-    NSInteger time = fade ? SGAutoMixBlendSeconds() * 1000 : 0;
+    NSInteger time = 0;
+    if (fade) {
+        time = (clientBeat && beatPlan.valid)
+            ? (NSInteger)llround(beatPlan.crossfadeSeconds * 1000.0)
+            : SGAutoMixBlendSeconds() * 1000;
+    }
     NSString *signature = [NSString stringWithFormat:@"%d:%d:%ld", beat, fade, (long)time];
     if (![signature isEqualToString:sg_applied]) {
         if (!snapshot()) {
@@ -140,8 +156,21 @@ static void apply(void) {
         if (!writePreferences(beat, fade, time)) { setStatus(@"Spotify's playback preferences unavailable"); return; }
         sg_applied = signature;
     }
-    if (beat && planned) setStatus(@"Next transition · Spotify plan");
-    else setStatus([NSString stringWithFormat:beat ? @"Next transition · %ld s crossfade (no Spotify plan)" : @"Next transition · %ld s crossfade", (long)SGAutoMixBlendSeconds()]);
+    if (beat && planned) {
+        setStatus(@"Next transition · Spotify plan");
+    } else if (clientBeat && beatPlan.valid) {
+        if (beatPlan.hasNextBPM) {
+            setStatus([NSString stringWithFormat:@"Beat-match · %.0f→%.0f BPM · %.1f s%@",
+                       beatPlan.bpmA, beatPlan.bpmB, beatPlan.crossfadeSeconds,
+                       beatPlan.harmonic ? @" · harmonic" : @""]);
+        } else {
+            setStatus([NSString stringWithFormat:@"Beat-match · %.0f BPM · %.1f s (%ld %@)",
+                       beatPlan.bpmA, beatPlan.crossfadeSeconds, (long)beatPlan.bars,
+                       beatPlan.bars == 1 ? @"bar" : @"bars"]);
+        }
+    } else {
+        setStatus([NSString stringWithFormat:beat ? @"Next transition · %ld s crossfade (analyzing BPM)" : @"Next transition · %ld s crossfade", (long)SGAutoMixBlendSeconds()]);
+    }
 }
 
 void SGAutoMixPlayerAvailable(id player) {
@@ -233,8 +262,13 @@ void SGAutoMixPlayerStateChanged(id state) {
             [NSNotificationCenter.defaultCenter postNotificationName:SGAutoMixStatusDidChangeNotification object:nil];
         }
         sg_lastTrackURI = [uri copy];
-        sg_lastEngine = SGAutoMixUsesBeatMatching() && SGAutoMixHasTransition(metadata(track)) ?
-            @"Spotify plan selected" : @"crossfade selected";
+        if (SGAutoMixUsesBeatMatching() && SGAutoMixHasTransition(metadata(track))) {
+            sg_lastEngine = @"Spotify plan selected";
+        } else if (SGAutoMixUsesBeatMatching() && SGAutoMixBeatPlanForState(state, SGAutoMixBlendSeconds()).valid) {
+            sg_lastEngine = @"beat-match selected";
+        } else {
+            sg_lastEngine = @"crossfade selected";
+        }
     } else {
         sg_lastTrackURI = nil;
         sg_lastEngine = nil;
@@ -311,7 +345,10 @@ BOOL SGAutoMixMixWindow(double *outStart, double *outEnd, NSString **outNext) {
         }
         if (!isfinite(length) || length <= 0) return NO;
     } else {
-        length = SGAutoMixBlendSeconds();
+        SGAutoMixBeatPlan beatPlan = SGAutoMixUsesBeatMatching()
+            ? SGAutoMixBeatPlanForState(state, SGAutoMixBlendSeconds())
+            : (SGAutoMixBeatPlan){0};
+        length = beatPlan.valid ? beatPlan.crossfadeSeconds : SGAutoMixBlendSeconds();
         if (duration <= length) return NO;
         start = duration - length;
     }
@@ -353,6 +390,10 @@ NSString *SGAutoMixTransitionDetails(void) {
         if ([value isKindOfClass:NSString.class] || [value isKindOfClass:NSNumber.class]) [lines addObject:[NSString stringWithFormat:@"%@: %@", key, value]];
     }
     if (lines.count == before) [lines addObject:@"Spotify has supplied no transition metadata for this song."];
+    if (SGAutoMixUsesBeatMatching()) {
+        [lines addObject:@"\nQiwi beat-matching:"];
+        [lines addObjectsFromArray:SGAutoMixBeatDetailLines(state, SGAutoMixBlendSeconds())];
+    }
     return [lines componentsJoinedByString:@"\n"];
 }
 

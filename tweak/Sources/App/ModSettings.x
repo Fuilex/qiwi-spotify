@@ -509,6 +509,8 @@ static UIColor *planBadgeColor(void) {
 
 static __weak UIView *sg_drawerRoot;
 static char kPlanBadgeLabelKey;
+static char kPendingPlanBadgeKey;
+static BOOL sg_stylingBadge;
 
 static NSString *sidebarBadgeText(void) {
     NSString *text = [NSUserDefaults.standardUserDefaults stringForKey:SGKeySidebarBadgeText];
@@ -516,6 +518,7 @@ static NSString *sidebarBadgeText(void) {
 }
 
 static BOOL isSidebarBadgeText(NSString *text) {
+    if (!text.length || text.length > 32) return NO;
     return [text isEqualToString:@"Spotify Free"] || [text isEqualToString:@"Taurine"]
         || [text isEqualToString:@"Taurus"] || [text isEqualToString:@"Qiwi"]
         || [text isEqualToString:sidebarBadgeText()];
@@ -523,27 +526,55 @@ static BOOL isSidebarBadgeText(NSString *text) {
 
 static BOOL isDrawerBadgeLabel(UILabel *label) {
     for (UIView *view = label; view; view = view.superview) {
-        if (view == sg_drawerRoot ||
-            [NSStringFromClass(view.class) containsString:@"SideDrawerListCollectionView"]) return YES;
+        if (view == sg_drawerRoot) return YES;
+        NSString *name = NSStringFromClass(view.class);
+        if ([name containsString:@"SideDrawer"]) return YES;
     }
     return NO;
 }
 
 static BOOL isPlanBadgeLabel(UILabel *label) {
-    return objc_getAssociatedObject(label, &kPlanBadgeLabelKey) != nil || isSidebarBadgeText(label.text);
+    return objc_getAssociatedObject(label, &kPlanBadgeLabelKey) != nil
+        || isSidebarBadgeText(label.text ?: label.attributedText.string);
+}
+
+static UIColor *planBadgeTextColorFor(UIColor *color) {
+    CGFloat red = 0, green = 0, blue = 0, alpha = 0;
+    [color getRed:&red green:&green blue:&blue alpha:&alpha];
+    return (0.2126 * red + 0.7152 * green + 0.0722 * blue) > 0.55 ? UIColor.blackColor : UIColor.whiteColor;
+}
+
+static NSAttributedString *rewrittenBadgeAttributedString(NSAttributedString *source, NSString *text, UIColor *textColor) {
+    if (!source.length) return nil;
+    NSMutableAttributedString *patched = [source mutableCopy];
+    [patched replaceCharactersInRange:NSMakeRange(0, patched.length) withString:text];
+    if (textColor) {
+        [patched addAttribute:NSForegroundColorAttributeName value:textColor range:NSMakeRange(0, patched.length)];
+    }
+    return patched;
 }
 
 static void stylePlanBadgeLabel(UILabel *label) {
+    if (!label || sg_stylingBadge) return;
+    sg_stylingBadge = YES;
     UIColor *color = planBadgeColor();
-    CGFloat red = 0, green = 0, blue = 0, alpha = 0;
-    [color getRed:&red green:&green blue:&blue alpha:&alpha];
+    UIColor *textColor = planBadgeTextColorFor(color);
     NSString *text = sidebarBadgeText();
-    if (![label.text isEqualToString:text]) label.text = text;
-    label.textColor = (0.2126 * red + 0.7152 * green + 0.0722 * blue) > 0.55 ? UIColor.blackColor : UIColor.whiteColor;
+    BOOL needsTextUpdate = objc_getAssociatedObject(label, &kPlanBadgeLabelKey) == nil
+        || ![label.backgroundColor isEqual:color];
+    if (label.attributedText.length) {
+        if (needsTextUpdate || ![label.attributedText.string isEqualToString:text]) {
+            label.attributedText = rewrittenBadgeAttributedString(label.attributedText, text, textColor);
+        }
+    } else {
+        if (![label.text isEqualToString:text]) label.text = text;
+        label.textColor = textColor;
+    }
     label.backgroundColor = color;
     label.layer.backgroundColor = color.CGColor;
     label.layer.cornerRadius = MIN(8, CGRectGetHeight(label.bounds) / 2);
     label.clipsToBounds = YES;
+    objc_setAssociatedObject(label, &kPendingPlanBadgeKey, nil, OBJC_ASSOCIATION_ASSIGN);
     objc_setAssociatedObject(label, &kPlanBadgeLabelKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     CGRect labelBounds = label.bounds;
@@ -556,6 +587,7 @@ static void stylePlanBadgeLabel(UILabel *label) {
         badge.layer.cornerRadius = MIN(8, CGRectGetHeight(badge.bounds) / 2);
         badge.layer.masksToBounds = YES;
     }
+    sg_stylingBadge = NO;
 }
 
 static void updatePlanBadge(UIView *root) {
@@ -569,16 +601,59 @@ static void updatePlanBadge(UIView *root) {
 
 %hook UILabel
 - (void)setText:(NSString *)text {
+    if (!sg_stylingBadge && isSidebarBadgeText(text)) {
+        if (objc_getAssociatedObject(self, &kPlanBadgeLabelKey) != nil || isDrawerBadgeLabel(self)) {
+            %orig(sidebarBadgeText());
+            stylePlanBadgeLabel(self);
+            return;
+        }
+        if ([text isEqualToString:@"Spotify Free"]) {
+            objc_setAssociatedObject(self, &kPendingPlanBadgeKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
     %orig;
-    if (![text isEqualToString:@"Spotify Free"] && ![text isEqualToString:@"Taurine"] &&
-        ![text isEqualToString:@"Taurus"] && ![text isEqualToString:@"Qiwi"]) return;
-    if (!isDrawerBadgeLabel(self)) return;
-    stylePlanBadgeLabel(self);
+}
+- (void)setAttributedText:(NSAttributedString *)attributedText {
+    NSString *text = attributedText.string;
+    if (!sg_stylingBadge && isSidebarBadgeText(text)) {
+        if (objc_getAssociatedObject(self, &kPlanBadgeLabelKey) != nil || isDrawerBadgeLabel(self)) {
+            UIColor *textColor = planBadgeTextColorFor(planBadgeColor());
+            %orig(rewrittenBadgeAttributedString(attributedText, sidebarBadgeText(), textColor) ?: attributedText);
+            stylePlanBadgeLabel(self);
+            return;
+        }
+        if ([text isEqualToString:@"Spotify Free"]) {
+            objc_setAssociatedObject(self, &kPendingPlanBadgeKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    %orig;
+}
+- (void)didMoveToSuperview {
+    %orig;
+    if (sg_stylingBadge) return;
+    if (!objc_getAssociatedObject(self, &kPendingPlanBadgeKey) && !objc_getAssociatedObject(self, &kPlanBadgeLabelKey)) return;
+    if (isDrawerBadgeLabel(self)) stylePlanBadgeLabel(self);
+}
+- (void)willMoveToWindow:(UIWindow *)newWindow {
+    %orig;
+    if (sg_stylingBadge || !newWindow) return;
+    if (!objc_getAssociatedObject(self, &kPendingPlanBadgeKey) && !objc_getAssociatedObject(self, &kPlanBadgeLabelKey)) return;
+    if (isDrawerBadgeLabel(self)) stylePlanBadgeLabel(self);
 }
 %end
 
-// Keep the drawer's plan badge and the Taurus settings row current as Spotify rebuilds its view.
+// Keep the drawer's plan badge and the Qiwi settings row current before and as Spotify builds its view.
 %hook _TtC23SideDrawer_ListPageImpl18ListViewController
+- (void)viewDidLoad {
+    %orig;
+    sg_drawerRoot = ((UIViewController *)self).view;
+    updatePlanBadge(sg_drawerRoot);
+}
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    sg_drawerRoot = ((UIViewController *)self).view;
+    updatePlanBadge(sg_drawerRoot);
+}
 - (void)viewDidLayoutSubviews {
     %orig;
     sg_drawerRoot = ((UIViewController *)self).view;

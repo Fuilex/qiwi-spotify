@@ -8,6 +8,7 @@ typedef enum {
     SGAudioStageSpeedPitch,
     SGAudioStageEffects,
     SGAudioStageHaptics,
+    SGAudioStageAutoMix,
     SGAudioStageCount
 } SGAudioStage;
 

@@ -12,6 +12,8 @@ extern NSNotificationName const SGSpeedPitchChangedNotification;
 double SGPlayerSpeed(void);
 // Scales Spotify's output, 0...1, for the sleep timer's fade; 1 is normal. Set on the main thread, read on the render thread.
 void SGPlayerSetGain(float gain);
+// Pitch-preserving temporary rate multiplier for AutoMix tempo-matching (1.0 when idle); ignored when the user sets Speed/Pitch.
+void SGPlayerSetAutoMixRate(float rate);
 // Whether speed can apply: Spotify's output was taken over when it wired it.
 BOOL SGPlayerSpeedAllowed(void);
 void SGSetPlayerSpeed(double speed);

@@ -13,8 +13,9 @@ static const double kOffAfter = 1.5;
 #pragma mark - shared between the threads
 
 static float sg_speed = 1, sg_semitones;     // main thread
+static float sg_automixRate = 1;             // main thread, temporary AutoMix tempo glide (1 when idle)
 static BOOL sg_follows;                      // main thread, pitch follows speed as stored
-static atomic_uint sg_speedBits;             // sg_speed for SPTPlayerState, read on any thread
+static atomic_uint sg_speedBits;             // effective playback speed for SPTPlayerState, read on any thread
 static atomic_uint sg_gainBits;              // the output gain, 1 when normal, for the sleep timer's fade
 
 static _Atomic(SGTimePitch *) sg_pull, sg_varispeed, sg_inPlace, sg_chain;
@@ -208,15 +209,20 @@ static void prepareOutput(AudioUnit unit) {
     atomic_store(&sg_engaged, false);
     readFormat(unit);
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (sg_speed != 1 || sg_semitones != 0) apply();
+        if (sg_speed != 1 || sg_semitones != 0 || sg_automixRate != 1) apply();
     });
 }
 
 #pragma mark - engaging the unit
 
-// Pitch follows speed where speed applies, in the chain.
+static float effectiveSpeed(void) {
+    return (sg_speed == 1 && sg_semitones == 0) ? sg_automixRate : sg_speed;
+}
+
+// Pitch follows speed where speed applies, in the chain (never during pitch-preserving AutoMix tempo glide).
 static BOOL following(void) {
-    return sg_follows && tapped();
+    BOOL automixOnly = (sg_speed == 1 && sg_semitones == 0 && sg_automixRate != 1);
+    return !automixOnly && sg_follows && tapped();
 }
 
 // Stops the render thread using a unit, and returns once it no longer is.
@@ -252,7 +258,7 @@ static SGTimePitch *unitForFormat(void) {
         unit = varispeed ? SGTimePitchCreateVarispeed(rate, channels, pullForUnit, NULL)
                          : SGTimePitchCreate(rate, channels, pull ? pullForUnit : NULL, NULL);
         if (unit) {
-            SGTimePitchSetRate(unit, pull ? sg_speed : 1);
+            SGTimePitchSetRate(unit, pull ? effectiveSpeed() : 1);
             SGTimePitchSetSemitones(unit, sg_semitones);
         }
         atomic_store(slot, unit);
@@ -268,7 +274,7 @@ static SGTimePitch *unitForFormat(void) {
 static void report(void) {
     SGTimePitch *unit = atomic_load(tapped() ? &sg_chain : &sg_inPlace);
     if (!unit) return;
-    SGLog(@"redesign speed: %.2fx, %@, %u underruns, %u failures, largest pull %u, %.1f s of input", sg_speed,
+    SGLog(@"redesign speed: %.2fx, %@, %u underruns, %u failures, largest pull %u, %.1f s of input", effectiveSpeed(),
           SGTimePitchIsVarispeed(unit) ? @"pitch following" : [NSString stringWithFormat:@"%+.0f st", sg_semitones],
           SGTimePitchUnderruns(unit), SGTimePitchFailures(unit), SGTimePitchLargestPull(unit),
           SGTimePitchConsumed(unit) / SGTimePitchSampleRate(unit));
@@ -276,12 +282,14 @@ static void report(void) {
 
 // Puts the unit in or takes it out for the current speed and pitch.
 static void apply(void) {
-    BOOL normal = sg_speed == 1 && sg_semitones == 0;
+    float speed = effectiveSpeed();
+    storeFloat(&sg_speedBits, speed);
+    BOOL normal = speed == 1 && sg_semitones == 0;
     static NSUInteger change;
     NSUInteger thisChange = ++change;
     if (normal) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kOffAfter * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (thisChange != change || sg_speed != 1 || sg_semitones != 0 || !atomic_load(&sg_engaged)) return;
+            if (thisChange != change || effectiveSpeed() != 1 || sg_semitones != 0 || !atomic_load(&sg_engaged)) return;
             report();
             disengage();
         });
@@ -292,13 +300,13 @@ static void apply(void) {
         if (!normal && logged++ < 3) SGLog(@"redesign speed: Spotify's output has not started, nothing to change yet");
         return;
     }
-    SGTimePitchSetRate(unit, tapped() ? sg_speed : 1);
+    SGTimePitchSetRate(unit, tapped() ? speed : 1);
     SGTimePitchSetSemitones(unit, sg_semitones);
     if (tapped() && atomic_load(&sg_chain) != unit) {
         // Pitch began or stopped following speed: the other unit takes the chain over, from silence.
         disengage();
         atomic_store(&sg_chain, unit);
-        SGLog(@"redesign speed: the %@ takes over at %.2fx", SGTimePitchIsVarispeed(unit) ? @"varispeed" : @"time and pitch unit", sg_speed);
+        SGLog(@"redesign speed: the %@ takes over at %.2fx", SGTimePitchIsVarispeed(unit) ? @"varispeed" : @"time and pitch unit", speed);
     }
     if (!normal && !atomic_load(&sg_engaged)) {
         disengage();
@@ -325,8 +333,19 @@ BOOL SGPlayerSpeedAllowed(void) {
 void SGSetPlayerSpeed(double speed) {
     if (!tapped()) return;
     sg_speed = (float)speed;
-    storeFloat(&sg_speedBits, sg_speed);
     apply();
+}
+
+void SGPlayerSetAutoMixRate(float rate) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ SGPlayerSetAutoMixRate(rate); });
+        return;
+    }
+    if (!tapped()) { sg_automixRate = 1; return; }
+    float clamped = (!isfinite(rate) || fabsf(rate - 1.0f) < 0.002f) ? 1.0f : fmaxf(0.92f, fminf(1.08f, rate));
+    if (fabsf(clamped - sg_automixRate) < 0.0005f) return;
+    sg_automixRate = clamped;
+    if (sg_speed == 1 && sg_semitones == 0) apply();
 }
 
 void SGPlayerSetGain(float gain) {

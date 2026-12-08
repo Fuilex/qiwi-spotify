@@ -1,5 +1,6 @@
 #import "Core/SGCore.h"
 #import "AutoMix.h"
+#import "AutoMixBeat.h"
 #import "Shared/Player/PlayerState.h"
 
 @interface SGAutoMixWatch : NSObject <SGPlayerStateObserver>
@@ -108,6 +109,7 @@
         return SGAutoMixEnabled() ? SGAutoMixForcedFlagValue(key) : nil;
     };
     SGRegisterFlagForcer(YES, force, force);
+    SGAutoMixBeatInstallAudioStage();
     %init;
     static SGAutoMixWatch *watch;
     watch = [SGAutoMixWatch new];
