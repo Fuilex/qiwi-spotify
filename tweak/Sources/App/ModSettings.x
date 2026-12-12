@@ -115,16 +115,19 @@ static void startWhiteSheen(CAGradientLayer *gradient) {
     _cardGlow.endPoint = CGPointMake(1.0, 1.0);
     [_card.contentView.layer addSublayer:_cardGlow];
 
-    // Minimal frosted emblem badge
+    // Minimal frosted emblem badge (shows custom cropped icon from Gallery if set)
     _emblem = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
     _emblem.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    SGShapeGlass(_emblem, 24, YES);
-    _emblemIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"waveform"
-        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold]]];
-    _emblemIcon.tintColor = UIColor.whiteColor;
-    _emblemIcon.contentMode = UIViewContentModeCenter;
+    SGShapeGlass(_emblem, 14, NO);
+    _emblem.contentView.clipsToBounds = YES;
+    _emblem.contentView.layer.cornerRadius = 14;
+    _emblem.contentView.layer.cornerCurve = kCACornerCurveContinuous;
+    _emblemIcon = [UIImageView new];
     [_emblem.contentView addSubview:_emblemIcon];
     [_card.contentView addSubview:_emblem];
+    [self refreshEmblemIcon];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshEmblemIcon)
+                                               name:SGCustomAppIconDidChangeNotification object:nil];
 
     // Pure white / silver metallic shimmer wordmark (GPU-accelerated, zero rainbow)
     _mastheadTitle = [UILabel new];
@@ -204,8 +207,27 @@ static void startWhiteSheen(CAGradientLayer *gradient) {
     self.navigationItem.titleView = _compactWrap;
 }
 
+- (void)refreshEmblemIcon {
+    UIImage *custom = SGCustomAppIconImage();
+    if (custom) {
+        _emblemIcon.image = custom;
+        _emblemIcon.contentMode = UIViewContentModeScaleAspectFill;
+        _emblemIcon.tintColor = nil;
+    } else {
+        _emblemIcon.image = [UIImage systemImageNamed:@"waveform"
+            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold]];
+        _emblemIcon.tintColor = UIColor.whiteColor;
+        _emblemIcon.contentMode = UIViewContentModeCenter;
+    }
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [self refreshEmblemIcon];
     startWhiteSheen(_titleSheen);
     startWhiteSheen(_compactSheen);
 }
@@ -642,38 +664,7 @@ static void updatePlanBadge(UIView *root) {
 }
 %end
 
-// Keep the drawer's plan badge, Qiwi settings row, and smooth spring entrance current.
-static char kDrawerBadgeSyncedKey;
-
-static void animateDrawerContent(UIViewController *vc, BOOL opening, BOOL animated) {
-    UIView *root = vc.viewIfLoaded;
-    if (!root || !animated || UIAccessibilityIsReduceMotionEnabled()) return;
-    id<UIViewControllerTransitionCoordinator> coord = vc.transitionCoordinator;
-    if (coord && coord.isInteractive) return;
-
-    // Pre-lay out before the first frame so the slide never hitches on row/badge creation.
-    if (opening) [root layoutIfNeeded];
-
-    UIView *target = root.subviews.firstObject ?: root;
-    [target.layer removeAllAnimations];
-    if (opening) {
-        target.transform = CGAffineTransformMakeTranslation(-22, 0);
-        target.alpha = 0.0;
-        UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithMass:1.0 stiffness:320.0 damping:34.0 initialVelocity:CGVectorMake(0, 0)];
-        UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0 timingParameters:spring];
-        [anim addAnimations:^{
-            target.transform = CGAffineTransformIdentity;
-            target.alpha = 1.0;
-        }];
-        [anim startAnimation];
-    } else {
-        [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
-            target.transform = CGAffineTransformMakeTranslation(-16, 0);
-            target.alpha = 0.75;
-        } completion:nil];
-    }
-}
-
+// Keep the drawer's plan badge and the Qiwi settings row current before and as Spotify builds its view.
 %hook _TtC23SideDrawer_ListPageImpl18ListViewController
 - (void)viewDidLoad {
     %orig;
@@ -684,28 +675,11 @@ static void animateDrawerContent(UIViewController *vc, BOOL opening, BOOL animat
     %orig;
     sg_drawerRoot = ((UIViewController *)self).view;
     updatePlanBadge(sg_drawerRoot);
-    objc_setAssociatedObject(sg_drawerRoot, &kDrawerBadgeSyncedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    animateDrawerContent((UIViewController *)self, YES, animated);
-}
-- (void)viewWillDisappear:(BOOL)animated {
-    %orig;
-    animateDrawerContent((UIViewController *)self, NO, animated);
-}
-- (void)viewDidDisappear:(BOOL)animated {
-    %orig;
-    UIView *root = ((UIViewController *)self).viewIfLoaded;
-    UIView *target = root.subviews.firstObject ?: root;
-    target.transform = CGAffineTransformIdentity;
-    target.alpha = 1.0;
-    objc_setAssociatedObject(root, &kDrawerBadgeSyncedKey, nil, OBJC_ASSOCIATION_ASSIGN);
 }
 - (void)viewDidLayoutSubviews {
     %orig;
     sg_drawerRoot = ((UIViewController *)self).view;
-    if (!objc_getAssociatedObject(sg_drawerRoot, &kDrawerBadgeSyncedKey)) {
-        updatePlanBadge(sg_drawerRoot);
-        objc_setAssociatedObject(sg_drawerRoot, &kDrawerBadgeSyncedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+    updatePlanBadge(sg_drawerRoot);
     SGForEachView(sg_drawerRoot, ^(UIView *view) {
         if (![view isKindOfClass:UICollectionView.class] ||
             ![NSStringFromClass(view.class) containsString:@"SideDrawerListCollectionView"]) return;
@@ -720,10 +694,9 @@ static void animateDrawerContent(UIViewController *vc, BOOL opening, BOOL animat
     %orig;
     SGModSettingsRow *row = objc_getAssociatedObject(self, &kRowKey);
     BOOL drawerList = [NSStringFromClass(self.class) containsString:@"SideDrawerListCollectionView"];
-    if (!row && drawerList) {
-        updatePlanBadge(self);
+    if (drawerList) updatePlanBadge(self);
+    if (!row && drawerList)
         row = ensureDrawerRow(self);
-    }
     if (row && row.superview != self) [self addSubview:row];
     if (row) placeRow(self, row);
 }

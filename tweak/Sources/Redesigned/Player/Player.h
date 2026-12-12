@@ -32,6 +32,7 @@ void SGRPlayerApplyBackgroundToField(SGRArtworkField *field, SGRPlayerBackground
 
 void SGRPlayerMenuWatchMoreButton(UIView *button);
 void SGRPlayerHeaderRefreshGlass(BOOL resetEffect);
+void SGRPlayerMixPillRefreshGlass(void);
 
 // The field behind the player, nil until the player has laid out once (PlayerField.x).
 SGRArtworkField *SGRPlayerField(void);

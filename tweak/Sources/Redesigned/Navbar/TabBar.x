@@ -570,13 +570,13 @@ static NSArray<UIImageView *> *middleGlyphs(UIView *stockBar, UIView *host, NSUI
     return glyphs;
 }
 
-// Active-tab translucent selection capsule matching iOS 26 dark UITabBar's real highlight pill
-// (measured RGB 46 over 29 -> white @ 0.08) so handoff to the system bar has zero brightness jump.
+// Active-tab dark selection capsule matching iOS 26 UITabBar's highlight pill (RGB 13 over 29 -> black @ 0.55)
+// so it blooms smoothly with the expanding bar instead of popping in at the end.
 static UIView *selectionPillView(UIView *stockBar, UIView *host) {
     UIView *pill = objc_getAssociatedObject(stockBar, &kSelectionPillKey);
     if (!pill) {
         pill = [UIView new];
-        pill.backgroundColor = [UIColor colorWithWhite:1 alpha:0.08];
+        pill.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
         pill.layer.cornerCurve = kCACornerCurveContinuous;
         pill.userInteractionEnabled = NO;
         pill.hidden = YES;

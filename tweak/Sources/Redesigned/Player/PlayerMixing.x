@@ -57,16 +57,51 @@ static void pillPlace(UIView *parent, CGFloat top) {
                                width, CGRectGetHeight(sg_pill.frame));
 }
 
+static void setPillContentAlpha(CGFloat alpha) {
+    sg_label.alpha = alpha;
+    sg_rail.alpha = alpha;
+    for (int i = 0; i < 4; i++) sg_waveBars[i].alpha = alpha;
+}
+
 static void pillShow(BOOL shown) {
     if (shown == sg_shown) return;
     sg_shown = shown;
-    if (shown) sg_pill.hidden = NO;
+    UIView *shape = SGRGlassCapsuleInside(sg_pill, &kCapsuleKey, sg_pill.bounds.size, NO);
+    if (shown) {
+        sg_pill.hidden = NO;
+        sg_pill.alpha = 1;
+    }
+    // Never fade a UIGlassEffect via parent alpha (breaks iOS 26 backdrop portal);
+    // fade the glass effect itself with SGRShowGlass and the text/bars separately.
     SGRAnimate(SGRMotionFade, ^{
         sg_pill.transform = shown ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.9, 0.9);
-        sg_pill.alpha = shown ? 1 : 0;
+        SGRShowGlass(shape, shown);
+        setPillContentAlpha(shown ? 1 : 0);
     }, shown ? nil : ^(BOOL finished) {
         if (!sg_shown) sg_pill.hidden = YES;
     });
+}
+
+void SGRPlayerMixPillRefreshGlass(void) {
+    if (!sg_pill || !sg_pill.window || !sg_shown || SGRReduceTransparency()) return;
+    if (@available(iOS 26.0, *)) {
+        UIView *shape = objc_getAssociatedObject(sg_pill, &kCapsuleKey);
+        if (![shape isKindOfClass:UIVisualEffectView.class]) return;
+        UIVisualEffectView *vev = (UIVisualEffectView *)shape;
+        [UIView performWithoutAnimation:^{ vev.effect = nil; }];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!sg_pill || !sg_pill.window || !sg_shown) return;
+            UIView *s = SGRGlassCapsuleInside(sg_pill, &kCapsuleKey, sg_pill.bounds.size, NO);
+            if ([s isKindOfClass:UIVisualEffectView.class]) {
+                UIVisualEffectView *v = (UIVisualEffectView *)s;
+                [UIView performWithoutAnimation:^{
+                    v.effect = SGGlassEffect();
+                    SGShapeGlass(v, MIN(sg_pill.bounds.size.width, sg_pill.bounds.size.height) / 2, YES);
+                    [v setNeedsLayout];
+                }];
+            }
+        });
+    }
 }
 
 static void pillTearDown(void) {
@@ -165,7 +200,7 @@ static void pillMount(UIView *parent) {
         sg_pill.accessibilityElementsHidden = YES;
         sg_pill.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
         sg_pill.hidden = YES;   // nothing mixes until a window says so
-        sg_pill.alpha = 0;
+        sg_pill.alpha = 1;
         sg_label = [UILabel new];
         sg_label.font = SGRFont(UIFontTextStyleFootnote, UIFontWeightMedium,
                                 UIContentSizeCategoryAccessibilityExtraExtraExtraLarge);
@@ -187,7 +222,9 @@ static void pillMount(UIView *parent) {
         sg_fill.layer.cornerRadius = kRailHeight / 2;
         [sg_rail addSubview:sg_fill];
         [sg_pill addSubview:sg_rail];
-        SGRGlassCapsuleInside(sg_pill, &kCapsuleKey, CGSizeMake(kMinWidth, pillHeight()), NO);
+        UIView *shape = SGRGlassCapsuleInside(sg_pill, &kCapsuleKey, CGSizeMake(kMinWidth, pillHeight()), NO);
+        SGRShowGlass(shape, NO);
+        setPillContentAlpha(0);
     }
     if (sg_pill.superview != parent) {
         [sg_pill removeFromSuperview];
@@ -239,7 +276,9 @@ void SGRPlayerMixPillRelayout(UIViewController *unit) {
     sg_shown = NO;
     if (sg_pill) {
         sg_pill.hidden = YES;
-        sg_pill.alpha = 0;
+        UIView *shape = objc_getAssociatedObject(sg_pill, &kCapsuleKey);
+        SGRShowGlass(shape, NO);
+        setPillContentAlpha(0);
     }
     %orig;
 }
