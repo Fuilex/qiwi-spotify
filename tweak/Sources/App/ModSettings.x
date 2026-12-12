@@ -642,7 +642,38 @@ static void updatePlanBadge(UIView *root) {
 }
 %end
 
-// Keep the drawer's plan badge and the Qiwi settings row current before and as Spotify builds its view.
+// Keep the drawer's plan badge, Qiwi settings row, and smooth spring entrance current.
+static char kDrawerBadgeSyncedKey;
+
+static void animateDrawerContent(UIViewController *vc, BOOL opening, BOOL animated) {
+    UIView *root = vc.viewIfLoaded;
+    if (!root || !animated || UIAccessibilityIsReduceMotionEnabled()) return;
+    id<UIViewControllerTransitionCoordinator> coord = vc.transitionCoordinator;
+    if (coord && coord.isInteractive) return;
+
+    // Pre-lay out before the first frame so the slide never hitches on row/badge creation.
+    if (opening) [root layoutIfNeeded];
+
+    UIView *target = root.subviews.firstObject ?: root;
+    [target.layer removeAllAnimations];
+    if (opening) {
+        target.transform = CGAffineTransformMakeTranslation(-22, 0);
+        target.alpha = 0.0;
+        UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithMass:1.0 stiffness:320.0 damping:34.0 initialVelocity:CGVectorMake(0, 0)];
+        UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0 timingParameters:spring];
+        [anim addAnimations:^{
+            target.transform = CGAffineTransformIdentity;
+            target.alpha = 1.0;
+        }];
+        [anim startAnimation];
+    } else {
+        [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+            target.transform = CGAffineTransformMakeTranslation(-16, 0);
+            target.alpha = 0.75;
+        } completion:nil];
+    }
+}
+
 %hook _TtC23SideDrawer_ListPageImpl18ListViewController
 - (void)viewDidLoad {
     %orig;
@@ -653,11 +684,28 @@ static void updatePlanBadge(UIView *root) {
     %orig;
     sg_drawerRoot = ((UIViewController *)self).view;
     updatePlanBadge(sg_drawerRoot);
+    objc_setAssociatedObject(sg_drawerRoot, &kDrawerBadgeSyncedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    animateDrawerContent((UIViewController *)self, YES, animated);
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    %orig;
+    animateDrawerContent((UIViewController *)self, NO, animated);
+}
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    UIView *root = ((UIViewController *)self).viewIfLoaded;
+    UIView *target = root.subviews.firstObject ?: root;
+    target.transform = CGAffineTransformIdentity;
+    target.alpha = 1.0;
+    objc_setAssociatedObject(root, &kDrawerBadgeSyncedKey, nil, OBJC_ASSOCIATION_ASSIGN);
 }
 - (void)viewDidLayoutSubviews {
     %orig;
     sg_drawerRoot = ((UIViewController *)self).view;
-    updatePlanBadge(sg_drawerRoot);
+    if (!objc_getAssociatedObject(sg_drawerRoot, &kDrawerBadgeSyncedKey)) {
+        updatePlanBadge(sg_drawerRoot);
+        objc_setAssociatedObject(sg_drawerRoot, &kDrawerBadgeSyncedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     SGForEachView(sg_drawerRoot, ^(UIView *view) {
         if (![view isKindOfClass:UICollectionView.class] ||
             ![NSStringFromClass(view.class) containsString:@"SideDrawerListCollectionView"]) return;
@@ -672,9 +720,10 @@ static void updatePlanBadge(UIView *root) {
     %orig;
     SGModSettingsRow *row = objc_getAssociatedObject(self, &kRowKey);
     BOOL drawerList = [NSStringFromClass(self.class) containsString:@"SideDrawerListCollectionView"];
-    if (drawerList) updatePlanBadge(self);
-    if (!row && drawerList)
+    if (!row && drawerList) {
+        updatePlanBadge(self);
         row = ensureDrawerRow(self);
+    }
     if (row && row.superview != self) [self addSubview:row];
     if (row) placeRow(self, row);
 }
