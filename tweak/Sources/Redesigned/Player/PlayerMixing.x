@@ -48,7 +48,7 @@ static void pillResize(CGFloat width) {
     filled.size.height = kRailHeight;
     filled.size.width = MIN(filled.size.width, sg_rail.bounds.size.width);
     sg_fill.frame = filled;
-    SGRPlayerResilientGlass(sg_pill, &kCapsuleKey, frame.size);
+    SGRGlassCapsuleInside(sg_pill, &kCapsuleKey, frame.size, NO);
 }
 
 static void pillPlace(UIView *parent, CGFloat top) {
@@ -187,7 +187,7 @@ static void pillMount(UIView *parent) {
         sg_fill.layer.cornerRadius = kRailHeight / 2;
         [sg_rail addSubview:sg_fill];
         [sg_pill addSubview:sg_rail];
-        SGRPlayerResilientGlass(sg_pill, &kCapsuleKey, CGSizeMake(kMinWidth, pillHeight()));
+        SGRGlassCapsuleInside(sg_pill, &kCapsuleKey, CGSizeMake(kMinWidth, pillHeight()), NO);
     }
     if (sg_pill.superview != parent) {
         [sg_pill removeFromSuperview];
