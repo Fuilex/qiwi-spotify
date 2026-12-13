@@ -31,6 +31,10 @@ static const CGFloat kMiniArtRadius = 8;
 static const CGFloat kFieldMinAlpha = 0.70;
 static const CGFloat kDimMaxAlpha = 0.40;
 static const CGFloat kControlsShiftY = 40.0;
+static const NSTimeInterval kAppleMusicOpenDuration = 0.46;
+static const NSTimeInterval kAppleMusicCloseDuration = 0.32;
+static const CGFloat kAppleMusicOpenDamping = 0.88;
+static const CGFloat kAppleMusicCloseDamping = 0.92;
 
 static UIImage *sg_cachedBarImage;
 
@@ -118,64 +122,37 @@ static UIView *findHeaderViewIn(UIView *root) {
     return found;
 }
 
-static id<UITimingCurveProvider> timingMatchingOverlay(UIView *overlay, BOOL opening, NSTimeInterval *outDuration, CAAnimation **outRawAnim) {
+static NSTimeInterval overlayRawDuration(UIView *overlay, BOOL opening, CAAnimation **outRawAnim) {
     CAAnimation *anim = [overlay.layer animationForKey:@"position"];
     if (outRawAnim) *outRawAnim = anim;
     if ([anim isKindOfClass:CASpringAnimation.class]) {
         CASpringAnimation *sp = (CASpringAnimation *)anim;
-        if (outDuration) *outDuration = MAX(0.28, sp.settlingDuration > 0 ? sp.settlingDuration : sp.duration);
-        return [[UISpringTimingParameters alloc] initWithMass:MAX(0.1, sp.mass)
-                                                    stiffness:MAX(20.0, sp.stiffness)
-                                                      damping:MAX(2.0, sp.damping)
-                                              initialVelocity:CGVectorMake(0, 0)];
+        NSTimeInterval d = sp.settlingDuration > 0 ? sp.settlingDuration : sp.duration;
+        if (d > 0.08) return d;
     }
-    if ([anim isKindOfClass:CABasicAnimation.class] && anim.duration > 0.05) {
-        if (outDuration) *outDuration = anim.duration;
-        CAMediaTimingFunction *tf = anim.timingFunction;
-        if (tf) {
-            float c1[2] = {0.22f, 1.0f}, c2[2] = {0.36f, 1.0f};
-            [tf getControlPointAtIndex:1 values:c1];
-            [tf getControlPointAtIndex:2 values:c2];
-            return [[UICubicTimingParameters alloc] initWithControlPoint1:CGPointMake(c1[0], c1[1])
-                                                            controlPoint2:CGPointMake(c2[0], c2[1])];
-        }
-        return [[UICubicTimingParameters alloc] initWithAnimationCurve:UIViewAnimationCurveEaseOut];
+    if ([anim isKindOfClass:CABasicAnimation.class] && anim.duration > 0.08) {
+        return anim.duration;
     }
-    if (outDuration) *outDuration = opening ? 0.44 : 0.32;
-    return [[UISpringTimingParameters alloc] initWithMass:1.0
-                                                stiffness:opening ? 250.0 : 350.0
-                                                  damping:opening ? 29.0 : 34.0
-                                          initialVelocity:CGVectorMake(0, 0)];
+    return opening ? kAppleMusicOpenDuration : kAppleMusicCloseDuration;
 }
 
-static CAPropertyAnimation *makeMatchingLayerAnim(NSString *keyPath, id fromVal, id toVal, CAAnimation *rawOverlayAnim, NSTimeInterval fallbackDur, BOOL opening) {
-    if ([rawOverlayAnim isKindOfClass:CASpringAnimation.class]) {
-        CASpringAnimation *src = (CASpringAnimation *)rawOverlayAnim;
-        CASpringAnimation *a = [CASpringAnimation animationWithKeyPath:keyPath];
-        a.mass = MAX(0.1, src.mass);
-        a.stiffness = MAX(20.0, src.stiffness);
-        a.damping = MAX(2.0, src.damping);
-        a.initialVelocity = 0.0;
-        a.fromValue = fromVal;
-        a.toValue = toVal;
-        a.duration = MAX(0.28, a.settlingDuration);
-        return a;
-    }
-    if ([rawOverlayAnim isKindOfClass:CABasicAnimation.class] && rawOverlayAnim.duration > 0.05) {
-        CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:keyPath];
-        a.fromValue = fromVal;
-        a.toValue = toVal;
-        a.duration = rawOverlayAnim.duration;
-        a.timingFunction = rawOverlayAnim.timingFunction ?: [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-        return a;
-    }
+static id<UITimingCurveProvider> appleMusicSpring(BOOL opening) {
+    return [[UISpringTimingParameters alloc] initWithDampingRatio:opening ? kAppleMusicOpenDamping : kAppleMusicCloseDamping
+                                                  initialVelocity:CGVectorMake(0, 0)];
+}
+
+static CAPropertyAnimation *makeAppleMusicLayerAnim(NSString *keyPath, id fromVal, id toVal, NSTimeInterval dur, BOOL opening) {
+    // Match UISpringTimingParameters(dampingRatio) settling over `dur` on the GPU Render Server.
+    double zeta = opening ? kAppleMusicOpenDamping : kAppleMusicCloseDamping;
+    double omega = (opening ? 8.2 : 9.4) / MAX(0.18, dur);
     CASpringAnimation *a = [CASpringAnimation animationWithKeyPath:keyPath];
     a.mass = 1.0;
-    a.stiffness = opening ? 250.0 : 350.0;
-    a.damping = opening ? 29.0 : 34.0;
+    a.stiffness = omega * omega;
+    a.damping = 2.0 * zeta * omega;
+    a.initialVelocity = 0.0;
     a.fromValue = fromVal;
     a.toValue = toVal;
-    a.duration = MAX(fallbackDur, a.settlingDuration);
+    a.duration = MAX(dur, a.settlingDuration);
     return a;
 }
 
@@ -387,7 +364,7 @@ static char kBottomStackFindKey;
 
 #pragma mark - Single Unified 120 FPS GPU Animator (Tap Open & Tap Close)
 
-- (void)animateMaskLayerFrom:(CGRect)fromRect to:(CGRect)toRect fromR:(CGFloat)fromR toR:(CGFloat)toR rawAnim:(CAAnimation *)rawAnim dur:(NSTimeInterval)dur {
+- (void)animateMaskLayerFrom:(CGRect)fromRect to:(CGRect)toRect fromR:(CGFloat)fromR toR:(CGFloat)toR dur:(NSTimeInterval)dur {
     CALayer *ml = _maskView.layer;
     CGRect fromBounds = CGRectMake(0, 0, fromRect.size.width, fromRect.size.height);
     CGRect toBounds = CGRectMake(0, 0, toRect.size.width, toRect.size.height);
@@ -401,12 +378,12 @@ static char kBottomStackFindKey;
     ml.cornerRadius = toR;
     [CATransaction commit];
 
-    [ml addAnimation:makeMatchingLayerAnim(@"bounds", [NSValue valueWithCGRect:fromBounds], [NSValue valueWithCGRect:toBounds], rawAnim, dur, _opening) forKey:@"sgr_mask_b"];
-    [ml addAnimation:makeMatchingLayerAnim(@"position", [NSValue valueWithCGPoint:fromPos], [NSValue valueWithCGPoint:toPos], rawAnim, dur, _opening) forKey:@"sgr_mask_p"];
-    [ml addAnimation:makeMatchingLayerAnim(@"cornerRadius", @(fromR), @(toR), rawAnim, dur, _opening) forKey:@"sgr_mask_r"];
+    [ml addAnimation:makeAppleMusicLayerAnim(@"bounds", [NSValue valueWithCGRect:fromBounds], [NSValue valueWithCGRect:toBounds], dur, _opening) forKey:@"sgr_mask_b"];
+    [ml addAnimation:makeAppleMusicLayerAnim(@"position", [NSValue valueWithCGPoint:fromPos], [NSValue valueWithCGPoint:toPos], dur, _opening) forKey:@"sgr_mask_p"];
+    [ml addAnimation:makeAppleMusicLayerAnim(@"cornerRadius", @(fromR), @(toR), dur, _opening) forKey:@"sgr_mask_r"];
 }
 
-- (void)startGPUTransitionWithCompletion:(void (^)(void))onComplete {
+- (void)startGPUTransitionWithLocalDuration:(NSTimeInterval)dur completion:(void (^)(void))onComplete {
     UIView *container = _container, *overlay = _overlay;
     if (!container || !overlay) {
         if (onComplete) onComplete();
@@ -417,9 +394,7 @@ static char kBottomStackFindKey;
     CGRect full = container.bounds;
     CGFloat endRadius = screenRadius();
     CGFloat fullArtRadius = SGRRadiusArtwork * SGRPlayerCoverScale();
-    NSTimeInterval dur = _opening ? 0.44 : 0.32;
-    CAAnimation *rawAnim = nil;
-    id<UITimingCurveProvider> timing = timingMatchingOverlay(overlay, _opening, &dur, &rawAnim);
+    id<UITimingCurveProvider> timing = appleMusicSpring(_opening);
 
     if (_opening) {
         // Initial Frame-0 state (progress = 0): zero flash, controls shifted down 40 pt & hidden.
@@ -434,9 +409,9 @@ static char kBottomStackFindKey;
         }];
 
         CGRect startMask = CGRectMake(_card.origin.x, 0, _card.size.width, _card.size.height);
-        [self animateMaskLayerFrom:startMask to:full fromR:_cardRadius toR:endRadius rawAnim:rawAnim dur:dur];
+        [self animateMaskLayerFrom:startMask to:full fromR:_cardRadius toR:endRadius dur:dur];
 
-        // ONE single unified animator driven by ONE progress (0 -> 1), zero separate delays or timers.
+        // ONE single unified Apple Music spring animator driven by ONE progress (0 -> 1).
         UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:dur timingParameters:timing];
         [anim addAnimations:^{
             self->_dimView.alpha = kDimMaxAlpha;
@@ -484,14 +459,14 @@ static char kBottomStackFindKey;
         [anim startAnimation];
 
         if (_coverWrap) {
-            CAPropertyAnimation *shadowIn = makeMatchingLayerAnim(@"shadowOpacity", @(0.0f), @(0.28f), rawAnim, dur, YES);
+            CAPropertyAnimation *shadowIn = makeAppleMusicLayerAnim(@"shadowOpacity", @(0.0f), @(0.28f), dur, YES);
             _coverWrap.layer.shadowOpacity = 0.28f;
             [_coverWrap.layer addAnimation:shadowIn forKey:@"sgr_shadow"];
         }
     } else {
-        // Close (progress 1 -> 0): exact symmetric mirror inside ONE single unified animator.
+        // Close (progress 1 -> 0): exact symmetric mirror inside ONE single unified Apple Music spring animator.
         CGRect endMask = CGRectMake(_card.origin.x, 0, _card.size.width, _card.size.height);
-        [self animateMaskLayerFrom:full to:endMask fromR:endRadius toR:_cardRadius rawAnim:rawAnim dur:dur];
+        [self animateMaskLayerFrom:full to:endMask fromR:endRadius toR:_cardRadius dur:dur];
 
         CGAffineTransform endArt = (_coverWrap && _cover) ? rectToRectTransform(_coverRestRect, _barArtwork) : CGAffineTransformIdentity;
 
@@ -538,7 +513,7 @@ static char kBottomStackFindKey;
         [anim startAnimation];
 
         if (_coverWrap) {
-            CAPropertyAnimation *shadowOut = makeMatchingLayerAnim(@"shadowOpacity", @(_coverWrap.layer.shadowOpacity), @(0.0f), rawAnim, dur, NO);
+            CAPropertyAnimation *shadowOut = makeAppleMusicLayerAnim(@"shadowOpacity", @(_coverWrap.layer.shadowOpacity), @(0.0f), dur, NO);
             _coverWrap.layer.shadowOpacity = 0.0f;
             [_coverWrap.layer addAnimation:shadowOut forKey:@"sgr_shadow"];
         }
@@ -725,9 +700,9 @@ static const float kCloseSpeed = 1.45;
 @property (nonatomic) BOOL closing, wasInteractive, gpuMode;
 @end
 
-static void runFaster(CALayer *layer) {
+static void setLayerSpeed(CALayer *layer, float speed) {
     CFTimeInterval now = CACurrentMediaTime(), local = [layer convertTime:now fromLayer:nil];
-    layer.speed = kCloseSpeed;
+    layer.speed = speed;
     layer.beginTime = layer.superlayer ? [layer.superlayer convertTime:now fromLayer:nil] : now;
     layer.timeOffset = local;
 }
@@ -749,7 +724,7 @@ static SGRMorphFollower *sg_activeFollower;
     [self.morph apply:rest > 0 ? MIN(1, MAX(0, 1 - y / rest)) : 1];
 
     if (self.closing && self.wasInteractive && !interactive && !self.sped && y > rest * 0.22) {
-        runFaster(container.layer);
+        setLayerSpeed(container.layer, kCloseSpeed);
         self.sped = YES;
     }
     self.wasInteractive = interactive;
@@ -825,11 +800,18 @@ static void followTransition(id transition, id<UIViewControllerContextTransition
 
     if (!context.isInteractive) {
         follower.gpuMode = YES;
-        if (follower.closing) {
-            runFaster(container.layer);
+        // Pace container.layer uniformly so Spotify's rushed ~0.26s slide stretches to Apple Music's
+        // velvety 0.46s open (and 0.32s crisp close) while our single animator stays in exact 120Hz lockstep.
+        NSTimeInterval rawDur = overlayRawDuration(overlay, opening, NULL);
+        NSTimeInterval targetWallDur = opening ? kAppleMusicOpenDuration : kAppleMusicCloseDuration;
+        float speed = (float)(rawDur / targetWallDur);
+        if (opening) speed = MAX(0.55f, MIN(1.0f, speed));
+        else speed = MAX(0.75f, MIN(kCloseSpeed, speed));
+        if (fabsf(speed - 1.0f) > 0.04f) {
+            setLayerSpeed(container.layer, speed);
             follower.sped = YES;
         }
-        [morph startGPUTransitionWithCompletion:^{
+        [morph startGPUTransitionWithLocalDuration:rawDur completion:^{
             [follower finishWithReset:NO];
         }];
     } else {
