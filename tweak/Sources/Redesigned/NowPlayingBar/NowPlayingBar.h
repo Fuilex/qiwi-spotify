@@ -12,6 +12,8 @@ NSArray<SGModRow *> *SGRNowPlayingBarRows(void);   // the Mini player section on
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius);
 // The artwork on that card in `host`'s coordinates; CGRectNull when none was found.
 CGRect SGRNowPlayingArtworkFrameIn(UIView *host);
+// Transparent-background snapshot of the mini-player's live text & buttons (without glass or artwork).
+UIImage *SGRNowPlayingBarContentSnapshot(void);
 void SGRNowPlayingBarRefresh(void);
 
 // Docks the card into one row with the tab bar's two round buttons (TabBar.x, TabBarMinimize.x). The card is not

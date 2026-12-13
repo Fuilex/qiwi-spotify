@@ -60,6 +60,46 @@ CGRect SGRNowPlayingArtworkFrameIn(UIView *host) {
     return [host convertRect:artwork.bounds fromView:artwork];
 }
 
+static UIImage *sg_cachedBarContentSnap;
+
+UIImage *SGRNowPlayingBarContentSnapshot(void) {
+    UIVisualEffectView *glass = sg_cardGlass;
+    UIView *bar = glass.superview;
+    if (!bar || !glass || CGRectIsEmpty(glass.bounds)) return sg_cachedBarContentSnap;
+
+    CGRect cardRect = glass.frame;
+    if (cardRect.size.width < 40 || cardRect.size.height < 24) return sg_cachedBarContentSnap;
+
+    UIView *artwork = sg_cardArtwork;
+    __block UIImage *img = nil;
+    [UIView performWithoutAnimation:^{
+        BOOL barHidden = bar.hidden;
+        CGFloat barAlpha = bar.alpha;
+        BOOL glassHidden = glass.hidden;
+        BOOL artHidden = artwork.hidden;
+
+        bar.hidden = NO;
+        bar.alpha = 1.0;
+        glass.hidden = YES;
+        if (artwork) artwork.hidden = YES;
+
+        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+        fmt.opaque = NO;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:cardRect.size format:fmt];
+        img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            CGContextTranslateCTM(ctx.CGContext, -cardRect.origin.x, -cardRect.origin.y);
+            [bar.layer renderInContext:ctx.CGContext];
+        }];
+
+        if (artwork) artwork.hidden = artHidden;
+        glass.hidden = glassHidden;
+        bar.alpha = barAlpha;
+        bar.hidden = barHidden;
+    }];
+    if (img) sg_cachedBarContentSnap = img;
+    return img ?: sg_cachedBarContentSnap;
+}
+
 static UIView *detectColoredCard(UIView *bar) {
     __block UIView *best = nil;
     __block CGFloat bestArea = 0;
