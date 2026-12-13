@@ -136,8 +136,7 @@ void SGRPlayerHeaderRefreshGlass(BOOL resetEffect) {
     transitionOwner = [NSObject new];
     SGRObservePlayerTransition(transitionOwner, nil, ^(id owner) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            SGRPlayerHeaderRefreshGlass(YES);
-            SGRPlayerMixPillRefreshGlass();
+            SGRPlayerHeaderRefreshGlass(NO);
         });
     });
     SGRequireClasses(@[@"_TtC20NowPlaying_ModesImpl18HeaderElementsUnit"]);
