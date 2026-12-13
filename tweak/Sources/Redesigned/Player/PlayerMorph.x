@@ -36,8 +36,8 @@ static const CGFloat kMiniArtRadius = 8;
 static const CGFloat kFieldMinAlpha = 0.70;
 static const CGFloat kDimMaxAlpha = 0.40;
 static const CGFloat kControlsShiftY = 40.0;
-static const NSTimeInterval kTargetOpenDuration = 0.44;
-static const NSTimeInterval kTargetCloseDuration = 0.32;
+static const NSTimeInterval kTargetOpenDuration = 0.34;
+static const NSTimeInterval kTargetCloseDuration = 0.28;
 
 static CGRect sg_lastCoverRect;
 
@@ -182,12 +182,19 @@ static CGAffineTransform rectToRectTransform(CGRect from, CGRect to) {
 }
 
 static CGFloat overlayEdgeYFromAnim(CAAnimation *rawAnim, UIView *overlay, BOOL opening, CGFloat fallbackY) {
-    if (![rawAnim isKindOfClass:CABasicAnimation.class]) return fallbackY;
-    CABasicAnimation *ba = (CABasicAnimation *)rawAnim;
-    NSValue *val = opening ? ba.fromValue : ba.toValue;
-    if (![val isKindOfClass:NSValue.class]) return fallbackY;
-    CGPoint pos = val.CGPointValue;
-    return pos.y - overlay.bounds.size.height * overlay.layer.anchorPoint.y;
+    CGFloat anchorOffset = overlay.bounds.size.height * overlay.layer.anchorPoint.y;
+    if ([rawAnim isKindOfClass:CABasicAnimation.class]) {
+        CABasicAnimation *ba = (CABasicAnimation *)rawAnim;
+        NSValue *val = opening ? ba.fromValue : ba.toValue;
+        if ([val isKindOfClass:NSValue.class]) {
+            return val.CGPointValue.y - anchorOffset;
+        }
+    }
+    // On close, UIKit leaves CABasicAnimation.toValue == nil and stores the target in layer.position!
+    if (!opening) {
+        return overlay.layer.position.y - anchorOffset;
+    }
+    return fallbackY;
 }
 
 static char kBottomStackFindKey;
@@ -461,12 +468,13 @@ static char kBottomStackFindKey;
     CGFloat subOffsetY = _card.origin.y - overlayEdgeY;
 
     if (_opening) {
-        // NEVER set overlay.alpha < 1.0 or _headerView.alpha < 1.0: on iOS 26 any ancestor alpha < 1
-        // breaks the live WindowServer UIGlassEffect backdrop portal on v / ... and causes an end blink!
-        // Instead keep overlay & _headerView at alpha = 1.0, fade only _bgPlane (sibling of header)
-        // and _bottomStack (no UIGlassEffect children).
+        // Keep overlay.alpha == 1.0 ALWAYS. Hide _headerView & _bottomStack at progress 0 so
+        // "v Playlist ..." never overlaps the mini-player inside the small card, and reach
+        // alpha == 1.0 by progress 0.55-0.65 (well before landing) so live UIGlassEffect and
+        // SGRArtworkField are 100% settled with ZERO end-of-animation blink!
         [UIView performWithoutAnimation:^{
             if (self->_bgPlane) self->_bgPlane.alpha = 0.0;
+            if (self->_headerView) self->_headerView.alpha = 0.0;
             if (self->_bottomStack) {
                 self->_bottomStack.alpha = 0.0;
                 self->_bottomStack.transform = CGAffineTransformMakeTranslation(0, kControlsShiftY);
@@ -499,7 +507,6 @@ static char kBottomStackFindKey;
             self->_sheet.frame = full;
             self->_sheet.layer.cornerRadius = endRadius;
             self->_fieldFill.alpha = 1.0;
-            if (self->_bgPlane) self->_bgPlane.alpha = 1.0;
 
             if (self->_barRiderWrap) {
                 self->_barRiderWrap.frame = full;
@@ -518,7 +525,19 @@ static char kBottomStackFindKey;
                         self->_barRider.alpha = 0.0;
                     }];
                 }
-                // 2. Full player controls & text: alpha 0 -> 1 & 40 pt rise across progress 0.2 .. 0.7
+                // 2. Real SGRArtworkField reaches 1.0 by progress 0.65 so tearDown has 0 pixel diff (zero blink!)
+                if (self->_bgPlane) {
+                    [UIView addKeyframeWithRelativeStartTime:0.05 relativeDuration:0.60 animations:^{
+                        self->_bgPlane.alpha = 1.0;
+                    }];
+                }
+                // 3. Header fades in cleanly across 0.25 .. 0.55 (never overlaps mini-player, glass settled early)
+                if (self->_headerView) {
+                    [UIView addKeyframeWithRelativeStartTime:0.25 relativeDuration:0.30 animations:^{
+                        self->_headerView.alpha = 1.0;
+                    }];
+                }
+                // 4. Full player controls & text: alpha 0 -> 1 & 40 pt rise across progress 0.2 .. 0.7
                 [UIView addKeyframeWithRelativeStartTime:0.2 relativeDuration:0.5 animations:^{
                     if (self->_bottomStack) {
                         self->_bottomStack.alpha = 1.0;
@@ -568,7 +587,6 @@ static char kBottomStackFindKey;
             self->_sheet.frame = self->_card;
             self->_sheet.layer.cornerRadius = self->_cardRadius;
             self->_fieldFill.alpha = kFieldMinAlpha;
-            if (self->_bgPlane) self->_bgPlane.alpha = 0.0;
 
             if (self->_barRiderWrap) {
                 self->_barRiderWrap.frame = self->_card;
@@ -582,6 +600,16 @@ static char kBottomStackFindKey;
             }
 
             [UIView animateKeyframesWithDuration:0 delay:0 options:0 animations:^{
+                if (self->_bgPlane) {
+                    [UIView addKeyframeWithRelativeStartTime:0.35 relativeDuration:0.60 animations:^{
+                        self->_bgPlane.alpha = 0.0;
+                    }];
+                }
+                if (self->_headerView) {
+                    [UIView addKeyframeWithRelativeStartTime:0.30 relativeDuration:0.35 animations:^{
+                        self->_headerView.alpha = 0.0;
+                    }];
+                }
                 // Exact mirror of open: controls fade & shift down 40 pt across progress 0.7 -> 0.2 (rel 0.3..0.8)
                 [UIView addKeyframeWithRelativeStartTime:0.3 relativeDuration:0.5 animations:^{
                     if (self->_bottomStack) {
@@ -646,14 +674,16 @@ static char kBottomStackFindKey;
         self->_sheet.frame = sheet;
         self->_sheet.layer.cornerRadius = radius;
         self->_fieldFill.alpha = lerp(kFieldMinAlpha, 1.0, t);
-        if (self->_bgPlane) self->_bgPlane.alpha = t;
+        if (self->_bgPlane) self->_bgPlane.alpha = ramp(0.05, 0.65, t);
 
-        // Clip real live overlay identically to _sheet while keeping overlay.alpha == 1.0 and
-        // _headerView.alpha == 1.0 so real iOS 26 UIGlassEffect buttons stay 100% live with zero blink!
+        // Clip real live overlay identically to _sheet while keeping overlay.alpha == 1.0.
         self->_maskView.frame = CGRectMake(sheet.origin.x - origin.x, sheet.origin.y - origin.y,
                                            sheet.size.width, sheet.size.height);
         self->_maskView.layer.cornerRadius = radius;
 
+        if (self->_headerView) {
+            self->_headerView.alpha = ramp(0.25, 0.55, t);
+        }
         if (self->_bottomStack) {
             self->_bottomStack.alpha = controlsT;
             self->_bottomStack.transform = CGAffineTransformMakeTranslation(0, kControlsShiftY * (1.0 - controlsT));
@@ -896,12 +926,11 @@ static void followTransition(id transition, id<UIViewControllerContextTransition
         NSTimeInterval rawDur = opening ? kTargetOpenDuration : kTargetCloseDuration;
         CAAnimation *rawAnim = nil;
         id<UITimingCurveProvider> timing = timingMatchingOverlay(overlay, opening, &rawDur, &rawAnim);
-        // Pace container.layer uniformly so overlay + our single animator share the exact same
-        // curve AND hit Apple Music's velvety ~0.44s open / ~0.32s close wall-clock tempo.
+        // Pace container.layer uniformly to Apple Music's snappy ~0.34s open / ~0.28s close tempo
+        // (never slow down below 0.95x so opening always feels crisp and responsive).
         NSTimeInterval targetWall = opening ? kTargetOpenDuration : kTargetCloseDuration;
         float speed = (float)(rawDur / targetWall);
-        if (opening) speed = MAX(0.62f, MIN(1.0f, speed));
-        else speed = MAX(0.75f, MIN(kCloseSpeed, speed));
+        speed = MAX(0.95f, MIN(1.45f, speed));
         if (fabsf(speed - 1.0f) > 0.04f) {
             setLayerSpeed(container.layer, speed);
             follower.sped = YES;

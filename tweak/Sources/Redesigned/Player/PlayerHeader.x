@@ -17,8 +17,20 @@ static void restoreTintChain(UIView *host) {
     }
 }
 
+BOOL SGRPlayerHeaderGlassEnabled(void) {
+    return SGFlag(SGRKeyPlayerHeaderGlass, YES);
+}
+
 static void keepGlass(UIView *button) {
     if (!button) return;
+    if (!SGRPlayerHeaderGlassEnabled()) {
+        UIView *existing = objc_getAssociatedObject(button, &kGlassKey);
+        if (existing) {
+            existing.hidden = YES;
+            existing.alpha = 0;
+        }
+        return;
+    }
     UIView *shape = SGRGlassInside(button, &kGlassKey, SGRGlassCircleSize);
     if (!shape) return;
     if (shape.hidden) shape.hidden = NO;
@@ -105,7 +117,7 @@ void SGRPlayerHeaderRefreshGlass(BOOL resetEffect) {
     static const void *keys[] = {&kCloseKey, &kMoreKey};
     NSArray<NSString *> *ids = @[@"now-playing-minimize-button", @"Context menu"];
     glassInside(unit, ids, keys);
-    if (resetEffect) {
+    if (resetEffect && SGRPlayerHeaderGlassEnabled()) {
         NSUInteger gen = ++sg_refreshGen;
         for (NSUInteger i = 0; i < ids.count; i++) {
             UIView *button = SGRFindByIdentifier(host, ids[i], keys[i]);

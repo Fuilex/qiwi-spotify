@@ -455,6 +455,13 @@ UIViewController *SGRPlayerSettingsPage(NSArray *more) {
                       }, refreshBlurOpacity),
     ];
 
+    SGModRow *headerGlass = SGSwitchRow(@"Liquid Glass header buttons",
+                                        @"Show glass circles behind the player's top buttons",
+                                        SGRKeyPlayerHeaderGlass);
+    headerGlass.changed = ^(BOOL on) {
+        SGRPlayerHeaderRefreshGlass(on);
+    };
+
     NSMutableArray<SGModSection *> *sections = [NSMutableArray arrayWithObjects:
         SGNotedSection(@"This song", @[lyricsBlur, lyricsSource],
                        @"Lyrics blur and source are remembered separately for each song."),
@@ -464,6 +471,7 @@ UIViewController *SGRPlayerSettingsPage(NSArray *more) {
         SGNotedSection(@"Background opacity", blur, @"Lower opacity makes each background layer more transparent. "
                     @"Canvas and lyrics sliders reduce blur strength directly; at 0% the blur is fully transparent."),
         SGNotedSection(@"Controls", @[
+                       headerGlass,
                        SGSwitchRow(@"Allow auto-lock while player is open", @"When off, keep the screen awake while the player is open",
                                    SGRKeyPlayerAllowAutoLock),
                        SGSwitchRow(@"Auto-hide portrait controls", @"Bring them back with a tap after a few seconds",

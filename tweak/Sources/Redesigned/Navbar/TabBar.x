@@ -1399,12 +1399,23 @@ static void syncBar(UIView *stockBar) {
         if (!selected && isActive(sources[i])) selected = item;
     }
     if (selected && bar.selectedItem != selected) bar.selectedItem = selected;
-    // An icon view Spotify has not built yet is looked for again shortly, not on the next touch.
+    // Deduplicated fast cold-launch retry: poll every 50ms at startup so icons appear immediately
+    // instead of waiting 250-500ms, and hide the half-built host briefly until initial icons resolve.
     static NSUInteger retries;
-    if (missing && retries++ < 40) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            syncBar(stockBar);
-        });
+    static BOOL retryScheduled, initialRevealed;
+    static CFTimeInterval firstMissingAt;
+    if (missing && retries < 40) {
+        if (!firstMissingAt) firstMissingAt = CACurrentMediaTime();
+        if (!retryScheduled) {
+            retryScheduled = YES;
+            retries++;
+            double delay = retries <= 12 ? 0.05 : 0.15;
+            __weak UIView *weakStock = stockBar;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                retryScheduled = NO;
+                if (weakStock) syncBar(weakStock);
+            });
+        }
     }
 
     CGRect bounds = stockBar.bounds;
@@ -1419,6 +1430,17 @@ static void syncBar(UIView *stockBar) {
         UIView *glassHost = nil;
         CGRect row = layoutDock(stockBar, host, bar, NULL, NULL, &glassHost);
         if (sg_minimized) SGRDockNowPlayingCard(YES, row, glassHost ?: host, NO);
+    }
+    if (!initialRevealed) {
+        BOOL ready = (!missing && width > 100) || (firstMissingAt > 0 && CACurrentMediaTime() - firstMissingAt > 0.35);
+        if (!ready) {
+            host.alpha = 0;
+        } else {
+            initialRevealed = YES;
+            if (host.alpha < 1) {
+                [UIView animateWithDuration:0.15 animations:^{ host.alpha = 1; }];
+            }
+        }
     }
     logBarOnce(bar);
     makeRoom(containerOf(stockBar));
