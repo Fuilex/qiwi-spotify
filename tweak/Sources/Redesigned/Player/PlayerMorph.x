@@ -37,10 +37,12 @@ static const CGFloat kMiniArtRadius = 8;
 static const CGFloat kFieldMinAlpha = 0.70;
 static const CGFloat kDimMaxAlpha = 0.40;
 static const CGFloat kControlsShiftY = 40.0;
-static const NSTimeInterval kAppleMusicOpenDuration = 0.46;
-static const NSTimeInterval kAppleMusicCloseDuration = 0.32;
-static const CGFloat kAppleMusicOpenDamping = 0.88;
+static const NSTimeInterval kAppleMusicOpenDuration = 0.54;
+static const NSTimeInterval kAppleMusicCloseDuration = 0.34;
+static const CGFloat kAppleMusicOpenDamping = 0.90;
 static const CGFloat kAppleMusicCloseDamping = 0.92;
+
+static CGRect sg_lastCoverRect;
 
 static CGFloat lerp(CGFloat a, CGFloat b, CGFloat t) {
     return a + (b - a) * t;
@@ -230,6 +232,17 @@ static CGAffineTransform rectToRectTransform(CGRect from, CGRect to) {
     }];
 
     _coverRestRect = SGRPlayerCoverFrameIn(overlay);
+    if (!CGRectIsNull(_coverRestRect) && _coverRestRect.size.width > 100) {
+        sg_lastCoverRect = _coverRestRect;
+    } else if (!CGRectIsEmpty(sg_lastCoverRect) && sg_lastCoverRect.size.width > 100) {
+        _coverRestRect = sg_lastCoverRect;
+    } else if (full.size.width > 200) {
+        // Cold first open fallback before CoverArtCellImpl lays out: centered Spotify artwork slot.
+        CGFloat fullSide = MAX(200.0, full.size.width - 48.0);
+        CGFloat scaledSide = round(fullSide * SGRPlayerCoverScale());
+        CGFloat topY = round(full.size.height * 0.165 + (fullSide - scaledSide) * 0.5);
+        _coverRestRect = CGRectMake(round((full.size.width - scaledSide) * 0.5), topY, scaledSide, scaledSide);
+    }
 
     // Capture full player controls & field gradient BEFORE hiding the real overlay.
     UIImage *controlsImg = capturePlayerControlsSnapshot(overlay);
@@ -755,18 +768,26 @@ static void followTransition(id transition, id<UIViewControllerContextTransition
 
     if (!interactive) {
         follower.gpuMode = YES;
-        NSTimeInterval rawDur = overlayRawDuration(overlay, opening);
-        NSTimeInterval targetWallDur = opening ? kAppleMusicOpenDuration : kAppleMusicCloseDuration;
-        float speed = (float)(rawDur / targetWallDur);
-        if (opening) speed = MAX(0.55f, MIN(1.0f, speed));
-        else speed = MAX(0.75f, MIN(kCloseSpeed, speed));
-        if (fabsf(speed - 1.0f) > 0.04f) {
-            setLayerSpeed(container.layer, speed);
-            follower.sped = YES;
+        if (opening) {
+            // On presentation UIKit keeps container (UITransitionView) alive after Spotify finishes,
+            // so run our single unified animator at full Apple Music open duration (0.54s spring)
+            // without layer speed scaling that would make the cover snap too fast.
+            [morph startGPUTransitionWithLocalDuration:kAppleMusicOpenDuration completion:^{
+                [follower finishWithReset:NO];
+            }];
+        } else {
+            // On dismissal UIKit destroys container when Spotify finishes, so pace container.layer
+            // to Apple Music's 0.34s close duration so our single animator finishes in exact sync.
+            NSTimeInterval rawDur = overlayRawDuration(overlay, NO);
+            float speed = MAX(0.75f, MIN(kCloseSpeed, (float)(rawDur / kAppleMusicCloseDuration)));
+            if (fabsf(speed - 1.0f) > 0.04f) {
+                setLayerSpeed(container.layer, speed);
+                follower.sped = YES;
+            }
+            [morph startGPUTransitionWithLocalDuration:rawDur completion:^{
+                [follower finishWithReset:NO];
+            }];
         }
-        [morph startGPUTransitionWithLocalDuration:rawDur completion:^{
-            [follower finishWithReset:NO];
-        }];
     } else {
         follower.link = [CADisplayLink displayLinkWithTarget:follower selector:@selector(tick:)];
         follower.link.preferredFrameRateRange = CAFrameRateRangeMake(80, 120, 120);
