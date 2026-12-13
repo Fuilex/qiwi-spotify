@@ -1,17 +1,20 @@
-// Player redesign: Apple Music iOS 26 Liquid Glass open/close morph.
+// Player redesign: True 120 FPS GPU-driven Apple Music iOS 26 Liquid Glass open/close morph.
 //
-// Matches Apple Music iOS 26's fluid choreography:
-//   - Zero-flash start: overlay starts hidden on frame 0 and tap open/close runs on a dedicated
-//     120 Hz critically-damped Apple Music spring clock (no nil presentationLayer flash, no dead zone)
-//   - Asymmetric real iOS 26 Liquid Glass sheet (width & bottom expand briskly while top rises smoothly,
-//     keeping genuine translucent Liquid Glass refraction through the first half of expansion)
-//   - Seamless full-scale content: overlay's top is pinned 1:1 to the rising sheet's top edge (zero
-//     horizontal cut line, header never slides across the cover) while npv.bottomStackView (title,
-//     artist, scrubber, controls, footer) rises naturally up out of the bottom of the expanding card
-//     with gentle extra buoyant lift — matching Apple Music iOS 26
-//   - Live mini-player header (text & play/pause, with left cover masked out) rides the top edge of
-//     the expanding glass card and cross-dissolves cleanly as the player's own header blooms in
-//   - Liquid-Glass-safe masking via UIView.maskView + safe 2-frame portal refresh only on cancelled pulls
+// Architecture for locked 120 Hz ProMotion fluidity:
+//   - Tap-to-open and tap-to-close run 100% on Core Animation's GPU Render Server via
+//     UIViewPropertyAnimator + UISpringTimingParameters + CASpringAnimation (ZERO per-frame
+//     CADisplayLink CPU layout, ZERO per-frame SGShapeGlass rebuilds, ZERO per-frame shadowPath
+//     re-rasterization).
+//   - The expanding real iOS 26 Liquid Glass sheet (_sheet) and overlay's UIView.maskView match
+//     Spotify's exact GPU position spring on overlay.layer so the player content stays 1:1 aligned
+//     with the rising glass card with ZERO horizontal seam and ZERO 1-frame presentationLayer lag.
+//   - Flying artwork (_coverWrap) keeps fixed bounds + a single pre-built shadowPath and animates
+//     exclusively via GPU CGAffineTransform + cornerRadius + shadowOpacity.
+//   - Lower player stack (npv.bottomStackView: title/artist, scrubber, controls, volume, footer)
+//     flies smoothly UP from below with a silky GPU spring + gentle per-row waterfall cascade via
+//     sublayerTransform (never fighting PlayerFooter.x's row transforms).
+//   - Interactive finger pull-down uses a lightweight 120 Hz tracker with GPU-only transforms and
+//     triggers a safe 2-frame UIGlassEffect portal refresh only if the pull is cancelled.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
@@ -38,20 +41,9 @@ static CGRect lerpRect(CGRect a, CGRect b, CGFloat t) {
                       lerp(a.size.width, b.size.width, t), lerp(a.size.height, b.size.height, t));
 }
 
-// 0 until `from`, 1 from `to`, smoothstepped between.
 static CGFloat ramp(CGFloat from, CGFloat to, CGFloat t) {
     CGFloat x = MIN(1, MAX(0, (t - from) / (to - from)));
     return x * x * (3 - 2 * x);
-}
-
-// Critically-damped analytical spring with initial launch velocity matching Apple Music iOS 26.
-// Monotonic 0 -> 1 with velvety launch and long silky deceleration.
-static CGFloat springProgress(CFTimeInterval elapsed, double omega, double v0) {
-    if (elapsed <= 0) return 0;
-    double value = 1.0 - exp(-omega * elapsed) * (1.0 + (omega - v0) * elapsed);
-    if (value < 0) return 0;
-    if (value > 1) return 1;
-    return (CGFloat)value;
 }
 
 static CGFloat screenRadius(void) {
@@ -97,6 +89,46 @@ static UIView *findHeaderViewIn(UIView *root) {
     return found;
 }
 
+// Reads the exact GPU timing curve Spotify attached to overlay.layer's position animation so our
+// Liquid Glass sheet and mask travel in 100% locked 120 Hz GPU sync with overlay.
+static id<UITimingCurveProvider> timingMatchingOverlay(UIView *overlay, BOOL opening, NSTimeInterval *outDuration) {
+    CAAnimation *anim = [overlay.layer animationForKey:@"position"];
+    if ([anim isKindOfClass:CASpringAnimation.class]) {
+        CASpringAnimation *sp = (CASpringAnimation *)anim;
+        if (outDuration) *outDuration = MAX(0.24, sp.settlingDuration > 0 ? sp.settlingDuration : sp.duration);
+        return [[UISpringTimingParameters alloc] initWithMass:MAX(0.1, sp.mass)
+                                                    stiffness:MAX(20.0, sp.stiffness)
+                                                      damping:MAX(2.0, sp.damping)
+                                              initialVelocity:CGVectorMake(0, 0)];
+    }
+    if ([anim isKindOfClass:CABasicAnimation.class] && anim.duration > 0.05) {
+        if (outDuration) *outDuration = anim.duration;
+        CAMediaTimingFunction *tf = anim.timingFunction;
+        if (tf) {
+            float c1[2] = {0.22f, 1.0f}, c2[2] = {0.36f, 1.0f};
+            [tf getControlPointAtIndex:1 values:c1];
+            [tf getControlPointAtIndex:2 values:c2];
+            return [[UICubicTimingParameters alloc] initWithControlPoint1:CGPointMake(c1[0], c1[1])
+                                                            controlPoint2:CGPointMake(c2[0], c2[1])];
+        }
+        return [[UICubicTimingParameters alloc] initWithAnimationCurve:UIViewAnimationCurveEaseOut];
+    }
+    if (outDuration) *outDuration = opening ? 0.44 : 0.30;
+    return [[UISpringTimingParameters alloc] initWithMass:1.0
+                                                stiffness:opening ? 260.0 : 360.0
+                                                  damping:opening ? 29.0 : 34.0
+                                          initialVelocity:CGVectorMake(0, 0)];
+}
+
+static CGAffineTransform rectToRectTransform(CGRect from, CGRect to) {
+    if (from.size.width <= 0.5 || from.size.height <= 0.5) return CGAffineTransformIdentity;
+    CGFloat sx = to.size.width / from.size.width;
+    CGFloat sy = to.size.height / from.size.height;
+    CGFloat tx = CGRectGetMidX(to) - CGRectGetMidX(from);
+    CGFloat ty = CGRectGetMidY(to) - CGRectGetMidY(from);
+    return CGAffineTransformConcat(CGAffineTransformMakeScale(sx, sy), CGAffineTransformMakeTranslation(tx, ty));
+}
+
 static char kBottomStackFindKey;
 
 @interface SGRPlayerMorph : NSObject
@@ -105,22 +137,25 @@ static char kBottomStackFindKey;
 
 @implementation SGRPlayerMorph {
     __weak UIView *_container, *_overlay, *_bar;
-    __weak UIView *_bottomStack;  // npv.bottomStackView (title, artist, scrubber, controls, volume, footer)
-    __weak UIView *_headerView;   // HeaderElementsUnit.view (minimize, playlist title, ...)
+    __weak UIView *_bottomStack;
+    __weak UIView *_headerView;
+    NSMutableArray<UIView *> *_staggerRows;
+    NSMutableArray<UIViewPropertyAnimator *> *_animators;
     UIView *_sheet;               // real UIGlassEffect UIVisualEffectView (or solid under Reduce Transparency)
     UIView *_fieldFill;           // album-colored backdrop blooming inside _sheet
-    UIImageView *_barRider;       // mini-player bar snapshot image riding the top edge (when UIImageView)
-    UIView *_barMaskView;         // clips out the left mini-cover area so flying artwork never doubles up
+    UIImageView *_barRider;       // mini-player bar snapshot image (legacy SPTBarOverlayPresentationTransition)
+    UIView *_barMaskView;         // masks out mini-cover so flying artwork never doubles up
     UIView *_maskView;            // UIView.maskView on overlay (safe for iOS 26 UIGlassEffect)
-    UIView *_coverWrap;           // soft shadow host for flying artwork
+    UIView *_coverWrap;           // fixed-bounds shadow host for GPU-only flying artwork
     UIImageView *_cover;
-    CGRect _card, _barArtwork, _barRest, _barOrigFrame, _spotifyFrame, _cachedCoverRect;
-    CGFloat _cardRadius, _spotifyAlpha, _lastSheetRadius;
+    CGRect _card, _barArtwork, _barRest, _barOrigFrame, _coverRestRect, _spotifyFrame;
+    CGFloat _cardRadius, _spotifyAlpha, _miniArtCornerUnscaled;
     CGColorRef _overlayColor;
     BOOL _coverHidden;
     BOOL _follows;
     BOOL _opening;
-    BOOL _hasStartedMotion;
+    BOOL _gpuDriven;
+    BOOL _tornDown;
 }
 
 - (CGFloat)restY {
@@ -129,8 +164,6 @@ static char kBottomStackFindKey;
 
 - (void)follow {
     _follows = YES;
-    // Keep Spotify's bar snapshot visible when we don't have a separate UIImageView rider so the
-    // mini-player text & play button ride smoothly along the top edge of the expanding glass card.
     if (_barRider) _bar.hidden = YES;
 }
 
@@ -146,16 +179,25 @@ static char kBottomStackFindKey;
     _barOrigFrame = bar ? bar.frame : CGRectZero;
     _card = card;
     _cardRadius = radius > 0 ? radius : 26;
-    _lastSheetRadius = -1;
     _barArtwork = SGRNowPlayingArtworkFrameIn(container);
-    _cachedCoverRect = CGRectNull;
     _spotifyAlpha = overlay.alpha;
     _opening = opening;
+    _animators = [NSMutableArray array];
+    _staggerRows = [NSMutableArray array];
+
+    // Pre-lay out overlay synchronously before Frame 0 so cover, bottomStack & header have exact
+    // frames on the very first open and zero layout work ever happens during the 120 Hz flight.
+    [UIView performWithoutAnimation:^{
+        [overlay layoutIfNeeded];
+    }];
 
     _bottomStack = SGRFindByIdentifier(overlay, @"npv.bottomStackView", &kBottomStackFindKey);
     _headerView = findHeaderViewIn(overlay);
 
-    // 1. Expanding real iOS 26 Liquid Glass sheet (matches Apple Music's translucent glass expansion).
+    // Measure the cover's resting frame in overlay's local bounds (== container bounds at rest).
+    _coverRestRect = SGRPlayerCoverFrameIn(overlay);
+
+    // 1. Expanding real iOS 26 Liquid Glass sheet.
     CGRect initialSheet = opening ? card : container.bounds;
     CGFloat initialRadius = opening ? _cardRadius : screenRadius();
     if (SGRReduceTransparency()) {
@@ -177,8 +219,9 @@ static char kBottomStackFindKey;
     UIView *sheetContent = [_sheet isKindOfClass:UIVisualEffectView.class]
         ? ((UIVisualEffectView *)_sheet).contentView : _sheet;
 
-    // 2. Album-colored player background blooming smoothly inside the glass sheet.
+    // 2. Album-colored player backdrop blooming smoothly inside the glass sheet.
     _fieldFill = [[UIView alloc] initWithFrame:sheetContent.bounds];
+    _fieldFill.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _fieldFill.userInteractionEnabled = NO;
     _fieldFill.backgroundColor = SGRPlayerField().fieldColor ?: UIColor.blackColor;
     _fieldFill.layer.cornerCurve = kCACornerCurveContinuous;
@@ -197,7 +240,6 @@ static char kBottomStackFindKey;
         _barRider.alpha = opening ? 1 : 0;
         [sheetContent addSubview:_barRider];
     } else if (bar && bar.superview == container) {
-        // Spotify 9.1.90 provides a UIView snapshot (_UIReplicantView); bring it above overlay so it rides cleanly.
         [container bringSubviewToFront:bar];
         bar.alpha = opening ? 1 : 0;
     }
@@ -205,48 +247,46 @@ static char kBottomStackFindKey;
     _overlayColor = CGColorRetain(overlay.layer.backgroundColor);
     overlay.layer.backgroundColor = NULL;
 
-    // UIView.maskView clips overlay to the expanding glass sheet without breaking UIGlassEffect.
-    _maskView = [[UIView alloc] initWithFrame:initialSheet];
+    // UIView.maskView clips overlay cleanly to the expanding glass sheet without breaking UIGlassEffect.
+    CGRect initialMask = opening ? CGRectMake(card.origin.x, 0, card.size.width, card.size.height) : container.bounds;
+    _maskView = [[UIView alloc] initWithFrame:initialMask];
     _maskView.backgroundColor = UIColor.blackColor;
     _maskView.layer.cornerCurve = kCACornerCurveContinuous;
     _maskView.layer.cornerRadius = initialRadius;
     overlay.maskView = _maskView;
 
-    // Hide overlay immediately on frame 0 of open so the opened player can NEVER flash before animation begins.
-    if (opening) {
-        overlay.alpha = 0;
-        if (_bottomStack) {
-            _bottomStack.alpha = 0;
-            _bottomStack.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(0.96, 0.96),
-                                                             CGAffineTransformMakeTranslation(0, 48));
-        }
-        if (_headerView) {
-            _headerView.alpha = 0;
-        }
-    }
-
-    // 4. Flying album cover with Apple Music rounded-square corners and soft elevation shadow.
+    // 4. Flying album cover with FIXED resting bounds + single pre-built shadowPath (pure GPU transform at 120 FPS).
     UIImage *artwork = SGRNowPlayingArtwork(NULL, NULL);
-    if (artwork && !CGRectIsNull(_barArtwork)) {
-        _coverWrap = [[UIView alloc] initWithFrame:_barArtwork];
+    if (artwork && !CGRectIsNull(_barArtwork) && !CGRectIsNull(_coverRestRect) && _coverRestRect.size.width > 100) {
+        CGFloat fullRadius = SGRRadiusArtwork * SGRPlayerCoverScale();
+        CGFloat minScale = MAX(0.08, _barArtwork.size.width / _coverRestRect.size.width);
+        _miniArtCornerUnscaled = kMiniArtRadius / minScale;
+
+        _coverWrap = [[UIView alloc] initWithFrame:_coverRestRect];
         _coverWrap.userInteractionEnabled = NO;
         _coverWrap.layer.shadowColor = UIColor.blackColor.CGColor;
         _coverWrap.layer.shadowOffset = CGSizeMake(0, 14);
-        _coverWrap.layer.shadowOpacity = 0;
-        _coverWrap.layer.shadowRadius = 0;
+        _coverWrap.layer.shadowRadius = 20.0;
+        _coverWrap.layer.shadowOpacity = opening ? 0.0f : 0.28f;
+        _coverWrap.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_coverWrap.bounds cornerRadius:fullRadius].CGPath;
 
         _cover = [[UIImageView alloc] initWithImage:artwork];
         _cover.frame = _coverWrap.bounds;
-        _cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _cover.userInteractionEnabled = NO;
         _cover.contentMode = UIViewContentModeScaleAspectFill;
         _cover.clipsToBounds = YES;
         _cover.layer.cornerCurve = kCACornerCurveContinuous;
-        _cover.layer.cornerRadius = kMiniArtRadius;
+        _cover.layer.cornerRadius = opening ? _miniArtCornerUnscaled : fullRadius;
         [_coverWrap addSubview:_cover];
-        [container addSubview:_coverWrap];
 
-        // Mask out the small mini-cover spot on the riding mini-bar so there is no ghost duplicate behind _coverWrap.
+        if (opening) {
+            _coverWrap.transform = rectToRectTransform(_coverRestRect, _barArtwork);
+        }
+        [container addSubview:_coverWrap];
+        SGRPlayerSetCoverHidden(YES);
+        _coverHidden = YES;
+
+        // Mask out the small artwork square on the riding mini-bar so the lifted cover never leaves a ghost.
         UIView *rider = _barRider ?: (bar.superview == container ? bar : nil);
         if (rider) {
             CGFloat artEnd = CGRectGetMaxX(_barArtwork) - (_barRider ? CGRectGetMinX(_card) : CGRectGetMinX(_barOrigFrame)) + 2;
@@ -259,154 +299,322 @@ static char kBottomStackFindKey;
     }
 
     static NSUInteger logged;
-    if (logged++ < 3) SGLog(@"player morph: card %@ r=%.0f, artwork %@, stack %@, rider %@, cover %@",
-                            NSStringFromCGRect(card), _cardRadius, NSStringFromCGRect(_barArtwork),
-                            _bottomStack ? @"found" : @"missing", _barRider ? @"img" : (bar ? @"view" : @"none"),
-                            _cover ? @"flown" : @"not flown");
+    if (logged++ < 3) SGLog(@"player morph: card %@ r=%.0f, cover %@, stack %@",
+                            NSStringFromCGRect(card), _cardRadius,
+                            _cover ? NSStringFromCGRect(_coverRestRect) : @"none",
+                            _bottomStack ? @"found" : @"missing");
     return self;
 }
 
-- (void)apply:(CGFloat)t {
+#pragma mark - Pure 120 FPS GPU Render-Server Transitions (Tap Open & Tap Close)
+
+- (void)startGPUTransition {
     UIView *container = _container, *overlay = _overlay, *bar = _bar;
     if (!container || !overlay) return;
-    t = MIN(1, MAX(0, t));
+    _gpuDriven = YES;
 
-    if (!_bottomStack) _bottomStack = SGRFindByIdentifier(overlay, @"npv.bottomStackView", &kBottomStackFindKey);
-    if (!_headerView) _headerView = findHeaderViewIn(overlay);
+    CGRect full = container.bounds;
+    CGFloat endRadius = screenRadius();
+    CGFloat fullArtRadius = SGRRadiusArtwork * SGRPlayerCoverScale();
+    NSTimeInterval dur = 0.44;
+    id<UITimingCurveProvider> sheetTiming = timingMatchingOverlay(overlay, _opening, &dur);
+
+    if (_opening) {
+        // --- INITIAL STATE (committed synchronously before Frame 0: ZERO flash) ---
+        BOOL spotifyFadesOverlay = ([overlay.layer animationForKey:@"opacity"] != nil);
+        [UIView performWithoutAnimation:^{
+            if (!spotifyFadesOverlay) overlay.alpha = 0.0;
+            if (self->_headerView) {
+                self->_headerView.alpha = 0.0;
+                self->_headerView.transform = CGAffineTransformMakeTranslation(0, 10);
+            }
+            if (self->_bottomStack) {
+                self->_bottomStack.alpha = 0.0;
+                self->_bottomStack.transform = CGAffineTransformConcat(
+                    CGAffineTransformMakeScale(0.93, 0.93),
+                    CGAffineTransformMakeTranslation(0, 92)
+                );
+                if ([self->_bottomStack isKindOfClass:UIStackView.class]) {
+                    NSUInteger idx = 0;
+                    for (UIView *row in ((UIStackView *)self->_bottomStack).arrangedSubviews) {
+                        if (row.hidden || row.bounds.size.height < 1) continue;
+                        [self->_staggerRows addObject:row];
+                        row.layer.sublayerTransform = CATransform3DMakeTranslation(0, 22.0 + idx * 18.0, 0);
+                        idx++;
+                    }
+                }
+            }
+        }];
+
+        // 1. Expanding real iOS 26 Liquid Glass sheet + overlay maskView in 100% locked 120 Hz GPU sync with overlay.
+        UIViewPropertyAnimator *sheetAnim = [[UIViewPropertyAnimator alloc] initWithDuration:dur timingParameters:sheetTiming];
+        [sheetAnim addAnimations:^{
+            self->_sheet.frame = full;
+            if ([self->_sheet isKindOfClass:UIVisualEffectView.class]) {
+                SGShapeGlass(self->_sheet, endRadius, NO);
+            } else {
+                self->_sheet.layer.cornerRadius = endRadius;
+            }
+            self->_fieldFill.layer.cornerRadius = endRadius;
+            self->_maskView.frame = full;
+            self->_maskView.layer.cornerRadius = endRadius;
+            if (self->_barRider) {
+                self->_barRider.frame = CGRectMake(0, 0, full.size.width, self->_card.size.height);
+            } else if (bar && bar.superview == container) {
+                CGRect f = self->_barOrigFrame;
+                f.origin.y -= self->_card.origin.y;
+                bar.frame = f;
+            }
+        }];
+        [_animators addObject:sheetAnim];
+        [sheetAnim startAnimation];
+
+        // 2. Translucent Liquid Glass bloom: stay genuinely glassy early, then melt smoothly into album color.
+        UIViewPropertyAnimator *fillAnim = [[UIViewPropertyAnimator alloc] initWithDuration:MAX(0.20, dur * 0.62) curve:UIViewAnimationCurveEaseInOut animations:^{
+            self->_fieldFill.alpha = 1.0;
+            if (!spotifyFadesOverlay) overlay.alpha = 1.0;
+        }];
+        [_animators addObject:fillAnim];
+        [fillAnim startAnimationAfterDelay:0.06];
+
+        // 3. Mini-player text & controls dissolve out cleanly at the top edge while player header blooms in.
+        UIViewPropertyAnimator *riderOut = [[UIViewPropertyAnimator alloc] initWithDuration:0.15 curve:UIViewAnimationCurveEaseOut animations:^{
+            if (self->_barRider) self->_barRider.alpha = 0.0;
+            else if (bar && bar.superview == container) bar.alpha = 0.0;
+        }];
+        [_animators addObject:riderOut];
+        [riderOut startAnimationAfterDelay:0.02];
+
+        if (_headerView) {
+            UIViewPropertyAnimator *headerIn = [[UIViewPropertyAnimator alloc] initWithDuration:0.20 curve:UIViewAnimationCurveEaseOut animations:^{
+                self->_headerView.alpha = 1.0;
+                self->_headerView.transform = CGAffineTransformIdentity;
+            }];
+            [_animators addObject:headerIn];
+            [headerIn startAnimationAfterDelay:0.14];
+        }
+
+        // 4. Flying album cover: pure GPU transform + cornerRadius + shadowOpacity at locked 120 FPS.
+        if (_coverWrap && _cover) {
+            UISpringTimingParameters *artSpring = [[UISpringTimingParameters alloc] initWithMass:1.0 stiffness:295.0 damping:30.0 initialVelocity:CGVectorMake(0, 0)];
+            UIViewPropertyAnimator *artAnim = [[UIViewPropertyAnimator alloc] initWithDuration:0 timingParameters:artSpring];
+            [artAnim addAnimations:^{
+                self->_coverWrap.transform = CGAffineTransformIdentity;
+                self->_cover.layer.cornerRadius = fullArtRadius;
+            }];
+            [_animators addObject:artAnim];
+            [artAnim startAnimation];
+
+            CABasicAnimation *shadowIn = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
+            shadowIn.fromValue = @(0.0f);
+            shadowIn.toValue = @(0.28f);
+            shadowIn.duration = MAX(0.22, dur * 0.72);
+            shadowIn.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+            _coverWrap.layer.shadowOpacity = 0.28f;
+            [_coverWrap.layer addAnimation:shadowIn forKey:@"sgr_shadow"];
+
+            if (SGRPlayerMotionShowing()) {
+                UIViewPropertyAnimator *artOut = [[UIViewPropertyAnimator alloc] initWithDuration:0.16 curve:UIViewAnimationCurveEaseOut animations:^{
+                    self->_coverWrap.alpha = 0.0;
+                }];
+                [_animators addObject:artOut];
+                [artOut startAnimationAfterDelay:MAX(0.16, dur * 0.52)];
+            }
+        }
+
+        // 5. Signature Apple Music lower-section GPU spring fly-up + velvety waterfall cascade per row.
+        // Intentionally NOT stored in _animators so completed opens let the GPU finish its silky tail
+        // settle naturally past animationEnded: with zero abrupt snap.
+        if (_bottomStack) {
+            UISpringTimingParameters *stackSpring = [[UISpringTimingParameters alloc] initWithMass:1.0 stiffness:225.0 damping:27.0 initialVelocity:CGVectorMake(0, 0)];
+            UIViewPropertyAnimator *stackAnim = [[UIViewPropertyAnimator alloc] initWithDuration:0 timingParameters:stackSpring];
+            [stackAnim addAnimations:^{
+                self->_bottomStack.transform = CGAffineTransformIdentity;
+            }];
+            [stackAnim startAnimationAfterDelay:0.03];
+
+            UIViewPropertyAnimator *stackFade = [[UIViewPropertyAnimator alloc] initWithDuration:0.22 curve:UIViewAnimationCurveEaseOut animations:^{
+                self->_bottomStack.alpha = 1.0;
+            }];
+            [stackFade startAnimationAfterDelay:0.05];
+
+            CFTimeInterval now = CACurrentMediaTime();
+            for (NSUInteger idx = 0; idx < _staggerRows.count; idx++) {
+                UIView *row = _staggerRows[idx];
+                CASpringAnimation *cascade = [CASpringAnimation animationWithKeyPath:@"sublayerTransform"];
+                cascade.mass = 1.0;
+                cascade.stiffness = 215.0;
+                cascade.damping = 26.0;
+                cascade.initialVelocity = 0.0;
+                cascade.fromValue = [NSValue valueWithCATransform3D:row.layer.sublayerTransform];
+                cascade.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
+                cascade.beginTime = now + 0.04 + idx * 0.022;
+                cascade.duration = cascade.settlingDuration;
+                cascade.fillMode = kCAFillModeBackwards;
+                row.layer.sublayerTransform = CATransform3DIdentity;
+                [row.layer addAnimation:cascade forKey:@"sgr_cascade"];
+            }
+        }
+    } else {
+        // --- TAP-TO-CLOSE: crisp, fluid Apple Music GPU close ---
+        CGRect endMask = CGRectMake(_card.origin.x, 0, _card.size.width, _card.size.height);
+
+        UIViewPropertyAnimator *sheetAnim = [[UIViewPropertyAnimator alloc] initWithDuration:dur timingParameters:sheetTiming];
+        [sheetAnim addAnimations:^{
+            self->_sheet.frame = self->_card;
+            if ([self->_sheet isKindOfClass:UIVisualEffectView.class]) {
+                SGShapeGlass(self->_sheet, self->_cardRadius, NO);
+            } else {
+                self->_sheet.layer.cornerRadius = self->_cardRadius;
+            }
+            self->_fieldFill.layer.cornerRadius = self->_cardRadius;
+            self->_maskView.frame = endMask;
+            self->_maskView.layer.cornerRadius = self->_cardRadius;
+            if (self->_barRider) {
+                self->_barRider.frame = CGRectMake(0, 0, self->_card.size.width, self->_card.size.height);
+            } else if (bar && bar.superview == container) {
+                bar.frame = self->_barOrigFrame;
+            }
+        }];
+        [_animators addObject:sheetAnim];
+        [sheetAnim startAnimation];
+
+        UIViewPropertyAnimator *fillOut = [[UIViewPropertyAnimator alloc] initWithDuration:MAX(0.14, dur * 0.55) curve:UIViewAnimationCurveEaseOut animations:^{
+            self->_fieldFill.alpha = 0.0;
+        }];
+        [_animators addObject:fillOut];
+        [fillOut startAnimation];
+
+        if (_headerView) {
+            UIViewPropertyAnimator *headerOut = [[UIViewPropertyAnimator alloc] initWithDuration:0.10 curve:UIViewAnimationCurveEaseIn animations:^{
+                self->_headerView.alpha = 0.0;
+            }];
+            [_animators addObject:headerOut];
+            [headerOut startAnimation];
+        }
+
+        UIViewPropertyAnimator *riderIn = [[UIViewPropertyAnimator alloc] initWithDuration:0.14 curve:UIViewAnimationCurveEaseOut animations:^{
+            if (self->_barRider) self->_barRider.alpha = 1.0;
+            else if (bar && bar.superview == container) bar.alpha = 1.0;
+        }];
+        [_animators addObject:riderIn];
+        [riderIn startAnimationAfterDelay:0.06];
+
+        if (_coverWrap && _cover) {
+            CGAffineTransform endArt = rectToRectTransform(_coverRestRect, _barArtwork);
+            UISpringTimingParameters *artSpring = [[UISpringTimingParameters alloc] initWithMass:1.0 stiffness:360.0 damping:34.0 initialVelocity:CGVectorMake(0, 0)];
+            UIViewPropertyAnimator *artAnim = [[UIViewPropertyAnimator alloc] initWithDuration:0 timingParameters:artSpring];
+            [artAnim addAnimations:^{
+                self->_coverWrap.transform = endArt;
+                self->_cover.layer.cornerRadius = self->_miniArtCornerUnscaled;
+                self->_coverWrap.alpha = 1.0;
+            }];
+            [_animators addObject:artAnim];
+            [artAnim startAnimation];
+
+            CABasicAnimation *shadowOut = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
+            shadowOut.fromValue = @(_coverWrap.layer.shadowOpacity);
+            shadowOut.toValue = @(0.0f);
+            shadowOut.duration = 0.16;
+            shadowOut.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+            _coverWrap.layer.shadowOpacity = 0.0f;
+            [_coverWrap.layer addAnimation:shadowOut forKey:@"sgr_shadow"];
+        }
+
+        if (_bottomStack) {
+            UIViewPropertyAnimator *stackOut = [[UIViewPropertyAnimator alloc] initWithDuration:0.16 curve:UIViewAnimationCurveEaseIn animations:^{
+                self->_bottomStack.alpha = 0.0;
+                self->_bottomStack.transform = CGAffineTransformConcat(
+                    CGAffineTransformMakeScale(0.95, 0.95),
+                    CGAffineTransformMakeTranslation(0, 56)
+                );
+            }];
+            [_animators addObject:stackOut];
+            [stackOut startAnimation];
+        }
+    }
+}
+
+#pragma mark - Lightweight 120 Hz Interactive Finger Tracking (Swipe Down & Legacy SPTBarOverlay)
+
+- (void)apply:(CGFloat)t {
+    UIView *container = _container, *overlay = _overlay, *bar = _bar;
+    if (!container || !overlay || _gpuDriven) return;
+    t = MIN(1, MAX(0, t));
 
     CGRect full = container.bounds;
     if (_follows) {
         CALayer *pres = overlay.layer.presentationLayer;
-        if (pres) {
-            _hasStartedMotion = YES;
-            _spotifyFrame = pres.frame;
-        } else if (!_hasStartedMotion) {
-            _spotifyFrame = (CGRect){CGPointMake(0, _opening ? full.size.height : 0), overlay.bounds.size};
-        } else {
-            _spotifyFrame = overlay.layer.frame;
-        }
+        _spotifyFrame = pres ? pres.frame : overlay.layer.frame;
     } else {
         _spotifyFrame = overlay.frame;
     }
 
-    // Apple Music iOS 26 asymmetric expansion:
-    // Horizontal edges & bottom expand briskly into place while the top rises with the velvety spring.
-    CGFloat tX = (CGFloat)(1.0 - pow(1.0 - t, 2.1));
-    CGFloat tBottom = (CGFloat)(1.0 - pow(1.0 - t, 2.5));
-    CGFloat left = lerp(CGRectGetMinX(_card), CGRectGetMinX(full), tX);
-    CGFloat right = lerp(CGRectGetMaxX(_card), CGRectGetMaxX(full), tX);
-    CGFloat top = lerp(CGRectGetMinY(_card), CGRectGetMinY(full), t);
-    CGFloat bottom = lerp(CGRectGetMaxY(_card), CGRectGetMaxY(full), tBottom);
-    CGRect sheet = CGRectMake(left, top, MAX(1, right - left), MAX(1, bottom - top));
-    CGFloat radius = lerp(_cardRadius, screenRadius(), (CGFloat)pow(t, 0.78));
-
+    CGRect sheet = lerpRect(_card, full, t);
+    CGFloat radius = lerp(_cardRadius, screenRadius(), t);
     CGPoint origin = _follows ? _spotifyFrame.origin : CGPointMake(_spotifyFrame.origin.x, sheet.origin.y);
-    // Pure 2D translation (1:1 scale, ZERO shrinking): pins overlay's top EXACTLY to sheet.origin.y so:
-    //   1) SGRArtworkField covers 100% of _sheet from top to bottom (ZERO horizontal cut seam!)
-    //   2) Header stays strictly at the top of the card (NEVER slides across the cover art!)
-    //   3) Full-scale bottomStack (title/artist/scrubber/controls) naturally rises smoothly up from the bottom of the card!
-    CGFloat subShiftY = sheet.origin.y - origin.y;
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
-        overlay.layer.sublayerTransform = CATransform3DIdentity;
-        if (!self->_follows) overlay.frame = (CGRect){CGPointMake(origin.x, sheet.origin.y), self->_spotifyFrame.size};
+        if (!self->_follows) overlay.frame = (CGRect){origin, self->_spotifyFrame.size};
 
-        // Measure the resting cover rect in overlay's local bounds (== container bounds at rest).
-        CGRect coverInPlayer = SGRPlayerCoverFrameIn(overlay);
-        if (!CGRectIsNull(coverInPlayer) && coverInPlayer.size.width > 120) {
-            self->_cachedCoverRect = coverInPlayer;
-        } else {
-            coverInPlayer = self->_cachedCoverRect;
-        }
-
-        // Apply pure vertical alignment shift (no scale distortion) and clip via UIView.maskView.
-        overlay.layer.sublayerTransform = CATransform3DMakeTranslation(0, subShiftY, 0);
         self->_maskView.frame = CGRectMake(sheet.origin.x - origin.x, sheet.origin.y - origin.y,
                                            sheet.size.width, sheet.size.height);
         self->_maskView.layer.cornerRadius = radius;
+        if (!self->_follows) overlay.alpha = ramp(0.15, 0.70, t);
 
-        // Translucent real Liquid Glass early, then bloom the full player smoothly inside the card.
-        overlay.alpha = ramp(0.18, 0.72, t);
-
-        // Gentle extra buoyant lift on npv.bottomStackView (title, artist, scrubber, controls, footer)
-        // on top of the sheet's upward travel so the lower half floats silkily into place like Apple Music.
-        if (self->_bottomStack) {
-            CGFloat stackCurve = (CGFloat)(1.0 - pow(1.0 - t, 1.75));
-            CGFloat extraLift = 48.0 * (1.0 - stackCurve);
-            CGFloat stackScale = lerp(0.96, 1.0, ramp(0.20, 0.92, t));
-            self->_bottomStack.transform = CGAffineTransformConcat(
-                CGAffineTransformMakeScale(stackScale, stackScale),
-                CGAffineTransformMakeTranslation(0, extraLift)
-            );
-            self->_bottomStack.alpha = ramp(0.22, 0.68, t);
-        }
-
-        // Player header (v, playlist title, ...) blooms in cleanly at the top right after the mini-bar exits.
-        if (self->_headerView) {
-            self->_headerView.alpha = ramp(0.45, 0.86, t);
-        }
-
-        // Expanding real iOS 26 Liquid Glass sheet + album-colored backdrop fill.
+        // Lightweight GPU cornerRadius during interactive finger drag (never rebuild SGShapeGlass per frame!).
         self->_sheet.frame = sheet;
-        if ([self->_sheet isKindOfClass:UIVisualEffectView.class]) {
-            if (fabs(radius - self->_lastSheetRadius) > 0.25) {
-                self->_lastSheetRadius = radius;
-                SGShapeGlass(self->_sheet, radius, NO);
-            }
-        } else {
-            self->_sheet.layer.cornerRadius = radius;
-        }
-        self->_fieldFill.frame = self->_sheet.bounds;
+        self->_sheet.layer.cornerRadius = radius;
         self->_fieldFill.layer.cornerRadius = radius;
-        self->_fieldFill.alpha = ramp(0.22, 0.78, t);
+        self->_fieldFill.alpha = ramp(0.20, 0.78, t);
 
-        // Mini-player text & controls ride the top edge of the expanding glass card and dissolve out cleanly.
-        CGFloat riderAlpha = 1.0 - ramp(0.05, 0.40, t);
+        if (self->_bottomStack) {
+            CGFloat drop = 56.0 * (1.0 - t);
+            CGFloat sc = lerp(0.95, 1.0, t);
+            self->_bottomStack.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(sc, sc),
+                                                                   CGAffineTransformMakeTranslation(0, drop));
+            self->_bottomStack.alpha = ramp(0.32, 0.85, t);
+        }
+        if (self->_headerView) {
+            self->_headerView.alpha = ramp(0.45, 0.88, t);
+        }
+
+        CGFloat riderAlpha = 1.0 - ramp(0.05, 0.42, t);
         if (self->_barRider) {
             self->_barRider.frame = CGRectMake(0, 0, sheet.size.width, self->_card.size.height);
-            if (self->_barMaskView) {
-                CGFloat artEnd = CGRectGetMaxX(self->_barArtwork) - CGRectGetMinX(self->_card) + 2;
-                self->_barMaskView.frame = CGRectMake(artEnd, 0, MAX(0, sheet.size.width - artEnd), self->_card.size.height);
-            }
             self->_barRider.alpha = riderAlpha;
         } else if (bar && bar.superview == container) {
-            CGFloat rise = sheet.origin.y - self->_card.origin.y;
             CGRect f = self->_follows ? self->_barOrigFrame : self->_barRest;
-            f.origin.y += rise;
+            f.origin.y += (sheet.origin.y - self->_card.origin.y);
             bar.frame = f;
             bar.alpha = riderAlpha;
         }
 
-        // Independent flying rounded-square artwork in container coordinates (harmonious with the rising sheet).
         if (self->_coverWrap && self->_cover) {
-            if (CGRectIsNull(coverInPlayer)) {
-                self->_coverWrap.hidden = YES;
-            } else {
-                self->_coverWrap.hidden = NO;
-                if (!self->_coverHidden) {
-                    SGRPlayerSetCoverHidden(YES);
-                    self->_coverHidden = YES;
-                }
-                CGFloat tArt = (CGFloat)(1.0 - pow(1.0 - t, 1.18));
-                CGRect coverFrame = lerpRect(self->_barArtwork, coverInPlayer, tArt);
-                CGFloat artRadius = lerp(kMiniArtRadius, SGRRadiusArtwork * SGRPlayerCoverScale(), tArt);
-                self->_coverWrap.frame = coverFrame;
-                self->_cover.layer.cornerRadius = artRadius;
-                self->_coverWrap.layer.shadowRadius = 22.0 * tArt;
-                self->_coverWrap.layer.shadowOpacity = (float)(0.30 * ramp(0.14, 0.86, t));
-                self->_coverWrap.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self->_coverWrap.bounds cornerRadius:artRadius].CGPath;
-                self->_coverWrap.alpha = SGRPlayerMotionShowing() ? 1.0 - ramp(0.62, 1.0, t) : 1.0;
-            }
+            CGRect curCover = lerpRect(self->_barArtwork, self->_coverRestRect, t);
+            self->_coverWrap.transform = rectToRectTransform(self->_coverRestRect, curCover);
+            CGFloat fullArtRadius = SGRRadiusArtwork * SGRPlayerCoverScale();
+            self->_cover.layer.cornerRadius = lerp(self->_miniArtCornerUnscaled, fullArtRadius, t);
+            self->_coverWrap.layer.shadowOpacity = (float)(0.28 * ramp(0.20, 0.85, t));
+            self->_coverWrap.alpha = SGRPlayerMotionShowing() ? 1.0 - ramp(0.60, 1.0, t) : 1.0;
         }
     }];
     [CATransaction commit];
 }
 
 - (void)tearDown:(BOOL)needsGlassReset {
+    if (_tornDown) return;
+    _tornDown = YES;
+    for (UIViewPropertyAnimator *anim in _animators) {
+        if (anim.state != UIViewAnimatingStateInactive) [anim stopAnimation:YES];
+    }
+    [_animators removeAllObjects];
+
     UIView *overlay = _overlay;
     UIView *bar = _bar;
+    BOOL keepSmoothTail = (_gpuDriven && _opening && !needsGlassReset);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
@@ -414,17 +622,25 @@ static char kBottomStackFindKey;
         if (overlay.maskView == self->_maskView) overlay.maskView = nil;
         overlay.alpha = self->_follows ? 1.0 : self->_spotifyAlpha;
         if (overlay && !self->_follows) overlay.frame = self->_spotifyFrame;
-        if (self->_bottomStack) {
-            self->_bottomStack.transform = CGAffineTransformIdentity;
-            self->_bottomStack.alpha = 1.0;
+        if (!keepSmoothTail) {
+            if (self->_bottomStack) {
+                self->_bottomStack.transform = CGAffineTransformIdentity;
+                self->_bottomStack.alpha = 1.0;
+            }
+            for (UIView *row in self->_staggerRows) {
+                [row.layer removeAnimationForKey:@"sgr_cascade"];
+                row.layer.sublayerTransform = CATransform3DIdentity;
+            }
         }
-        if (self->_headerView) {
+        [self->_staggerRows removeAllObjects];
+        if (self->_headerView && !keepSmoothTail) {
             self->_headerView.transform = CGAffineTransformIdentity;
             self->_headerView.alpha = 1.0;
         }
         if (bar) {
             if (bar.maskView == self->_barMaskView) bar.maskView = nil;
             if (self->_follows) bar.hidden = NO;
+            bar.alpha = 1.0;
         }
         if (!overlay.layer.backgroundColor) overlay.layer.backgroundColor = self->_overlayColor;
         [self->_sheet removeFromSuperview];
@@ -485,8 +701,6 @@ static SGRPlayerMorph *morphFor(SPTBarOverlayPresentationTransition *transition,
 #pragma mark - 9.1.90
 
 static const CFTimeInterval kGiveUp = 0.9;
-static const CFTimeInterval kSpringOpenMax = 0.48;
-static const CFTimeInterval kSpringCloseMax = 0.34;
 static const float kCloseSpeed = 1.45;
 
 @interface SGRMorphFollower : NSObject
@@ -499,7 +713,7 @@ static const float kCloseSpeed = 1.45;
 @property (nonatomic) CFTimeInterval startTime;
 @property (nonatomic) CFTimeInterval settledSince;
 @property (nonatomic) BOOL sped;
-@property (nonatomic) BOOL closing, wasInteractive, springDriven;
+@property (nonatomic) BOOL closing, wasInteractive, gpuMode;
 @end
 
 static void runFaster(CALayer *layer) {
@@ -516,42 +730,12 @@ static void runFaster(CALayer *layer) {
         [self finishWithReset:NO];
         return;
     }
-    CFTimeInterval now = CACurrentMediaTime();
-    BOOL interactive = self.context.isInteractive;
-
-    // Non-interactive tap-to-open and tap-to-close run on our own 120Hz Apple Music spring clock:
-    // eliminates the frame-0 full-player flash and Spotify's bottom dead zone.
-    if (self.springDriven && !interactive) {
-        CFTimeInterval elapsed = MAX(0, now - self.startTime);
-        CGFloat t;
-        if (!self.closing) {
-            t = springProgress(elapsed, 13.8, 5.2);
-            [self.morph apply:t];
-            BOOL done = (t >= 0.996 || elapsed >= kSpringOpenMax) && overlay.layer.animationKeys.count == 0;
-            if (done || elapsed >= kGiveUp) [self finishWithReset:NO];
-        } else {
-            t = 1.0 - springProgress(elapsed, 17.5, 7.0);
-            [self.morph apply:t];
-            BOOL done = (t <= 0.004 || elapsed >= kSpringCloseMax) && overlay.layer.animationKeys.count == 0;
-            if (done || elapsed >= kGiveUp) [self finishWithReset:NO];
-        }
-        return;
-    }
-
-    // Interactive pull-down (and post-release settle): tracks the finger 1:1 with zero flash on frame 0.
     CALayer *pres = overlay.layer.presentationLayer;
     CGFloat rest = self.morph.restY > 0 ? self.morph.restY : container.bounds.size.height;
-    CGFloat y;
-    if (pres) {
-        y = pres.frame.origin.y;
-    } else if (interactive) {
-        y = overlay.layer.frame.origin.y;
-    } else {
-        y = self.closing ? 0 : rest;
-    }
+    BOOL interactive = self.context.isInteractive;
+    CGFloat y = pres ? pres.frame.origin.y : (interactive ? overlay.layer.frame.origin.y : (self.closing ? 0 : rest));
     [self.morph apply:rest > 0 ? MIN(1, MAX(0, 1 - y / rest)) : 1];
 
-    // Speed up only an actual downward close after release, never a cancelled pull snapping back to top.
     if (self.closing && self.wasInteractive && !interactive && !self.sped && y > rest * 0.22) {
         runFaster(container.layer);
         self.sped = YES;
@@ -561,17 +745,15 @@ static void runFaster(CALayer *layer) {
     BOOL moving = overlay.layer.animationKeys.count > 0 || fabs(y - self.lastY) > 0.5 || (interactive && !settledAtTop);
     self.lastY = y;
     self.still = moving ? 0 : self.still + 1;
+    CFTimeInterval now = CACurrentMediaTime();
     if ((interactive && !settledAtTop) || !self.settledSince) self.settledSince = now;
     if ((self.still >= 3 && !interactive) || (settledAtTop && self.still >= 20) || now - self.settledSince > kGiveUp) {
-        // Only trigger 2-frame glass portal reset when a dismiss pull snapped back to top (cancelled).
         [self finishWithReset:(self.closing && settledAtTop)];
     }
 }
 
 - (void)finishWithReset:(BOOL)resetGlass {
-    if (!self.link) return;
-    static NSUInteger logged;
-    if (logged++ < 3) SGLog(@"player morph: let go after %.2f s (%@)", CACurrentMediaTime() - self.startTime, self.springDriven ? @"spring" : @"follow");
+    if (!self.morph) return;
     [self.link invalidate];
     self.link = nil;
     if (self.sped) {
@@ -579,6 +761,7 @@ static void runFaster(CALayer *layer) {
         layer.speed = 1;
         layer.beginTime = 0;
         layer.timeOffset = 0;
+        self.sped = NO;
     }
     [self.morph tearDown:resetGlass];
     self.morph = nil;
@@ -606,6 +789,7 @@ static void followTransition(id transition, id<UIViewControllerContextTransition
     if (!morph) return;
     [morph follow];
     ((UIView *)ivarOf(transition, "tabBarSnapshotView")).alpha = 0;
+
     SGRMorphFollower *follower = [SGRMorphFollower new];
     follower.morph = morph;
     follower.container = container;
@@ -615,20 +799,32 @@ static void followTransition(id transition, id<UIViewControllerContextTransition
     follower.startTime = CACurrentMediaTime();
     follower.closing = !opening;
     follower.wasInteractive = context.isInteractive;
-    follower.springDriven = !context.isInteractive;
-    if (follower.closing && !context.isInteractive) {
-        runFaster(container.layer);
-        follower.sped = YES;
-    }
-    follower.link = [CADisplayLink displayLinkWithTarget:follower selector:@selector(tick:)];
-    follower.link.preferredFrameRateRange = CAFrameRateRangeMake(80, 120, 120);
-    [follower.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     objc_setAssociatedObject(transition, &kFollowerKey, follower, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    // Apply initial frame (t=0 for open, t=1 for close) synchronously BEFORE the first CA commit: zero flash.
-    [morph apply:opening ? 0.0 : 1.0];
+
+    if (!context.isInteractive) {
+        // Pure GPU Render-Server 120 FPS path: ZERO CADisplayLink!
+        follower.gpuMode = YES;
+        if (follower.closing) {
+            runFaster(container.layer);
+            follower.sped = YES;
+        }
+        [morph startGPUTransition];
+        // Safety net in case animationEnded: is delayed or skipped.
+        __weak SGRMorphFollower *weakFollower = follower;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((opening ? 0.68 : 0.50) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakFollower finishWithReset:NO];
+        });
+    } else {
+        // Interactive finger pull-down path.
+        follower.link = [CADisplayLink displayLinkWithTarget:follower selector:@selector(tick:)];
+        follower.link.preferredFrameRateRange = CAFrameRateRangeMake(80, 120, 120);
+        [follower.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        [morph apply:opening ? 0.0 : 1.0];
+    }
+
     static NSUInteger logged;
-    if (logged++ < 3) SGLog(@"player morph: follows CompactOverlayTransition (%@%@)", opening ? @"open" : @"close",
-                            context.isInteractive ? @", interactive" : @", spring");
+    if (logged++ < 3) SGLog(@"player morph: CompactOverlayTransition (%@, %@)", opening ? @"open" : @"close",
+                            context.isInteractive ? @"interactive" : @"120fps-gpu");
 }
 
 %hook _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition
