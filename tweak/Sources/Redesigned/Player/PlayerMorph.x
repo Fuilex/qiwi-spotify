@@ -37,9 +37,9 @@ static const CGFloat kMiniArtRadius = 8;
 static const CGFloat kFieldMinAlpha = 0.70;
 static const CGFloat kDimMaxAlpha = 0.40;
 static const CGFloat kControlsShiftY = 40.0;
-static const NSTimeInterval kAppleMusicOpenDuration = 0.54;
+static const NSTimeInterval kAppleMusicOpenDuration = 0.46;
 static const NSTimeInterval kAppleMusicCloseDuration = 0.34;
-static const CGFloat kAppleMusicOpenDamping = 0.90;
+static const CGFloat kAppleMusicOpenDamping = 0.89;
 static const CGFloat kAppleMusicCloseDamping = 0.92;
 
 static CGRect sg_lastCoverRect;
@@ -433,21 +433,22 @@ static CGAffineTransform rectToRectTransform(CGRect from, CGRect to) {
             }
 
             [UIView animateKeyframesWithDuration:0 delay:0 options:0 animations:^{
-                // 1. Mini-player pinned to top of card: alpha 1 -> 0 across progress 0.0 .. 0.3
+                // 1. Mini-player pinned to top of card: fades out cleanly over the first 30% of spring travel
+                // so it is completely gone before the card reaches the playlist header at the top.
                 if (self->_barRider) {
-                    [UIView addKeyframeWithRelativeStartTime:0.0 relativeDuration:0.3 animations:^{
+                    [UIView addKeyframeWithRelativeStartTime:0.0 relativeDuration:0.18 animations:^{
                         self->_barRider.alpha = 0.0;
                     }];
                 }
-                // 2. Full player controls inside same card: alpha 0 -> 1 and 40 pt lift across progress 0.2 .. 0.7
+                // 2. Full player controls inside same card: fade 0 -> 1 and 40 pt lift across progress 0.2 .. 0.7
                 if (self->_controlsOverlay) {
-                    [UIView addKeyframeWithRelativeStartTime:0.2 relativeDuration:0.5 animations:^{
+                    [UIView addKeyframeWithRelativeStartTime:0.14 relativeDuration:0.44 animations:^{
                         self->_controlsOverlay.alpha = 1.0;
                         self->_controlsOverlay.transform = CGAffineTransformIdentity;
                     }];
                 }
                 if (self->_coverWrap && SGRPlayerMotionShowing()) {
-                    [UIView addKeyframeWithRelativeStartTime:0.6 relativeDuration:0.4 animations:^{
+                    [UIView addKeyframeWithRelativeStartTime:0.55 relativeDuration:0.40 animations:^{
                         self->_coverWrap.alpha = 0.0;
                     }];
                 }
@@ -483,8 +484,10 @@ static CGAffineTransform rectToRectTransform(CGRect from, CGRect to) {
             if (self->_controlsClip && self->_controlsOverlay) {
                 self->_controlsClip.frame = self->_card;
                 self->_controlsClip.layer.cornerRadius = self->_cardRadius;
-                self->_controlsOverlay.center = CGPointMake(full.size.width / 2.0 - self->_card.origin.x,
-                                                            full.size.height / 2.0 - self->_card.origin.y);
+                // On close, let controls ride DOWN inside the shrinking card (centered horizontally,
+                // moving vertically WITH the card) so the shrinking cover never overlaps the track text,
+                // matching Apple Music's pull-down/close sheet.
+                self->_controlsOverlay.center = CGPointMake(self->_card.size.width / 2.0, full.size.height / 2.0);
             }
 
             if (self->_coverWrap && self->_cover) {
@@ -494,16 +497,16 @@ static CGAffineTransform rectToRectTransform(CGRect from, CGRect to) {
             }
 
             [UIView animateKeyframesWithDuration:0 delay:0 options:0 animations:^{
-                // Full player controls fade & shift down 40 pt across progress 0.7 -> 0.2 (relative 0.3 .. 0.8)
+                // Full player controls fade & drift down 40 pt cleanly below the shrinking cover
                 if (self->_controlsOverlay) {
-                    [UIView addKeyframeWithRelativeStartTime:0.3 relativeDuration:0.5 animations:^{
+                    [UIView addKeyframeWithRelativeStartTime:0.0 relativeDuration:0.45 animations:^{
                         self->_controlsOverlay.alpha = 0.0;
                         self->_controlsOverlay.transform = CGAffineTransformMakeTranslation(0, kControlsShiftY);
                     }];
                 }
-                // Mini-player fades smoothly back in across progress 0.3 -> 0.0 (relative 0.7 .. 1.0)
+                // Mini-player fades smoothly back in as the card settles into the mini-player pill
                 if (self->_barRider) {
-                    [UIView addKeyframeWithRelativeStartTime:0.7 relativeDuration:0.3 animations:^{
+                    [UIView addKeyframeWithRelativeStartTime:0.55 relativeDuration:0.45 animations:^{
                         self->_barRider.alpha = 1.0;
                     }];
                 }
@@ -538,6 +541,14 @@ static CGAffineTransform rectToRectTransform(CGRect from, CGRect to) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
+        // Keep Spotify's real overlay & bar snapshot strictly invisible on every interactive frame
+        // (Spotify's CompactOverlayTransition writes overlay.alpha = 1 during drag, which caused a
+        // second sliding player behind/below our card).
+        UIView *overlay = self->_overlay;
+        if (overlay && overlay.layer.opacity != 0.0f) overlay.layer.opacity = 0.0f;
+        UIView *bar = self->_bar;
+        if (bar && !bar.hidden) bar.hidden = YES;
+
         // Black dim layer under card: alpha = 0.4 * progress.
         self->_dimView.alpha = kDimMaxAlpha * t;
 
@@ -553,12 +564,19 @@ static CGAffineTransform rectToRectTransform(CGRect from, CGRect to) {
             self->_barRider.alpha = 1.0 - ramp(0.0, 0.3, t);
         }
 
-        // Full player controls inside same card: alpha 0 -> 1 and 40 pt shift on progress 0.2 .. 0.7.
+        // Full player controls inside same card:
+        // - On open: anchored in screen space + 40 pt upward shift on progress 0.2 .. 0.7
+        // - On close / interactive pull-down: ride DOWN with the card (matching Apple Music's
+        //   pull-down sheet) so the shrinking cover stays cleanly above the title & controls.
         if (self->_controlsClip && self->_controlsOverlay) {
             self->_controlsClip.frame = sheet;
             self->_controlsClip.layer.cornerRadius = radius;
-            self->_controlsOverlay.center = CGPointMake(full.size.width / 2.0 - sheet.origin.x,
-                                                        full.size.height / 2.0 - sheet.origin.y);
+            if (self->_opening) {
+                self->_controlsOverlay.center = CGPointMake(full.size.width / 2.0 - sheet.origin.x,
+                                                            full.size.height / 2.0 - sheet.origin.y);
+            } else {
+                self->_controlsOverlay.center = CGPointMake(sheet.size.width / 2.0, full.size.height / 2.0);
+            }
             self->_controlsOverlay.alpha = controlsT;
             self->_controlsOverlay.transform = CGAffineTransformMakeTranslation(0, kControlsShiftY * (1.0 - controlsT));
         }
