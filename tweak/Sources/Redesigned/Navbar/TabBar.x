@@ -7,6 +7,7 @@
 #import "Shared/Navigation/TabIcons.h"
 #import "Headers/SPTEncoreIconView.h"
 #import <objc/message.h>
+#import <Accelerate/Accelerate.h>
 
 static char kBarKey, kHostKey, kDockKey, kDockContainerKey, kTravelGlyphsKey, kMiddleGlyphsKey, kTabLabelsKey, kSelectionPillKey;
 static __weak UIView *sg_stockBar;
@@ -294,14 +295,16 @@ typedef void (^SGRDockRenderer)(SGRDockPose pose, BOOL finished);
 
 @interface SGRDockTimeline : NSObject
 @property (nonatomic, readonly) SGRDockPose pose;
-- (void)startFrom:(SGRDockPose)pose compact:(BOOL)compact render:(SGRDockRenderer)render;
+@property (nonatomic, readonly) SGRDockPose velocity;
+@property (nonatomic, strong) UIView *optics;
+- (void)startFrom:(SGRDockPose)pose velocity:(SGRDockPose)velocity compact:(BOOL)compact render:(SGRDockRenderer)render;
 - (void)stop;
 @end
 
 @implementation SGRDockTimeline {
     CADisplayLink *_link;
-    SGRDockPose _from;
-    CFTimeInterval _start, _duration;
+    SGRDockPose _from, _initialVelocity;
+    CFTimeInterval _start, _duration, _previous;
     BOOL _compact;
     SGRDockRenderer _render;
 }
@@ -309,13 +312,24 @@ typedef void (^SGRDockRenderer)(SGRDockPose pose, BOOL finished);
 - (void)stop {
     [_link invalidate];
     _link = nil;
+    [_optics removeFromSuperview];
+    _optics = nil;
     _render = nil;
 }
 
 - (void)tick:(CADisplayLink *)link {
     if (link != _link) return;
-    double t = (link.timestamp - _start) / _duration;
-    _pose = SGRDockSample(_from, _compact, t);
+    if (!_start) _previous = _start = link.timestamp;
+    double t = (link.targetTimestamp - _start) / _duration;
+    double dt = link.targetTimestamp - _previous;
+    SGRDockPose next = SGRDockSample(_from, _initialVelocity, _compact, t);
+    if (dt > 0.001) {
+        _velocity = (SGRDockPose){(next.tabs - _pose.tabs) / dt,
+                                 (next.squeeze - _pose.squeeze) / dt,
+                                 (next.drop - _pose.drop) / dt};
+    }
+    _previous = link.targetTimestamp;
+    _pose = next;
     SGRDockRenderer render = _render;
     if (t >= 1.0) [self stop];
     [CATransaction begin];
@@ -324,12 +338,12 @@ typedef void (^SGRDockRenderer)(SGRDockPose pose, BOOL finished);
     [CATransaction commit];
 }
 
-- (void)startFrom:(SGRDockPose)pose compact:(BOOL)compact render:(SGRDockRenderer)render {
+- (void)startFrom:(SGRDockPose)pose velocity:(SGRDockPose)velocity compact:(BOOL)compact render:(SGRDockRenderer)render {
     _from = _pose = pose;
+    _initialVelocity = _velocity = velocity;
     _compact = compact;
     _render = [render copy];
     _duration = MAX(0.001, SGRDockDuration(pose, compact));
-    _start = CACurrentMediaTime();
     _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
     _link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
     [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
@@ -348,7 +362,9 @@ static SGRDockTimeline *sg_barAnimator;
     Class containerClass = NSClassFromString(@"UIGlassContainerEffect");
     UIVisualEffect *effect = containerClass ? [containerClass new] : nil;
     if (effect && [effect respondsToSelector:@selector(setSpacing:)]) {
-        ((void (*)(id, SEL, CGFloat))objc_msgSend)(effect, @selector(setSpacing:), (CGFloat)kDockGap);
+        // Only the two navigation surfaces share this glass. Keep their neck
+        // connected briefly after Search moves beyond the edge of the row.
+        ((void (*)(id, SEL, CGFloat))objc_msgSend)(effect, @selector(setSpacing:), (CGFloat)22);
     }
     if (!(self = [super initWithEffect:effect])) return nil;
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -581,6 +597,86 @@ static CGRect dockRect(CGRect a, CGRect b, CGFloat t) {
                                a.size.height + (b.size.height - a.size.height) * t)};
 }
 
+// Only the secondary symbols and captions go out of focus. Make one small
+// premultiplied bitmap per transition, never a blurred snapshot of the music.
+static UIImage *softDockContents(NSArray<UIImageView *> *icons, NSArray<UILabel *> *labels, CGRect pill) {
+    if (CGRectIsEmpty(pill)) return nil;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.scale = 1;
+    format.opaque = NO;
+    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:pill.size format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef cg = ctx.CGContext;
+        for (NSArray *group in @[icons, labels]) {
+            for (UIView *v in group) {
+                if (v.hidden || CGRectIsEmpty(v.bounds)) continue;
+                [v layoutIfNeeded];
+                CGContextSaveGState(cg);
+                CGContextTranslateCTM(cg, v.frame.origin.x - pill.origin.x, v.frame.origin.y - pill.origin.y);
+                [v.layer renderInContext:cg];
+                CGContextRestoreGState(cg);
+            }
+        }
+        if (CGBitmapContextGetBitsPerPixel(cg) != 32) return;
+        vImage_Buffer src = {CGBitmapContextGetData(cg), CGBitmapContextGetHeight(cg),
+                             CGBitmapContextGetWidth(cg), CGBitmapContextGetBytesPerRow(cg)};
+        if (!src.data || src.width < 5 || src.height < 5) return;
+        vImage_Buffer tmp = {0};
+        if (vImageBuffer_Init(&tmp, src.height, src.width, 32, kvImageNoFlags) != kvImageNoError) return;
+        if (vImageBoxConvolve_ARGB8888(&src, &tmp, NULL, 0, 0, 3, 5, NULL, kvImageEdgeExtend) == kvImageNoError)
+            vImageBoxConvolve_ARGB8888(&tmp, &src, NULL, 0, 0, 3, 3, NULL, kvImageEdgeExtend);
+        free(tmp.data);
+    }];
+}
+
+// A narrow reflection follows the opposing curved edges as the two panes part.
+// The actual refraction and joining of the panes stay with UIGlassContainerEffect.
+@interface SGRDockLens : UIView
+@property (nonatomic, readonly) UIImageView *blurred;
+- (instancetype)initFacingRight:(BOOL)right;
+- (void)placeInRect:(CGRect)rect intensity:(CGFloat)intensity;
+@end
+
+@implementation SGRDockLens {
+    CAGradientLayer *_light;
+    CAShapeLayer *_edge;
+}
+
+- (instancetype)initFacingRight:(BOOL)right {
+    if (!(self = [super initWithFrame:CGRectZero])) return nil;
+    self.userInteractionEnabled = NO;
+    self.clipsToBounds = YES;
+    self.layer.cornerCurve = kCACornerCurveContinuous;
+    _blurred = [UIImageView new];
+    [self addSubview:_blurred];
+    _light = [CAGradientLayer layer];
+    _light.startPoint = CGPointMake(right ? 0 : 1, 0.5);
+    _light.endPoint = CGPointMake(right ? 1 : 0, 0.5);
+    _light.colors = @[(id)UIColor.clearColor.CGColor, (id)UIColor.clearColor.CGColor, (id)UIColor.whiteColor.CGColor];
+    _light.locations = @[@0, @0.55, @1];
+    _edge = [CAShapeLayer layer];
+    _edge.fillColor = nil;
+    _edge.strokeColor = UIColor.whiteColor.CGColor;
+    _edge.lineWidth = 1.0;
+    _light.mask = _edge;
+    [self.layer addSublayer:_light];
+    return self;
+}
+
+- (void)placeInRect:(CGRect)rect intensity:(CGFloat)intensity {
+    place(self, rect);
+    CGFloat radius = MIN(rect.size.width, rect.size.height) * 0.5;
+    self.layer.cornerRadius = radius;
+    _light.opacity = (float)(0.38 * intensity);
+    if (intensity < 0.001) return;
+    _light.frame = self.bounds;
+    _edge.frame = self.bounds;
+    _edge.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 0.5, 0.5)
+                                             cornerRadius:MAX(0, radius - 0.5)].CGPath;
+}
+@end
+
 // Two free-moving glyph views hosted above both the system tab bar and the glass dock container so
 // the left (active) and right (Search) icons physically glide between their exact UITabBar icon positions
 // and the two minimized circles without ever being clipped, deleted, or recreated.
@@ -780,6 +876,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     NSArray<UIImageView *> *travel = travelGlyphs(stockBar, host);
     CGFloat rest = minimized ? 0 : 1;
     SGRDockPose initial = sg_barAnimator ? sg_barAnimator.pose : (SGRDockPose){rest, rest, rest};
+    SGRDockPose velocity = sg_barAnimator ? sg_barAnimator.velocity : (SGRDockPose){0};
     [sg_barAnimator stop];
     sg_barAnimator = nil;
 
@@ -810,7 +907,9 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     BOOL reduced = UIAccessibilityIsReduceMotionEnabled();
     BOOL willAnimate = animated && !reduced;
     sg_barAnimating = willAnimate;
-    SGRDockCardRenderer renderCard = SGRDockNowPlayingCard(minimized, row, glassHost ?: host, willAnimate);
+    // The mini player passes OVER the expanding row. Putting it into the
+    // navigation glass container fuses it with the moving tab and its icon.
+    SGRDockCardRenderer renderCard = SGRDockNowPlayingCard(minimized, row, host, willAnimate);
 
     bar.transform = CGAffineTransformIdentity;
     CGRect pillInHost = pillIn(host, bar);
@@ -877,6 +976,9 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         }
     };
 
+    BOOL useOptics = willAnimate && !UIAccessibilityIsReduceTransparencyEnabled();
+    SGRDockLens *leftLens = useOptics ? [[SGRDockLens alloc] initFacingRight:YES] : nil;
+    SGRDockLens *rightLens = useOptics && hasRight ? [[SGRDockLens alloc] initFacingRight:NO] : nil;
     void (^prepare)(void) = ^{
         syncTravelImages();
         bar.alpha = 0;
@@ -889,8 +991,28 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             travel[i].alpha = enabled ? 1 : 0;
         }
         selPill.hidden = NO;
-        for (NSUInteger i = 0; i < midCenters.count; i++) midViews[i].hidden = NO;
-        for (NSUInteger i = 0; i < labelCenters.count; i++) labelViews[i].hidden = NO;
+        for (NSUInteger i = 0; i < midCenters.count; i++) {
+            midViews[i].hidden = NO;
+            midViews[i].alpha = 1;
+            midViews[i].transform = CGAffineTransformIdentity;
+            midViews[i].center = midCenters[i].CGPointValue;
+        }
+        for (NSUInteger i = 0; i < labelCenters.count; i++) {
+            labelViews[i].hidden = NO;
+            labelViews[i].alpha = 1;
+            labelViews[i].transform = CGAffineTransformIdentity;
+            labelViews[i].center = labelCenters[i].CGPointValue;
+        }
+        if (leftLens) {
+            UIView *optics = [[UIView alloc] initWithFrame:host.bounds];
+            optics.userInteractionEnabled = NO;
+            optics.accessibilityElementsHidden = YES;
+            [host insertSubview:optics belowSubview:travel[0]];
+            [optics addSubview:leftLens];
+            if (rightLens) [optics addSubview:rightLens];
+            sg_barAnimator.optics = optics;
+            leftLens.blurred.image = softDockContents(midViews, labelViews, pillInHost);
+        }
     };
 
     void (^settle)(void) = ^{
@@ -922,40 +1044,57 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     };
     SGRDockRenderer render = ^(SGRDockPose pose, BOOL finished) {
         CGFloat t = pose.tabs;
-        // First detach Search, then pull the selected glyph through the
-        // contracting left capsule. Secondary items disappear before crossing it.
-        CGFloat peel = SGRDockEase(t / 0.82);
-        CGFloat fade = 1.0 - SGRDockEase(t / 0.90);
-        CGFloat labelFade = 1.0 - SGRDockEase(t / 0.60);
+        CGFloat bounded = MAX(0, MIN(1, t));
+        CGFloat pressure = 4 * bounded * (1 - bounded);
+        CGFloat peel = SGRDockRamp(0.08, 0.92, t);
+        CGFloat fade = 1 - SGRDockRamp(0.01, 0.29, t);
+        CGFloat labelFade = 1 - SGRDockRamp(0, 0.21, t);
+        CGFloat dx = circle0InHost.origin.x - circle0.origin.x;
+        CGFloat dy = circle0InHost.origin.y - circle0.origin.y;
+
+        // Stretch the two shoulders before the neck breaks. Both glass panes
+        // stay opaque; the shared material draws their union and separation.
         CGRect left = dockRect(shape0, circle0, t);
+        left = CGRectInset(left, -2.0 * pressure, 1.45 * pressure);
         place(buttons[0], left);
         buttons[0].alpha = 1;
+        CGRect leftInHost = CGRectOffset(left, dx, dy);
+        CGFloat reflection = pressure * SGRDockRamp(0.18, 0.45, t);
+        [leftLens placeInRect:leftInHost intensity:reflection];
+        leftLens.blurred.frame = CGRectOffset(pillInHost, -leftInHost.origin.x - 6 * pressure, -leftInHost.origin.y);
+        leftLens.blurred.alpha = 0.90 * (1 - fade) * (1 - SGRDockRamp(0.20, 0.76, t));
         if (hasRight) {
-            place(buttons[1], dockRect(shape1, circle1, peel));
-            buttons[1].alpha = peel;
+            CGRect right = dockRect(shape1, circle1, peel);
+            right.origin.x -= 14 * pressure;
+            right.size.width += 14 * pressure;
+            right = CGRectInset(right, 0, 1.15 * pressure);
+            place(buttons[1], right);
+            buttons[1].alpha = 1;
+            [rightLens placeInRect:CGRectOffset(right, dx, dy) intensity:reflection];
+            CGPoint search = dockPoint(barCenter1, dockCenter1, peel);
+            search.x -= 9 * pressure;
+            travel[1].center = search;
+            travel[1].transform = CGAffineTransformMakeScale(1 + 0.065 * pressure, 1 - 0.035 * pressure);
         }
-        travel[0].center = dockPoint(barCenter0, dockCenter0, t);
-        if (hasRight) travel[1].center = dockPoint(barCenter1, dockCenter1, peel);
-
-        CGRect selection = dockRect(selRect, activeCircleInHost, rightActive ? peel : t);
+        CGFloat follow = t - 0.07 * pressure;
+        CGPoint active = dockPoint(barCenter0, dockCenter0, follow);
+        active.x = MIN(active.x, CGRectGetMaxX(leftInHost) - MIN(20, left.size.width * 0.5));
+        travel[0].center = active;
+        travel[0].transform = CGAffineTransformMakeScale(1 + 0.055 * pressure, 1 + 0.025 * pressure);
+        CGRect selection = dockRect(selRect, activeCircleInHost, rightActive ? peel : follow);
         place(selPill, selection);
         selPill.layer.cornerRadius = MIN(selection.size.width, selection.size.height) * 0.5;
-        selPill.alpha = fade;
-        CGFloat scale = 0.65 + 0.35 * fade;
+        selPill.alpha = 1 - SGRDockRamp(0, 0.48, t);
         for (NSUInteger i = 0; i < midCenters.count; i++) {
             UIImageView *glyph = midViews[i];
             CGPoint center = midCenters[i].CGPointValue;
-            glyph.center = dockPoint(center, dockCenter0, t * 0.35);
-            glyph.transform = CGAffineTransformMakeScale(scale, scale);
+            glyph.center = CGPointMake(center.x - 6 * pressure, center.y);
             glyph.alpha = fade;
         }
         for (NSUInteger i = 0; i < labelCenters.count; i++) {
             UILabel *label = labelViews[i];
             CGPoint center = labelCenters[i].CGPointValue;
-            BOOL search = allSources[i] == buttons[1].source;
-            CGFloat progress = search ? peel : (allSources[i] == buttons[0].source ? t : t * 0.35);
-            label.center = dockPoint(center, search ? dockCenter1 : dockCenter0, progress);
-            label.transform = CGAffineTransformMakeScale(scale, scale);
+            label.center = CGPointMake(center.x - 6 * pressure, center.y);
             label.alpha = labelFade;
         }
         if (renderCard) renderCard(pose.squeeze, pose.drop, finished);
@@ -975,7 +1114,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         prepare();
         render(initial, NO);
     }];
-    [sg_barAnimator startFrom:initial compact:minimized render:render];
+    [sg_barAnimator startFrom:initial velocity:velocity compact:minimized render:render];
 }
 
 #pragma mark - the system bar
@@ -1379,9 +1518,8 @@ static void syncBar(UIView *stockBar) {
     }
     else if (stockBar.subviews.lastObject != host) [stockBar bringSubviewToFront:host];
     if (host.window && !sg_barAnimating) {
-        UIView *glassHost = nil;
-        CGRect row = layoutDock(stockBar, host, bar, NULL, NULL, &glassHost);
-        if (sg_minimized) SGRDockNowPlayingCard(YES, row, glassHost ?: host, NO);
+        CGRect row = layoutDock(stockBar, host, bar, NULL, NULL, NULL);
+        if (sg_minimized) SGRDockNowPlayingCard(YES, row, host, NO);
     }
     if (installing && sg_minimized && host.window) applyMinimized(stockBar, NO);
     logBarOnce(bar);

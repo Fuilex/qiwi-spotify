@@ -9,29 +9,47 @@ typedef struct {
     double tabs, squeeze, drop;
 } SGRDockPose;
 
-static inline double SGRDockEase(double t) {
-    t = fmax(0.0, fmin(1.0, t));
-    double u = 1.0 - t;
-    return 1.0 - u * u * u * u * (1.0 + 4.0 * t);
+static inline double SGRDockRamp(double begin, double end, double t) {
+    double u = fmax(0, fmin(1, (t - begin) / (end - begin)));
+    return u * u * (3 - 2 * u);
 }
 
 static inline double SGRDockDuration(SGRDockPose from, bool compact) {
     double goal = compact ? 1.0 : 0.0;
     double distance = fmax(fabs(goal - from.tabs),
                            fmax(fabs(goal - from.squeeze), fabs(goal - from.drop)));
-    return 0.270 * sqrt(distance);
+    return 0.36 * sqrt(fmin(1, distance));
 }
 
-static inline SGRDockPose SGRDockSample(SGRDockPose from, bool compact, double t) {
-    // At 60 fps the row contracts in ~11 frames. The card narrows immediately
-    // but waits four frames to descend. On the way up it widens last.
-    double tabs = SGRDockEase(t / (compact ? 0.67 : 0.77));
-    double squeeze = SGRDockEase(compact ? t / 0.87 : (t - 0.28) / 0.72);
-    double drop = SGRDockEase(compact ? (t - 0.24) / 0.76 : (t - 0.04) / 0.74);
-    double goal = compact ? 1.0 : 0.0;
+// Analytic damped spring. Evaluate by elapsed time, including on missed frames.
+// Apply the delay only at rest. A reversal should not freeze a moving surface.
+static inline double SGRDockAxis(double x, double velocity, double goal, double time,
+                                 double delay, double omega, double damping) {
+    double t = fmax(0, time - (fabs(velocity) < 0.01 ? delay : 0));
+    double decay = omega * damping;
+    double freq = omega * sqrt(1 - damping * damping);
+    double delta = x - goal;
+    return goal + exp(-decay * t) * (delta * cos(freq * t) +
+           (velocity + decay * delta) * sin(freq * t) / freq);
+}
+
+static inline SGRDockPose SGRDockSample(SGRDockPose from, SGRDockPose velocity, bool compact, double t) {
+    double goal = compact ? 1 : 0;
+    if (t <= 0) return from;
+    if (t >= 1) return (SGRDockPose){goal, goal, goal};
+    double time = t * 0.36;
+    double rate = SGRDockDuration(from, compact) / 0.36;
+    // Narrow before descending, lift before widening. The row rebounds
+    // independently of the card. Ease the final subpixel tail to exact rest.
+    double tail = 1 - SGRDockRamp(0.78, 1, t);
+    double row = SGRDockAxis(from.tabs, velocity.tabs * rate, goal, time, 0, compact ? 29 : 25, 0.785);
+    double width = SGRDockAxis(from.squeeze, velocity.squeeze * rate, goal, time,
+                               compact ? 0 : 0.070, compact ? 24 : 27, 0.85);
+    double height = SGRDockAxis(from.drop, velocity.drop * rate, goal, time,
+                                compact ? 0.062 : 0, compact ? 28 : 30, 0.82);
     return (SGRDockPose){
-        from.tabs + (goal - from.tabs) * tabs,
-        from.squeeze + (goal - from.squeeze) * squeeze,
-        from.drop + (goal - from.drop) * drop
+        goal + (fmax(-0.027, fmin(1.027, row)) - goal) * tail,
+        goal + (fmax(-0.02, fmin(1.02, width)) - goal) * tail,
+        goal + (fmax(-0.02, fmin(1.02, height)) - goal) * tail
     };
 }
