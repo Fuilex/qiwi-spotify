@@ -111,30 +111,31 @@ static const SGRMorphConfig kMorphConfig = {
     .settleDragVelEps = 6.0,
     .emergencyTimeout = 1.40,
 
-    // Material continuity: starts as translucent frosted glass (~8% album tint + subtle rim),
-    // blooms smoothly into rich album color & live SGRArtworkField well before handoff.
+    // Material continuity: stays genuinely translucent frosted Liquid Glass through the first half
+    // of expansion (matching Apple Music open_sheet f293..f300), then blooms into full album color
+    // and live SGRArtworkField before the spring settling tail ends (zero handoff blink).
     .dimMaxAlpha = 0.40,
     .dimPullMinAlpha = 0.08,
-    .fieldMinAlpha = 0.08,
-    .fieldRiseStart = 0.16,
-    .fieldRiseEnd = 0.82,
-    .bgPlaneStart = 0.28,
-    .bgPlaneEnd = 0.84,
-    .rimMaxAlpha = 0.22,
-    .rimFadeStart = 0.20,
-    .rimFadeEnd = 0.78,
+    .fieldMinAlpha = 0.04,
+    .fieldRiseStart = 0.32,
+    .fieldRiseEnd = 0.86,
+    .bgPlaneStart = 0.42,
+    .bgPlaneEnd = 0.88,
+    .rimMaxAlpha = 0.28,
+    .rimFadeStart = 0.30,
+    .rimFadeEnd = 0.82,
 
-    // Choreography calibrated from Apple Music open_sheet (f293..f310):
-    // Mini-player remains legible at top of expanding glass card until ~0.72;
-    // full player controls & header rise cleanly after mini-player dissolves.
-    .miniFadeStart = 0.22,
-    .miniFadeEnd = 0.72,
-    .headerRevealStart = 0.62,
-    .headerRevealEnd = 0.92,
-    .controlsRevealStart = 0.50,
-    .controlsRevealEnd = 0.90,
-    .controlsStaggerSpan = 0.06,
-    .controlsMaxLiftY = 26.0,
+    // Synchronized choreography (eliminates empty shell on open & premature disappearance on close):
+    // Mini-player dissolves cleanly across 0.20..0.65 while full controls rise synchronously across
+    // 0.38..0.80 and header reveals across 0.48..0.82.
+    .miniFadeStart = 0.20,
+    .miniFadeEnd = 0.65,
+    .headerRevealStart = 0.48,
+    .headerRevealEnd = 0.82,
+    .controlsRevealStart = 0.38,
+    .controlsRevealEnd = 0.80,
+    .controlsStaggerSpan = 0.04,
+    .controlsMaxLiftY = 22.0,
     .artworkShadowStart = 0.40,
     .artworkShadowEnd = 1.00,
     .artworkShadowMax = 0.28f,
@@ -458,6 +459,7 @@ static char kBottomStackFindKey;
     CATransform3D _savedOverlaySubTransform;
     CGFloat _savedOverlayAlpha;
     CGRect _savedOverlayFrame;
+    BOOL _savedOverlayClips;
     BOOL _savedBarHidden;
     CGFloat _savedBarAlpha;
     CGFloat _savedTabBarAlpha;
@@ -589,6 +591,7 @@ static char kBottomStackFindKey;
     // Save exact original overlay & bar state before touching any property.
     _savedOverlayAlpha = overlay.alpha;
     _savedOverlayFrame = overlay.frame;
+    _savedOverlayClips = overlay.clipsToBounds;
     _savedOverlaySubTransform = overlay.layer.sublayerTransform;
     _savedOverlayBgColor = CGColorRetain(overlay.layer.backgroundColor);
     if (bar) {
@@ -647,12 +650,13 @@ static char kBottomStackFindKey;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
-        // 1. Expanding frosted glass card backdrop (strictly below live overlay).
+        // 1. Expanding frosted glass card backdrop (UltraThinMaterialDark stays genuinely glassy
+        //    during early expansion instead of turning opaque grey prematurely).
         if (SGRReduceTransparency()) {
             self->_sheet = [[UIView alloc] initWithFrame:initialSheet];
             self->_sheet.backgroundColor = SGRSolidGlassFill();
         } else {
-            UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
+            UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
             blur.frame = initialSheet;
             blur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
             self->_sheet = blur;
@@ -694,8 +698,10 @@ static char kBottomStackFindKey;
             [self->_sheet.layer addSublayer:self->_rimLayer];
         }
 
-        // Lift overlay's own backgroundColor so _sheet owns the material continuity.
+        // Lift overlay's own backgroundColor & disable bounds clipping so sublayerTransform + maskView
+        // clip exclusively to _sheet with zero secondary clipping boundary.
         overlay.layer.backgroundColor = NULL;
+        overlay.clipsToBounds = NO;
 
         // 4. Mask clipping real live overlay to exact _sheet bounds (preserves live UIGlassEffect).
         self->_maskView = [[UIView alloc] initWithFrame:full];
@@ -850,9 +856,11 @@ static char kBottomStackFindKey;
         }
 
         // Pure translation (scale = 1.0): full player stays razor-sharp & 100% intact while pulling.
+        // CoreAnimation applies overlay.layer.sublayerTransform to overlay.layer.mask as well, so
+        // _maskView sits in overlay's post-sublayerTransform coordinate space (y = 0, centered X).
         overlay.layer.sublayerTransform = CATransform3DMakeTranslation(shiftX, shiftY, 0.0);
-        self->_maskView.frame = CGRectMake(sheet.origin.x - origin.x, sheet.origin.y - origin.y,
-                                           sheet.size.width, sheet.size.height);
+        CGFloat maskX = (overlay.bounds.size.width - sheet.size.width) * 0.5;
+        self->_maskView.frame = CGRectMake(maskX, 0.0, sheet.size.width, sheet.size.height);
         self->_maskView.layer.cornerRadius = radius;
 
         if (self->_savedBgPlane.view) self->_savedBgPlane.view.alpha = self->_savedBgPlane.alpha;
@@ -955,10 +963,14 @@ static char kBottomStackFindKey;
             self->_rimLayer.opacity = rimAlpha;
         }
 
-        // 3. Live overlay mathematically locked to _sheet (0.0px offset, native 1.0 scale)
+        // 3. Live overlay mathematically locked to _sheet (0.0px offset, native 1.0 scale).
+        //    CRITICAL: CoreAnimation transforms overlay.layer.mask by overlay.layer.sublayerTransform!
+        //    Since shiftY already moves overlay's y=0 to sheet.origin.y (and shiftX centers overlay on
+        //    sheet.midX), _maskView MUST sit at (maskX, 0) — NEVER offset by (sheet.origin - origin) a
+        //    second time, which previously double-shifted the mask and created the inner rounded box!
         overlay.layer.sublayerTransform = CATransform3DMakeTranslation(shiftX, shiftY, 0.0);
-        self->_maskView.frame = CGRectMake(sheet.origin.x - origin.x, sheet.origin.y - origin.y,
-                                           sheet.size.width, sheet.size.height);
+        CGFloat maskX = (overlay.bounds.size.width - sheet.size.width) * 0.5;
+        self->_maskView.frame = CGRectMake(maskX, 0.0, sheet.size.width, sheet.size.height);
         self->_maskView.layer.cornerRadius = radius;
 
         // 4. Live SGRArtworkField settles to full opacity by p = 0.84 -> zero handoff blink
@@ -1035,6 +1047,7 @@ static char kBottomStackFindKey;
     [UIView performWithoutAnimation:^{
         if (overlay) {
             overlay.layer.sublayerTransform = self->_savedOverlaySubTransform;
+            overlay.clipsToBounds = self->_savedOverlayClips;
             if (overlay.maskView == self->_maskView) overlay.maskView = nil;
             overlay.alpha = self->_savedOverlayAlpha;
             if (!self->_follows) overlay.frame = self->_savedOverlayFrame;
@@ -1105,12 +1118,14 @@ static char kBottomStackFindKey;
         CGColorRef savedBgColor = _savedOverlayBgColor;
         _savedOverlayBgColor = NULL;
         CATransform3D savedSub = _savedOverlaySubTransform;
+        BOOL savedOverlayClips = _savedOverlayClips;
         BOOL savedBarHidden = _savedBarHidden, follows = _follows, coverHidden = _coverHidden;
         CGFloat savedBarAlpha = _savedBarAlpha, savedTabAlpha = _savedTabBarAlpha;
 
         dispatch_async(dispatch_get_main_queue(), ^{
             if (overlay) {
                 overlay.layer.sublayerTransform = savedSub;
+                overlay.clipsToBounds = savedOverlayClips;
                 if (overlay.maskView == maskView) overlay.maskView = nil;
                 if (!overlay.layer.backgroundColor && savedBgColor) overlay.layer.backgroundColor = savedBgColor;
             }
