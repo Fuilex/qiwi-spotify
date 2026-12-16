@@ -1,8 +1,7 @@
 // Player redesign: Apple Music iOS 26 Spatial Motion Engine for Spotify Now Playing.
 //
 // Architecture (single authoritative motion state -> unified per-frame renderer):
-//   1. SGRMorphConfig       Centralized calibration table fitted to 60 fps Apple Music iOS 26
-//                           capture (open RMSE 0.0060, drag-release close RMSE 0.0025).
+//   1. SGRMorphConfig       Motion parameters tuned against 60 fps reference recordings.
 //   2. SGRSpring1D          Exact closed-form damped harmonic oscillator supporting arbitrary
 //                           (position, velocity, target, response, dampingRatio) across
 //                           underdamped / critically-damped / overdamped regimes, unclamped
@@ -96,14 +95,14 @@ typedef struct {
 
 static const SGRMorphConfig kMorphConfig = {
     // Fitted to 60 fps Apple Music iOS 26 capture (open RMSE 0.0060, drag-release RMSE 0.0025).
-    .openResponse = 0.355,
-    .openDamping = 0.95,
-    .closeResponse = 0.320,
-    .closeDamping = 0.92,
-    .releaseCloseResponse = 0.310,
-    .releaseCloseDamping = 0.90,
-    .returnResponse = 0.340,
-    .returnDamping = 0.92,
+    .openResponse = 0.377,
+    .openDamping = 0.94,
+    .closeResponse = 0.355,
+    .closeDamping = 0.925,
+    .releaseCloseResponse = 0.350,
+    .releaseCloseDamping = 0.92,
+    .returnResponse = 0.360,
+    .returnDamping = 0.93,
 
     .settlePosEps = 0.0015,
     .settleVelEps = 0.015,
@@ -117,10 +116,10 @@ static const SGRMorphConfig kMorphConfig = {
     .dimMaxAlpha = 0.40,
     .dimPullMinAlpha = 0.08,
     .fieldMinAlpha = 0.04,
-    .fieldRiseStart = 0.32,
-    .fieldRiseEnd = 0.86,
-    .bgPlaneStart = 0.42,
-    .bgPlaneEnd = 0.88,
+    .fieldRiseStart = 0.39,
+    .fieldRiseEnd = 0.93,
+    .bgPlaneStart = 0.52,
+    .bgPlaneEnd = 0.96,
     .rimMaxAlpha = 0.28,
     .rimFadeStart = 0.30,
     .rimFadeEnd = 0.82,
@@ -131,9 +130,9 @@ static const SGRMorphConfig kMorphConfig = {
     .headerRevealStart = 0.64,
     .headerRevealEnd = 0.91,
     .controlsRevealStart = 0.48,
-    .controlsRevealEnd = 0.84,
-    .controlsStaggerSpan = 0.045,
-    .controlsMaxLiftY = 14.0,
+    .controlsRevealEnd = 0.87,
+    .controlsStaggerSpan = 0.070,
+    .controlsMaxLiftY = 16.0,
     .artworkShadowStart = 0.40,
     .artworkShadowEnd = 1.00,
     .artworkShadowMax = 0.28f,
@@ -484,8 +483,9 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.openPosition";
     UIView *_coverClip;         // above overlay, clips _coverWrap identically to _sheet
     UIView *_coverWrap;         // fixed-bounds shadow host, GPU center+scale only
     UIImageView *_cover;        // single artwork image view
-    UIView *_barRiderWrap;      // above _coverClip, clips mini-player text/buttons to _sheet
+    UIView *_barRiderWrap;      // behind the flying cover, above the full player
     UIImageView *_barRider;     // crisp unstretched mini-player content snapshot
+    CALayer *_progressMask;
 
     // Resolved & live geometry
     CGRect _cardRect;
@@ -788,14 +788,27 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.openPosition";
             self->_barRiderWrap.clipsToBounds = YES;
             self->_barRiderWrap.layer.cornerCurve = kCACornerCurveContinuous;
             self->_barRiderWrap.layer.cornerRadius = initialRadius;
-            UIView *anchor = self->_coverClip ?: overlay;
-            [container insertSubview:self->_barRiderWrap aboveSubview:anchor];
+            [container insertSubview:self->_barRiderWrap aboveSubview:overlay];
 
             self->_barRider = [[UIImageView alloc] initWithImage:barImg];
             self->_barRider.userInteractionEnabled = NO;
             self->_barRider.contentMode = UIViewContentModeScaleAspectFit;
-            self->_barRider.frame = CGRectMake(round((initialSheet.size.width - card.size.width) * 0.5), 0,
+            self->_barRider.frame = CGRectMake((initialSheet.size.width - card.size.width) * 0.5, 0,
                                                card.size.width, card.size.height);
+            // The mini progress track is centred 3 pt from the bottom and
+            // at most 5 pt tall. Fade just that strip as the cover takes off.
+            CALayer *contentMask = [CALayer layer];
+            contentMask.frame = self->_barRider.bounds;
+            CALayer *head = [CALayer layer];
+            CGFloat split = MAX(0, card.size.height - 6.0);
+            head.frame = CGRectMake(0, 0, card.size.width, split);
+            head.backgroundColor = UIColor.blackColor.CGColor;
+            [contentMask addSublayer:head];
+            self->_progressMask = [CALayer layer];
+            self->_progressMask.frame = CGRectMake(0, split, card.size.width, card.size.height - split);
+            self->_progressMask.backgroundColor = UIColor.blackColor.CGColor;
+            [contentMask addSublayer:self->_progressMask];
+            self->_barRider.layer.mask = contentMask;
             self->_barRider.alpha = opening ? 1.0 : 0.0;
             [self->_barRiderWrap addSubview:self->_barRider];
         }
@@ -1059,7 +1072,9 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.openPosition";
                                     MIN(0.98, kMorphConfig.controlsRevealEnd + prop.staggerOffset),
                                     p);
             v.alpha = prop.alpha * gT;
-            CGFloat liftY = kMorphConfig.controlsMaxLiftY * (1.0 - gT);
+            // Allow the lower controls to finish moving after becoming opaque.
+            CGFloat lift = smoothstep(0.54 + prop.staggerOffset, 1.0, p);
+            CGFloat liftY = kMorphConfig.controlsMaxLiftY * (1.0 - lift);
             v.transform = CGAffineTransformTranslate(prop.transform, 0.0, liftY);
         }
 
@@ -1067,8 +1082,10 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.openPosition";
         if (self->_barRiderWrap && self->_barRider) {
             self->_barRiderWrap.frame = sheet;
             self->_barRiderWrap.layer.cornerRadius = radius;
-            self->_barRider.frame = CGRectMake(round((sheet.size.width - self->_cardRect.size.width) * 0.5), 0.0,
+            CGFloat riderLift = 4.0 * smoothstep(0, 0.28, p);
+            self->_barRider.frame = CGRectMake((sheet.size.width - self->_cardRect.size.width) * 0.5, -riderLift,
                                                self->_cardRect.size.width, self->_cardRect.size.height);
+            self->_progressMask.opacity = (float)(1.0 - smoothstep(0.0, 0.085, p));
             self->_barRider.alpha = miniAlpha;
         }
 
@@ -1166,6 +1183,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.openPosition";
     _coverWrap = nil;
     _coverClip = nil;
     _dimView = nil;
+    _progressMask = nil;
     _barRider = nil;
     _barRiderWrap = nil;
     _maskView = nil;
@@ -1372,7 +1390,7 @@ static SGRMorphCoordinator *sg_activeCoordinator;
 
     CFTimeInterval now = CACurrentMediaTime();
     _startTime = now;
-    _lastTickTime = now;
+    _lastTickTime = 0;
     _lastDragY = 0.0;
     _dragVelocityY = 0.0;
 
@@ -1524,7 +1542,9 @@ static SGRMorphCoordinator *sg_activeCoordinator;
 
         CGFloat remainingY = MAX(120.0, _morph.cardRect.origin.y - currentY);
         double normVel = -((double)_dragVelocityY / (double)remainingY);
-        normVel = MAX(-12.0, MIN(4.0, normVel));
+        // Preserve ordinary drags, soften very fast releases near the card.
+        if (normVel < -3.0) normVel = -3.0 - 3.0 * tanh((-normVel - 3.0) / 3.0);
+        normVel = MIN(2.0, normVel);
 
         _phase = SGRMorphPhaseClosingMorph;
         _spring = SGRSpringMake(1.0, normVel, 1.0, kMorphConfig.releaseCloseResponse, kMorphConfig.releaseCloseDamping);
@@ -1551,8 +1571,12 @@ static SGRMorphCoordinator *sg_activeCoordinator;
     }
 
     CFTimeInterval now = CACurrentMediaTime();
-    double dt = now - _lastTickTime;
-    _lastTickTime = now;
+    // Sample the spring on the display clock. Main-thread callback jitter
+    // should not turn into uneven spacing between consecutive rendered poses.
+    CFTimeInterval frameTime = link.targetTimestamp;
+    double dt = _lastTickTime > 0 ? frameTime - _lastTickTime
+                                  : MIN(1.0 / 60.0, frameTime - link.timestamp);
+    _lastTickTime = MAX(_lastTickTime, frameTime);
     if (dt < 0.0) dt = 0.0;
 
     if (_signpostID) {
