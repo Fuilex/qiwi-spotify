@@ -28,7 +28,6 @@ static CGRect sg_dockRow;   // window coordinates
 static __weak UIView *sg_dockHost;
 static NSTimer *sg_progressTimer;
 static BOOL sg_dockAnimating;
-static NSUInteger sg_dockAnimGeneration;
 static CGFloat sg_cardCoverX = 6, sg_cardCoverY = -1, sg_cardCoverSide = 40, sg_cardTextLeft = 56;
 static CGFloat sg_cardTitleY = -1, sg_cardTitleH = 17, sg_cardArtistY = -1, sg_cardArtistH = 15;
 static UIFont *sg_cardTitleFont, *sg_cardArtistFont;
@@ -542,7 +541,7 @@ static const CGFloat kMarqueeSpeed = 32, kMarqueePause = 1.4, kMarqueeFade = 18;
     CGFloat clip = _titleClip.bounds.size.width, height = _titleClip.bounds.size.height;
     CGFloat text = ceil([_title.text ?: @"" sizeWithAttributes:@{NSFontAttributeName: _title.font}].width);
     BOOL overflows = text > clip + 0.5 && clip > 0;
-    BOOL moves = overflows && !UIAccessibilityIsReduceMotionEnabled();
+    BOOL moves = overflows && !sg_dockAnimating && !UIAccessibilityIsReduceMotionEnabled();
     // Under Reduce Motion a long title is cut with an ellipsis instead, as before.
     CGRect frame = CGRectMake(0, 0, moves ? text : clip, height);
     NSString *key = [NSString stringWithFormat:@"%@|%.1f|%d", _title.text, clip, moves];
@@ -1131,12 +1130,11 @@ static void resetCardMarquee(UIView *cardRoot) {
     });
 }
 
-static void applyDock(UIViewPropertyAnimator *animator) {
-    if (!animator && sg_dockAnimating) return;
+static SGRDockCardRenderer applyDock(BOOL animated) {
     UIView *view = sg_container.viewIfLoaded;
     UIView *host = sg_dockHost;
     UIVisualEffectView *glass = sg_cardGlass;
-    if (!view || !host || !host.window || glass.superview != view) return;
+    if (!view || !host || !host.window || glass.superview != view) return nil;
 
     // Nothing is playing (or the player has not reported): there is no pill, and the card stays as Spotify has it.
     BOOL docked = sg_docked && hasTrack();
@@ -1159,34 +1157,13 @@ static void applyDock(UIViewPropertyAnimator *animator) {
         && mini.alpha == pillAlpha && view.alpha == cardAlpha;
     mini.userInteractionEnabled = docked;
     view.userInteractionEnabled = !docked;
-    if (settled) return;
+    if (settled) return nil;
 
-    // A reversal leaves the visible replica at the interrupted position.
-    BOOL continuing = !mini.hidden && mini.alpha > 0 && view.alpha == 0;
-    sg_dockAnimating = animator != nil;
-    NSUInteger generation = ++sg_dockAnimGeneration;
     BOOL showProgress = progressThickness() > 0;
     updateMiniProgress();
-
-    // Start from the exact card silhouette at t=0 with pixel-matched cover, accessories, progress & text (zero scale shift!).
-    // Atomic 1-frame handoff on dock: hide `view` in the exact same transaction `mini` becomes opaque so two
-    // UIGlassEffect cards are NEVER stacked (eliminating the bright white double-glass flash).
-    if (animator) {
-        [mini resumeMarquee];
-        [UIView performWithoutAnimation:^{
-            if (!continuing) {
-                placeMini(mini, docked ? card : pill);
-                [mini layoutIfNeeded];
-                mini.accessories.alpha = docked && sg_cardAccessoriesImage ? 1 : 0;
-                mini.accessories.transform = docked ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.8, 0.8);
-                mini.progressBar.alpha = docked && showProgress ? 1 : 0;
-            }
-            mini.hidden = NO;
-            mini.alpha = 1;
-            view.alpha = 0;
-        }];
-    }
     void (^settle)(void) = ^{
+        sg_dockAnimating = NO;
+        [mini resumeMarquee];
         placeMini(mini, target);
         [mini layoutIfNeeded];
         mini.accessories.alpha = 0;
@@ -1200,29 +1177,45 @@ static void applyDock(UIViewPropertyAnimator *animator) {
         }
         view.alpha = cardAlpha;
     };
-    if (!animator) {
+    if (!animated || CGRectIsEmpty(card) || CGRectIsEmpty(pill)) {
         [UIView performWithoutAnimation:settle];
-        return;
+        return nil;
     }
-    [animator addAnimations:^{
-        placeMini(mini, target);
-        [mini layoutIfNeeded];
-        mini.accessories.alpha = !docked && sg_cardAccessoriesImage ? 1 : 0;
-        mini.accessories.transform = docked ? CGAffineTransformMakeScale(0.8, 0.8) : CGAffineTransformIdentity;
-        mini.progressBar.alpha = !docked && showProgress ? 1 : 0;
-    } delayFactor:(docked && !continuing) ? 0.09 : 0];
-    [animator addCompletion:^(UIViewAnimatingPosition position) {
-        if (generation != sg_dockAnimGeneration) return;
-        sg_dockAnimating = NO;
-        if (position == UIViewAnimatingPositionEnd) [UIView performWithoutAnimation:settle];
+    sg_dockAnimating = YES;
+    [UIView performWithoutAnimation:^{
+        [mini resumeMarquee];
+        mini.hidden = NO;
+        mini.alpha = 1;
+        view.alpha = 0;
     }];
+    return ^(CGFloat squeeze, CGFloat drop, BOOL finished) {
+        if (finished) {
+            settle();
+            return;
+        }
+        // Width and height travel together. The center follows a different
+        // vertical path so the cover clears the selected tab in both directions.
+        CGFloat w = card.size.width + (pill.size.width - card.size.width) * squeeze;
+        CGFloat h = card.size.height + (pill.size.height - card.size.height) * squeeze;
+        CGFloat x = CGRectGetMidX(card) + (CGRectGetMidX(pill) - CGRectGetMidX(card)) * squeeze;
+        CGFloat y = CGRectGetMidY(card) + (CGRectGetMidY(pill) - CGRectGetMidY(card)) * drop;
+        placeMini(mini, CGRectMake(x - w * 0.5, y - h * 0.5, w, h));
+        [mini layoutIfNeeded];
+        CGFloat alpha = MAX(0, 1.0 - squeeze * 1.7);
+        CGFloat scale = 0.76 + 0.24 * alpha;
+        mini.accessories.alpha = sg_cardAccessoriesImage ? alpha : 0;
+        mini.accessories.transform = CGAffineTransformMakeScale(scale, scale);
+        mini.progressBar.alpha = showProgress ? alpha : 0;
+    };
 }
 
-void SGRDockNowPlayingCard(BOOL docked, CGRect row, UIView *host, UIViewPropertyAnimator *animator) {
+SGRDockCardRenderer SGRDockNowPlayingCard(BOOL docked, CGRect row, UIView *host, BOOL animated) {
+    // The previous display link has stopped, including on an immediate reversal.
+    sg_dockAnimating = NO;
     sg_docked = docked;
     if (docked) sg_dockRow = row;
     if (host) sg_dockHost = host;
-    applyDock(animator);
+    return applyDock(animated);
 }
 
 static void styleNowPlayingBar(UIViewController *container) {
@@ -1255,7 +1248,7 @@ static void styleNowPlayingBar(UIViewController *container) {
     SGShapeGlass(glass, radius, NO);
     // A new track can change the card's size and brings its cover; the pill follows them.
     if (!sg_docked) syncCardMetrics(glass, card ?: bar, NO);
-    if (sg_docked && !sg_dockAnimating) applyDock(nil);
+    if (sg_docked && !sg_dockAnimating) applyDock(NO);
     else refreshMini();
 
     static dispatch_once_t once;

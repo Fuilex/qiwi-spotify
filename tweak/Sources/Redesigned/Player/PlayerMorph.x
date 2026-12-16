@@ -432,6 +432,7 @@ static BOOL morphProfilerEnabled(void) {
 }
 
 static char kBottomStackFindKey;
+static NSString *const SGRPositionHoldKey = @"qiwi.player.openPosition";
 
 #pragma mark - 8. Unified Motion Renderer & Session (SGRPlayerMorph)
 
@@ -505,6 +506,8 @@ static char kBottomStackFindKey;
     CGFloat _fullArtRadius;
 
     BOOL _follows;
+    BOOL _holdsPosition;
+    CGPoint _heldOrigin;
     BOOL _coverExact;
     BOOL _coverHidden;
     BOOL _tornDown;
@@ -525,6 +528,19 @@ static char kBottomStackFindKey;
 
 - (void)enableFollowModeWithTabBarSnapshot:(UIView *)tabBarSnap {
     _follows = YES;
+    // Keep Spotify's transition and completion alive, but let the sheet alone
+    // position its contents. Sampling presentationLayer and correcting it on
+    // the next vsync leaves a one-frame error, especially during completion.
+    UIView *overlay = _overlay;
+    if (_opening && overlay && CATransform3DIsIdentity(overlay.layer.transform)) {
+        _heldOrigin = overlay.frame.origin;
+        CABasicAnimation *hold = [CABasicAnimation animationWithKeyPath:@"position"];
+        hold.fromValue = hold.toValue = [NSValue valueWithCGPoint:overlay.layer.position];
+        hold.duration = kMorphConfig.emergencyTimeout + 1.0;
+        hold.additive = NO;
+        [overlay.layer addAnimation:hold forKey:SGRPositionHoldKey];
+        _holdsPosition = YES;
+    }
     if (_bar) {
         _bar.hidden = YES;
     }
@@ -822,6 +838,7 @@ static char kBottomStackFindKey;
 - (CGPoint)liveOverlayOrigin {
     UIView *overlay = _overlay;
     if (!overlay) return CGPointZero;
+    if (_holdsPosition) return _heldOrigin;
     if (_follows) {
         CALayer *pres = overlay.layer.presentationLayer;
         return pres ? pres.frame.origin : overlay.layer.frame.origin;
@@ -1101,6 +1118,7 @@ static char kBottomStackFindKey;
     [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
         if (overlay) {
+            if (self->_holdsPosition) [overlay.layer removeAnimationForKey:SGRPositionHoldKey];
             overlay.layer.sublayerTransform = self->_savedOverlaySubTransform;
             overlay.clipsToBounds = self->_savedOverlayClips;
             if (overlay.maskView == self->_maskView) overlay.maskView = self->_savedOverlayMask;
@@ -1174,12 +1192,14 @@ static char kBottomStackFindKey;
         _savedOverlayBgColor = NULL;
         CATransform3D savedSub = _savedOverlaySubTransform;
         BOOL savedOverlayClips = _savedOverlayClips;
+        BOOL heldPosition = _holdsPosition;
         UIView *savedMask = _savedOverlayMask;
         BOOL savedBarHidden = _savedBarHidden, follows = _follows, coverHidden = _coverHidden;
         CGFloat savedBarAlpha = _savedBarAlpha, savedTabAlpha = _savedTabBarAlpha;
 
         dispatch_async(dispatch_get_main_queue(), ^{
             if (overlay) {
+                if (heldPosition) [overlay.layer removeAnimationForKey:SGRPositionHoldKey];
                 overlay.layer.sublayerTransform = savedSub;
                 overlay.clipsToBounds = savedOverlayClips;
                 if (overlay.maskView == maskView) overlay.maskView = savedMask;
@@ -1603,7 +1623,9 @@ static SGRMorphCoordinator *sg_activeCoordinator;
             } else {
                 [_morph renderMorphAtProgress:_finishingExpanded ? 1.0 : 0.0];
             }
-            if (overlay.layer.animationKeys.count == 0 || (now - _finishingSince) > 0.14) {
+            NSArray<NSString *> *keys = overlay.layer.animationKeys;
+            BOOL nativeDone = !keys.count || (keys.count == 1 && [keys.firstObject isEqualToString:SGRPositionHoldKey]);
+            if (nativeDone || (now - _finishingSince) > 0.14) {
                 [self finishWithGlassReset:_finishingCancelledClose];
             }
             break;
