@@ -541,24 +541,30 @@ static const CGFloat kMarqueeSpeed = 32, kMarqueePause = 1.4, kMarqueeFade = 18;
     CGFloat clip = _titleClip.bounds.size.width, height = _titleClip.bounds.size.height;
     CGFloat text = ceil([_title.text ?: @"" sizeWithAttributes:@{NSFontAttributeName: _title.font}].width);
     BOOL overflows = text > clip + 0.5 && clip > 0;
-    BOOL moves = overflows && !sg_dockAnimating && !UIAccessibilityIsReduceMotionEnabled();
+    BOOL canScroll = overflows && !UIAccessibilityIsReduceMotionEnabled();
+    BOOL moves = canScroll && !sg_dockAnimating;
     // Under Reduce Motion a long title is cut with an ellipsis instead, as before.
-    CGRect frame = CGRectMake(0, 0, moves ? text : clip, height);
-    NSString *key = [NSString stringWithFormat:@"%@|%.1f|%d", _title.text, clip, moves];
+    // Clip the same full-width title throughout the transition and at rest.
+    // Only its horizontal scrolling waits for the dock to settle.
+    CGRect frame = CGRectMake(0, 0, canScroll ? text : clip, height);
+    NSString *key = [NSString stringWithFormat:@"%@|%.1f|%d|%d", _title.text, clip, canScroll, moves];
     if (!CGRectEqualToRect(_title.frame, frame)) _title.frame = frame;
     BOOL running = [_title.layer animationForKey:@"marquee"] != nil;
     if ([key isEqualToString:_marqueeKey] && running == moves) return;
     _marqueeKey = key;
     [_title.layer removeAnimationForKey:@"marquee"];
     // The right edge fades out while a title runs on past it.
-    if (moves) {
-        CAGradientLayer *mask = [CAGradientLayer layer];
+    if (canScroll) {
+        CAGradientLayer *mask = (CAGradientLayer *)_titleClip.layer.mask;
+        if (!mask) {
+            mask = [CAGradientLayer layer];
+            mask.startPoint = CGPointMake(0, 0.5);
+            mask.endPoint = CGPointMake(1, 0.5);
+            mask.colors = @[(id)UIColor.blackColor.CGColor, (id)UIColor.blackColor.CGColor, (id)UIColor.clearColor.CGColor];
+            _titleClip.layer.mask = mask;
+        }
         mask.frame = _titleClip.bounds;
-        mask.startPoint = CGPointMake(0, 0.5);
-        mask.endPoint = CGPointMake(1, 0.5);
-        mask.colors = @[(id)UIColor.blackColor.CGColor, (id)UIColor.blackColor.CGColor, (id)UIColor.clearColor.CGColor];
         mask.locations = @[@0, @(MAX(0.5, 1 - kMarqueeFade / clip)), @1];
-        _titleClip.layer.mask = mask;
     } else {
         _titleClip.layer.mask = nil;
     }

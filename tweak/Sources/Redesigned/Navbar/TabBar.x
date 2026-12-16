@@ -319,7 +319,12 @@ typedef void (^SGRDockRenderer)(SGRDockPose pose, BOOL finished);
 
 - (void)tick:(CADisplayLink *)link {
     if (link != _link) return;
-    if (!_start) _previous = _start = link.timestamp;
+    if (!_start) {
+        // A busy first scroll callback can span several refresh intervals.
+        // Show the beginning of the motion even if that callback arrived late.
+        double firstStep = MIN(1.0 / 60.0, link.targetTimestamp - link.timestamp);
+        _previous = _start = link.targetTimestamp - firstStep;
+    }
     double t = (link.targetTimestamp - _start) / _duration;
     double dt = link.targetTimestamp - _previous;
     SGRDockPose next = SGRDockSample(_from, _initialVelocity, _compact, t);
@@ -1046,7 +1051,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         CGFloat t = pose.tabs;
         CGFloat bounded = MAX(0, MIN(1, t));
         CGFloat pressure = 4 * bounded * (1 - bounded);
-        CGFloat peel = SGRDockRamp(0.08, 0.92, t);
+        CGFloat peel = 0.60 * bounded + 0.40 * SGRDockRamp(0, 1, t);
         CGFloat fade = 1 - SGRDockRamp(0.01, 0.29, t);
         CGFloat labelFade = 1 - SGRDockRamp(0, 0.21, t);
         CGFloat dx = circle0InHost.origin.x - circle0.origin.x;
@@ -1064,7 +1069,12 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         leftLens.blurred.frame = CGRectOffset(pillInHost, -leftInHost.origin.x - 6 * pressure, -leftInHost.origin.y);
         leftLens.blurred.alpha = 0.90 * (1 - fade) * (1 - SGRDockRamp(0.20, 0.76, t));
         if (hasRight) {
-            CGRect right = dockRect(shape1, circle1, peel);
+            // Spotify may initially put Search in the middle of the row.
+            // Split the glass at the actual icon instead of leaving it in the gap.
+            CGRect searchOrigin = shape1;
+            searchOrigin.origin.x = MAX(CGRectGetMinX(shape0),
+                MIN(shape1.origin.x, barCenter1.x - dx - shape1.size.width * 0.5));
+            CGRect right = dockRect(searchOrigin, circle1, peel);
             right.origin.x -= 14 * pressure;
             right.size.width += 14 * pressure;
             right = CGRectInset(right, 0, 1.15 * pressure);
@@ -1076,7 +1086,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             travel[1].center = search;
             travel[1].transform = CGAffineTransformMakeScale(1 + 0.065 * pressure, 1 - 0.035 * pressure);
         }
-        CGFloat follow = t - 0.07 * pressure;
+        CGFloat follow = SGRDockFocus(pose);
         CGPoint active = dockPoint(barCenter0, dockCenter0, follow);
         active.x = MIN(active.x, CGRectGetMaxX(leftInHost) - MIN(20, left.size.width * 0.5));
         travel[0].center = active;
