@@ -20,8 +20,8 @@ void SGRNowPlayingBarRefresh(void);
 // scaled down to fit: that left its text and cover too small to read. A compact pill of the mod's own takes the row
 // instead, one line high like the round buttons: the cover, the title on one line and play/pause. `row` is in window
 // coordinates and `host` is the view the pill is drawn in (the glass bar's host, which also holds the two buttons).
-// The pill grows out of the card's place and the card fades under it; NO puts the card back as Spotify lays it out.
-void SGRDockNowPlayingCard(BOOL docked, CGRect row, UIView *host, BOOL animated);
+// The tab bar starts the shared animator after both views have registered their changes. Pass nil for layout.
+void SGRDockNowPlayingCard(BOOL docked, CGRect row, UIView *host, UIViewPropertyAnimator *animator);
 
 // Whether a track is playing or paused on the card, so there is something for the minimized pill to show. The glass bar
 // only minimizes while there is, and is left whole otherwise.

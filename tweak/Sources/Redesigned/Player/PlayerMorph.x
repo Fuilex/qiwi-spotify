@@ -125,17 +125,15 @@ static const SGRMorphConfig kMorphConfig = {
     .rimFadeStart = 0.30,
     .rimFadeEnd = 0.82,
 
-    // Synchronized choreography (eliminates empty shell on open & premature disappearance on close):
-    // Mini-player dissolves cleanly across 0.20..0.65 while full controls rise synchronously across
-    // 0.38..0.80 and header reveals across 0.48..0.82.
-    .miniFadeStart = 0.20,
-    .miniFadeEnd = 0.65,
-    .headerRevealStart = 0.48,
-    .headerRevealEnd = 0.82,
-    .controlsRevealStart = 0.38,
-    .controlsRevealEnd = 0.80,
-    .controlsStaggerSpan = 0.04,
-    .controlsMaxLiftY = 22.0,
+    // Let the mini title ride the top edge until the artwork clears it.
+    .miniFadeStart = 0.32,
+    .miniFadeEnd = 0.72,
+    .headerRevealStart = 0.64,
+    .headerRevealEnd = 0.91,
+    .controlsRevealStart = 0.48,
+    .controlsRevealEnd = 0.84,
+    .controlsStaggerSpan = 0.045,
+    .controlsMaxLiftY = 14.0,
     .artworkShadowStart = 0.40,
     .artworkShadowEnd = 1.00,
     .artworkShadowMax = 0.28f,
@@ -234,6 +232,13 @@ static inline CGFloat clamp01(CGFloat x) {
 
 static inline CGFloat lerp(CGFloat a, CGFloat b, CGFloat t) {
     return a + (b - a) * t;
+}
+
+static inline CGRect SGRMorphRect(CGRect from, CGRect to, CGFloat t, CGFloat verticalT) {
+    return CGRectMake(lerp(from.origin.x, to.origin.x, t),
+                      lerp(from.origin.y, to.origin.y, verticalT),
+                      lerp(from.size.width, to.size.width, t),
+                      lerp(from.size.height, to.size.height, t));
 }
 
 static inline CGFloat smoothstep(CGFloat edge0, CGFloat edge1, CGFloat x) {
@@ -460,6 +465,11 @@ static char kBottomStackFindKey;
     CGFloat _savedOverlayAlpha;
     CGRect _savedOverlayFrame;
     BOOL _savedOverlayClips;
+    UIView *_savedOverlayMask;
+    BOOL _opening;
+    SGRHandoffSnapshot _handoff;
+    CGRect _estimatedCover;
+    CFTimeInterval _coverResolvedAt;
     BOOL _savedBarHidden;
     CGFloat _savedBarAlpha;
     CGFloat _savedTabBarAlpha;
@@ -482,6 +492,7 @@ static char kBottomStackFindKey;
     CGRect _coverRestRect;
     CGRect _morphStartSheet;
     CGFloat _morphStartRadius;
+    CGFloat _releaseDimAlpha;
     CGRect _morphStartCover;
     BOOL _useCustomMorphOrigin;
 
@@ -492,7 +503,6 @@ static char kBottomStackFindKey;
     CGFloat _cardRadius;
     CGFloat _endRadius;
     CGFloat _fullArtRadius;
-    CGFloat _miniArtCornerUnscaled;
 
     BOOL _follows;
     BOOL _coverExact;
@@ -592,6 +602,8 @@ static char kBottomStackFindKey;
     _savedOverlayAlpha = overlay.alpha;
     _savedOverlayFrame = overlay.frame;
     _savedOverlayClips = overlay.clipsToBounds;
+    _savedOverlayMask = overlay.maskView;
+    _opening = opening;
     _savedOverlaySubTransform = overlay.layer.sublayerTransform;
     _savedOverlayBgColor = CGColorRetain(overlay.layer.backgroundColor);
     if (bar) {
@@ -714,7 +726,6 @@ static char kBottomStackFindKey;
         if (artwork && !CGRectIsNull(self->_barArtworkRect) && !CGRectIsNull(self->_coverRestRect)
             && self->_coverRestRect.size.width > 100.0) {
             CGFloat minScale = MAX(0.08, self->_barArtworkRect.size.width / self->_coverRestRect.size.width);
-            self->_miniArtCornerUnscaled = kMorphConfig.miniArtworkRadius / minScale;
 
             self->_coverClip = [[UIView alloc] initWithFrame:initialSheet];
             self->_coverClip.userInteractionEnabled = NO;
@@ -739,7 +750,7 @@ static char kBottomStackFindKey;
             self->_cover.contentMode = UIViewContentModeScaleAspectFill;
             self->_cover.clipsToBounds = YES;
             self->_cover.layer.cornerCurve = kCACornerCurveContinuous;
-            self->_cover.layer.cornerRadius = opening ? self->_miniArtCornerUnscaled : self->_fullArtRadius;
+            self->_cover.layer.cornerRadius = opening ? kMorphConfig.miniArtworkRadius / minScale : self->_fullArtRadius;
             [self->_coverWrap addSubview:self->_cover];
             [self->_coverClip addSubview:self->_coverWrap];
 
@@ -779,10 +790,16 @@ static char kBottomStackFindKey;
 }
 
 // Configure a morph that starts from an arbitrary live dragged sheet / interrupted frame (zero jump!).
+- (void)resumeFromSnapshot:(SGRHandoffSnapshot)snapshot {
+    if (snapshot.valid && !CGRectIsEmpty(snapshot.sheetRect)) _handoff = snapshot;
+}
+
 - (void)beginMorphFromSheet:(CGRect)startSheet radius:(CGFloat)startRadius coverRect:(CGRect)startCover {
+    _handoff.valid = NO;
     _useCustomMorphOrigin = YES;
     _morphStartSheet = startSheet;
     _morphStartRadius = startRadius;
+    _releaseDimAlpha = _dimView.alpha;
     if (!CGRectIsNull(startCover) && startCover.size.width > 40.0) {
         _morphStartCover = startCover;
     } else if (!CGRectIsNull(_coverRestRect)) {
@@ -894,19 +911,26 @@ static char kBottomStackFindKey;
     CGFloat pRaw = (CGFloat)physicalProgress;
     CGFloat p = clamp01(pRaw);
 
-    // Cold first open safeguard: once CoverArtCellImpl lays out, immediately hide the real cover
-    // and lock exact destination coordinates so double artwork can never appear for even 1 frame.
-    if (_coverWrap && !_coverExact) {
+    // Measure the resting artwork without the previous frame's compensation.
+    if (_coverWrap && !_coverExact && !_useCustomMorphOrigin) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        CATransform3D compensation = overlay.layer.sublayerTransform;
+        overlay.layer.sublayerTransform = _savedOverlaySubTransform;
         CGRect exact = SGRPlayerCoverFrameIn(overlay);
-        if (!CGRectIsNull(exact) && exact.size.width > 100.0) {
+        overlay.layer.sublayerTransform = compensation;
+        [CATransaction commit];
+        if (!CGRectIsNull(exact) && exact.size.width > 100.0 && exact.size.height > 100.0) {
             _coverExact = YES;
+            _estimatedCover = _coverRestRect;
+            _coverResolvedAt = CACurrentMediaTime();
             _coverRestRect = exact;
             sg_coverCache.coverRect = exact;
             sg_coverCache.containerSize = container.bounds.size;
             sg_coverCache.safeArea = container.safeAreaInsets;
             sg_coverCache.coverScale = SGRPlayerCoverScale();
             sg_coverCache.valid = YES;
-            if (!_coverHidden && !_coverClip.hidden) {
+            if (!_coverClip.hidden) {
                 SGRPlayerSetCoverHidden(YES);
                 _coverHidden = YES;
             }
@@ -918,14 +942,38 @@ static char kBottomStackFindKey;
     CGFloat topRadius = _useCustomMorphOrigin ? _morphStartRadius : _endRadius;
     CGRect topCover = (_useCustomMorphOrigin && !CGRectIsNull(_morphStartCover)) ? _morphStartCover : _coverRestRect;
 
-    // Container size stays bounded cleanly [card..topSheet] so fast flicks never squish the pill
-    // below 56pt, while vertical origin preserves gentle physical spring cushion (<= 6pt).
-    CGFloat pY = MAX(-0.012, MIN(1.012, pRaw));
-    CGRect sheet = CGRectMake(lerp(_cardRect.origin.x, topSheet.origin.x, p),
-                              lerp(_cardRect.origin.y, topSheet.origin.y, pY),
-                              MAX(0.0, lerp(_cardRect.size.width, topSheet.size.width, p)),
-                              MAX(0.0, lerp(_cardRect.size.height, topSheet.size.height, p)));
-    CGFloat radius = MAX(0.0, lerp(_cardRadius, topRadius, p));
+    if (_coverResolvedAt && !_useCustomMorphOrigin) {
+        CGFloat t = smoothstep(0, 0.075, CACurrentMediaTime() - _coverResolvedAt);
+        topCover = SGRMorphRect(_estimatedCover, topCover, t, t);
+        if (t >= 1) _coverResolvedAt = 0;
+    }
+
+    // Only the remaining distance is traversed after a reversal. Opacity still
+    // uses absolute openness, so neither the mini nor the controls flash back.
+    CGRect startSheet = _cardRect;
+    CGRect startCover = _barArtworkRect;
+    CGFloat startRadius = _cardRadius;
+    CGFloat travel = p;
+    CGFloat travelY = MAX(-0.012, MIN(1.012, pRaw));
+    if (_handoff.valid) {
+        CGFloat anchor = clamp01(_handoff.progress);
+        if (_opening && anchor < 1.0) {
+            startSheet = _handoff.sheetRect;
+            startRadius = _handoff.sheetRadius;
+            if (_handoff.hasCoverRect) startCover = _handoff.coverRect;
+            travel = clamp01((p - anchor) / (1.0 - anchor));
+            travelY = travel;
+        } else if (!_opening && anchor > 0) {
+            topSheet = _handoff.sheetRect;
+            topRadius = _handoff.sheetRadius;
+            if (_handoff.hasCoverRect) topCover = _handoff.coverRect;
+            travel = clamp01(p / anchor);
+            travelY = travel;
+        }
+    }
+    CGRect sheet = SGRMorphRect(startSheet, topSheet, travel, travelY);
+    CGFloat radius = MAX(0.0, lerp(startRadius, topRadius, travel));
+
     CGPoint origin = _follows ? [self liveOverlayOrigin] : CGPointMake(_savedOverlayFrame.origin.x, sheet.origin.y);
 
     // Pure translation (scale = 1.0): zero text blur, zero icon distortion, zero glass artifacts!
@@ -938,6 +986,8 @@ static char kBottomStackFindKey;
     CGFloat bgAlpha = smoothstep(kMorphConfig.bgPlaneStart, kMorphConfig.bgPlaneEnd, p);
     float rimAlpha = (float)(kMorphConfig.rimMaxAlpha * (1.0 - smoothstep(kMorphConfig.rimFadeStart, kMorphConfig.rimFadeEnd, p)));
     CGFloat miniAlpha = 1.0 - smoothstep(kMorphConfig.miniFadeStart, kMorphConfig.miniFadeEnd, p);
+    // On release the compact controls arrive before the cover lands.
+    if (_useCustomMorphOrigin) miniAlpha = 1.0 - smoothstep(0.54, 0.94, p);
     CGFloat headerAlpha = smoothstep(kMorphConfig.headerRevealStart, kMorphConfig.headerRevealEnd, p);
 
     _currentSheetRect = sheet;
@@ -951,7 +1001,8 @@ static char kBottomStackFindKey;
         }
 
         // 1. Background dimming scrim
-        self->_dimView.alpha = kMorphConfig.dimMaxAlpha * p;
+        // Keep the backdrop at the finger's last brightness on the release frame.
+        self->_dimView.alpha = (self->_useCustomMorphOrigin ? self->_releaseDimAlpha : kMorphConfig.dimMaxAlpha) * p;
 
         // 2. Frosted glass card + blooming album tint + dissolving glass specular rim
         self->_sheet.frame = sheet;
@@ -1006,22 +1057,26 @@ static char kBottomStackFindKey;
 
         // 8. Single continuous flying artwork clipped to card (fixed bounds + single shadowPath)
         if (self->_coverClip && self->_coverWrap && self->_cover) {
+            if (self->_coverClip.hidden && !self->_coverHidden) {
+                SGRPlayerSetCoverHidden(YES);
+                self->_coverHidden = YES;
+            }
             self->_coverClip.hidden = NO;
             self->_coverClip.frame = sheet;
             self->_coverClip.layer.cornerRadius = radius;
 
-            CGRect curCover = CGRectMake(lerp(self->_barArtworkRect.origin.x, topCover.origin.x, p),
-                                         lerp(self->_barArtworkRect.origin.y, topCover.origin.y, pY),
-                                         MAX(1.0, lerp(self->_barArtworkRect.size.width, topCover.size.width, p)),
-                                         MAX(1.0, lerp(self->_barArtworkRect.size.height, topCover.size.height, p)));
+            CGRect curCover = SGRMorphRect(startCover, topCover, travel, travelY);
             self->_currentCoverRect = curCover;
 
-            CGFloat sx = self->_coverRestRect.size.width > 0.5 ? curCover.size.width / self->_coverRestRect.size.width : 1.0;
-            CGFloat sy = self->_coverRestRect.size.height > 0.5 ? curCover.size.height / self->_coverRestRect.size.height : 1.0;
+            // The snapshot keeps its original bounds even when the real artwork
+            // lays out late. Convert the desired on-screen corner radius to local points.
+            CGFloat sx = curCover.size.width / MAX(1.0, self->_coverWrap.bounds.size.width);
+            CGFloat sy = curCover.size.height / MAX(1.0, self->_coverWrap.bounds.size.height);
             self->_coverWrap.center = CGPointMake(CGRectGetMidX(curCover) - sheet.origin.x,
                                                   CGRectGetMidY(curCover) - sheet.origin.y);
             self->_coverWrap.transform = CGAffineTransformMakeScale(MAX(0.01, sx), MAX(0.01, sy));
-            self->_cover.layer.cornerRadius = lerp(self->_miniArtCornerUnscaled, self->_fullArtRadius, p);
+            CGFloat visibleRadius = lerp(kMorphConfig.miniArtworkRadius, self->_fullArtRadius, p);
+            self->_cover.layer.cornerRadius = visibleRadius / MAX(0.01, MIN(sx, sy));
 
             CGFloat shadowT = smoothstep(kMorphConfig.artworkShadowStart, kMorphConfig.artworkShadowEnd, p);
             self->_coverWrap.layer.shadowOpacity = (float)(kMorphConfig.artworkShadowMax * shadowT);
@@ -1048,7 +1103,7 @@ static char kBottomStackFindKey;
         if (overlay) {
             overlay.layer.sublayerTransform = self->_savedOverlaySubTransform;
             overlay.clipsToBounds = self->_savedOverlayClips;
-            if (overlay.maskView == self->_maskView) overlay.maskView = nil;
+            if (overlay.maskView == self->_maskView) overlay.maskView = self->_savedOverlayMask;
             overlay.alpha = self->_savedOverlayAlpha;
             if (!self->_follows) overlay.frame = self->_savedOverlayFrame;
             if (!overlay.layer.backgroundColor && self->_savedOverlayBgColor) {
@@ -1119,6 +1174,7 @@ static char kBottomStackFindKey;
         _savedOverlayBgColor = NULL;
         CATransform3D savedSub = _savedOverlaySubTransform;
         BOOL savedOverlayClips = _savedOverlayClips;
+        UIView *savedMask = _savedOverlayMask;
         BOOL savedBarHidden = _savedBarHidden, follows = _follows, coverHidden = _coverHidden;
         CGFloat savedBarAlpha = _savedBarAlpha, savedTabAlpha = _savedTabBarAlpha;
 
@@ -1126,7 +1182,7 @@ static char kBottomStackFindKey;
             if (overlay) {
                 overlay.layer.sublayerTransform = savedSub;
                 overlay.clipsToBounds = savedOverlayClips;
-                if (overlay.maskView == maskView) overlay.maskView = nil;
+                if (overlay.maskView == maskView) overlay.maskView = savedMask;
                 if (!overlay.layer.backgroundColor && savedBgColor) overlay.layer.backgroundColor = savedBgColor;
             }
             CGColorRelease(savedBgColor);
@@ -1315,6 +1371,7 @@ static SGRMorphCoordinator *sg_activeCoordinator;
         _lastDragY = initialY;
         [morph renderPullDownAtOffsetY:initialY];
     } else if (opening) {
+        [morph resumeFromSnapshot:handoff];
         _phase = SGRMorphPhaseOpening;
         double initPos = handoff.valid ? handoff.progress : 0.0;
         double initVel = handoff.valid ? handoff.velocity : 0.0;
@@ -1325,11 +1382,7 @@ static SGRMorphCoordinator *sg_activeCoordinator;
         _phase = SGRMorphPhaseClosingMorph;
         double initPos = handoff.valid ? handoff.progress : 1.0;
         double initVel = handoff.valid ? handoff.velocity : 0.0;
-        if (handoff.valid && !CGRectIsEmpty(handoff.sheetRect)) {
-            [morph beginMorphFromSheet:handoff.sheetRect
-                                radius:handoff.sheetRadius
-                             coverRect:handoff.hasCoverRect ? handoff.coverRect : CGRectNull];
-        }
+        [morph resumeFromSnapshot:handoff];
         _spring = SGRSpringMake(initPos, initVel, 0.0, kMorphConfig.closeResponse, kMorphConfig.closeDamping);
         [self paceContainerToHoldTransitionForOpening:NO];
         [morph renderMorphAtProgress:initPos];
@@ -1405,15 +1458,19 @@ static SGRMorphCoordinator *sg_activeCoordinator;
     snap.coverRect = _morph.currentCoverRect;
     snap.hasCoverRect = _morph.hasCover && !CGRectIsEmpty(snap.coverRect);
 
+    // A released pull runs a local 1..0 spring from the dragged sheet.
+    // Normalize to the actual gap to the card for the next transition.
+    CGFloat gap = MAX(1.0, _morph.cardRect.origin.y - _container.bounds.origin.y);
+    snap.progress = clamp01((_morph.cardRect.origin.y - snap.sheetRect.origin.y) / gap);
     if (_phase == SGRMorphPhaseInteractivePulling || _phase == SGRMorphPhaseReturningToExpanded) {
-        CGFloat fullH = MAX(1.0, _container.bounds.size.height);
-        CGFloat y = _phase == SGRMorphPhaseReturningToExpanded ? (CGFloat)_spring.position : _lastDragY;
-        snap.progress = clamp01(1.0 - y / fullH);
         CGFloat vy = _phase == SGRMorphPhaseReturningToExpanded ? (CGFloat)_spring.velocity : _dragVelocityY;
-        snap.velocity = -vy / fullH;
+        snap.velocity = -vy / gap;
+    } else if (_phase == SGRMorphPhaseFinishing) {
+        snap.velocity = 0;
     } else {
-        snap.progress = _spring.position;
         snap.velocity = _spring.velocity;
+        if (_phase == SGRMorphPhaseClosingMorph && _spring.position > 0.001)
+            snap.velocity *= snap.progress / _spring.position;
     }
     return snap;
 }
@@ -1425,13 +1482,16 @@ static SGRMorphCoordinator *sg_activeCoordinator;
         return;
     }
 
+    // The timeout budgets the spring only, not time spent holding a drag.
+    _startTime = CACurrentMediaTime();
     CGFloat currentY = _lastDragY;
     CGFloat fullH = MAX(1.0, container.bounds.size.height);
     CGFloat spotifyTargetY = spotifyTargetOverlayY(overlay);
 
     // Combine Spotify's committed transition target with WWDC 2018 momentum projection.
     CGFloat projectedY = currentY + projectMomentum(_dragVelocityY, kMorphConfig.projectionDecelRate);
-    BOOL committedDismiss = (spotifyTargetY > 80.0) || (spotifyTargetY > 1.0 && projectedY > fullH * 0.25);
+    BOOL committedDismiss = !_context.transitionWasCancelled &&
+        (spotifyTargetY > 80.0 || (spotifyTargetY > 1.0 && projectedY > fullH * 0.25));
 
     if (committedDismiss) {
         // Hand off live dragged geometry + finger release velocity directly into ClosingMorph spring!
@@ -1488,21 +1548,24 @@ static SGRMorphCoordinator *sg_activeCoordinator;
 
     switch (_phase) {
         case SGRMorphPhaseInteractivePulling: {
+            // Spotify may already have moved the model layer to its destination.
+            // Use the last displayed drag, not the first native spring frame.
+            if (!_context.isInteractive) {
+                [self transitionFromPullRelease];
+                break;
+            }
             CGFloat y = [_morph liveOverlayOrigin].y;
             if (dt > 0.001 && dt < 0.1) {
                 CGFloat instantV = (y - _lastDragY) / (CGFloat)dt;
-                // Exponential smoothing preserves flick momentum while suppressing single-frame jitter.
-                _dragVelocityY = _dragVelocityY * 0.45 + instantV * 0.55;
+                CGFloat keep = (CGFloat)pow(0.45, dt * 60.0);
+                _dragVelocityY = lerp(instantV, _dragVelocityY, keep);
+            } else if (dt >= 0.1) {
+                _dragVelocityY = 0;
             }
             _lastDragY = y;
             [_morph renderPullDownAtOffsetY:y];
-
-            if (!_context.isInteractive) {
-                [self transitionFromPullRelease];
-            }
             break;
         }
-
         case SGRMorphPhaseReturningToExpanded: {
             SGRSpringStep(&_spring, dt);
             [_morph renderPullDownAtOffsetY:(CGFloat)_spring.position];

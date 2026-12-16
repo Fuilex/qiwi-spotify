@@ -27,7 +27,6 @@ static BOOL sg_docked;
 static CGRect sg_dockRow;   // window coordinates
 static __weak UIView *sg_dockHost;
 static NSTimer *sg_progressTimer;
-static UIViewPropertyAnimator *sg_dockAnimator;
 static BOOL sg_dockAnimating;
 static NSUInteger sg_dockAnimGeneration;
 static CGFloat sg_cardCoverX = 6, sg_cardCoverY = -1, sg_cardCoverSide = 40, sg_cardTextLeft = 56;
@@ -850,25 +849,11 @@ static NSString *sg_miniTrackURI;
 static SGRMiniPlayerWatcher *sg_miniWatcher;
 static id sg_artworkObserver;
 
-static void stopDockAnimator(UIViewPropertyAnimator *animator) {
-    if (!animator) return;
-    if (animator.state == UIViewAnimatingStateActive) [animator stopAnimation:NO];
-    if (animator.state == UIViewAnimatingStateStopped) [animator finishAnimationAtPosition:UIViewAnimatingPositionCurrent];
-}
-
 static void placeMini(UIView *view, CGRect frame) {
     CGRect bounds = (CGRect){CGPointZero, frame.size};
     CGPoint center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
     if (!CGRectEqualToRect(view.bounds, bounds)) view.bounds = bounds;
     if (!CGPointEqualToPoint(view.center, center)) view.center = center;
-}
-
-static void freezeDockAlpha(UIView *view) {
-    if (!view) return;
-    CALayer *pres = view.layer.presentationLayer;
-    CGFloat liveAlpha = pres ? pres.opacity : view.alpha;
-    [view.layer removeAllAnimations];
-    view.alpha = liveAlpha;
 }
 
 static UIColor *resolvedBrightColor(UILabel *label) {
@@ -1146,8 +1131,8 @@ static void resetCardMarquee(UIView *cardRoot) {
     });
 }
 
-static void applyDock(BOOL animated) {
-    if (!animated && sg_dockAnimating) return;
+static void applyDock(UIViewPropertyAnimator *animator) {
+    if (!animator && sg_dockAnimating) return;
     UIView *view = sg_container.viewIfLoaded;
     UIView *host = sg_dockHost;
     UIVisualEffectView *glass = sg_cardGlass;
@@ -1176,16 +1161,9 @@ static void applyDock(BOOL animated) {
     view.userInteractionEnabled = !docked;
     if (settled) return;
 
-    BOOL wasAnimating = sg_dockAnimating;
-    stopDockAnimator(sg_dockAnimator);
-    sg_dockAnimator = nil;
-    if (wasAnimating) {
-        freezeDockAlpha(mini);
-        freezeDockAlpha(mini.accessories);
-        freezeDockAlpha(mini.progressBar);
-        freezeDockAlpha(view);
-    }
-    sg_dockAnimating = NO;
+    // A reversal leaves the visible replica at the interrupted position.
+    BOOL continuing = !mini.hidden && mini.alpha > 0 && view.alpha == 0;
+    sg_dockAnimating = animator != nil;
     NSUInteger generation = ++sg_dockAnimGeneration;
     BOOL showProgress = progressThickness() > 0;
     updateMiniProgress();
@@ -1193,31 +1171,17 @@ static void applyDock(BOOL animated) {
     // Start from the exact card silhouette at t=0 with pixel-matched cover, accessories, progress & text (zero scale shift!).
     // Atomic 1-frame handoff on dock: hide `view` in the exact same transaction `mini` becomes opaque so two
     // UIGlassEffect cards are NEVER stacked (eliminating the bright white double-glass flash).
-    if (docked) {
+    if (animator) {
         [mini resumeMarquee];
         [UIView performWithoutAnimation:^{
-            mini.hidden = NO;
-            if (!wasAnimating) {
-                placeMini(mini, card);
+            if (!continuing) {
+                placeMini(mini, docked ? card : pill);
                 [mini layoutIfNeeded];
-                mini.accessories.alpha = sg_cardAccessoriesImage ? 1 : 0;
-                mini.accessories.transform = CGAffineTransformIdentity;
-                mini.progressBar.alpha = showProgress ? 1 : 0;
+                mini.accessories.alpha = docked && sg_cardAccessoriesImage ? 1 : 0;
+                mini.accessories.transform = docked ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.8, 0.8);
+                mini.progressBar.alpha = docked && showProgress ? 1 : 0;
             }
-            mini.alpha = 1;
-            view.alpha = 0;
-        }];
-    } else {
-        // Reset SGRMiniPlayer's marquee to the start during expand so it matches the reset expanded card 1:1.
-        [mini.title.layer removeAnimationForKey:@"marquee"];
-        [mini resumeMarquee];
-        [UIView performWithoutAnimation:^{
             mini.hidden = NO;
-            if (!wasAnimating) {
-                mini.accessories.alpha = 0;
-                mini.accessories.transform = CGAffineTransformMakeScale(0.80, 0.80);
-                mini.progressBar.alpha = 0;
-            }
             mini.alpha = 1;
             view.alpha = 0;
         }];
@@ -1236,87 +1200,29 @@ static void applyDock(BOOL animated) {
         }
         view.alpha = cardAlpha;
     };
-    if (!animated) {
+    if (!animator) {
         [UIView performWithoutAnimation:settle];
         return;
     }
-    // Mark animating BEFORE [CATransaction flush] so any re-entrant non-animated layout pass
-    // triggered by flush cannot cancel/teleport the collapse animation!
-    sg_dockAnimating = YES;
-    [CATransaction flush];
-
-    // Snappy near-critically-damped Apple Music Liquid Glass spring (ζ ≈ 0.854, 99.8% settled at 0.275s)
-    // staggered by 15ms behind the dock bar so both arrive and hand off in unison with zero cooldown!
-    UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithMass:1.0
-                                                                            stiffness:340.0
-                                                                              damping:31.5
-                                                                      initialVelocity:CGVectorMake(0, 0)];
-    UIViewPropertyAnimator *morph = [[UIViewPropertyAnimator alloc] initWithDuration:0 timingParameters:spring];
-    [morph addAnimations:^{
+    [animator addAnimations:^{
         placeMini(mini, target);
         [mini layoutIfNeeded];
-    }];
-    [morph addCompletion:^(UIViewAnimatingPosition finalPosition) {
+        mini.accessories.alpha = !docked && sg_cardAccessoriesImage ? 1 : 0;
+        mini.accessories.transform = docked ? CGAffineTransformMakeScale(0.8, 0.8) : CGAffineTransformIdentity;
+        mini.progressBar.alpha = !docked && showProgress ? 1 : 0;
+    } delayFactor:(docked && !continuing) ? 0.09 : 0];
+    [animator addCompletion:^(UIViewAnimatingPosition position) {
         if (generation != sg_dockAnimGeneration) return;
         sg_dockAnimating = NO;
-        sg_dockAnimator = nil;
-        if (finalPosition == UIViewAnimatingPositionEnd) {
-            [UIView performWithoutAnimation:settle];
-        }
+        if (position == UIViewAnimatingPositionEnd) [UIView performWithoutAnimation:settle];
     }];
-
-    if (docked) {
-        // Smoothly fade & shrink the right-side accessory icons and bottom progress bar as the pill narrows into the dock.
-        if (sg_cardAccessoriesImage || showProgress) {
-            [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
-                if (sg_cardAccessoriesImage) {
-                    mini.accessories.alpha = 0;
-                    mini.accessories.transform = CGAffineTransformMakeScale(0.80, 0.80);
-                }
-                mini.progressBar.alpha = 0;
-            } completion:nil];
-        }
-    } else {
-        // Smoothly bloom the right-side accessory icons (Connect, Liked/Add) and bottom progress bar into place
-        // as the card expands, so by the 0.29s handoff everything is already at 100% alpha in its exact position!
-        if (sg_cardAccessoriesImage || showProgress) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.07 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                if (generation != sg_dockAnimGeneration) return;
-                [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
-                    if (sg_cardAccessoriesImage) {
-                        mini.accessories.alpha = 1;
-                        mini.accessories.transform = CGAffineTransformIdentity;
-                    }
-                    if (showProgress) mini.progressBar.alpha = 1;
-                } completion:nil];
-            });
-        }
-        // At 0.29s (0.275s into spring after 15ms stagger), mini is within 0.2% (<0.3pt) of `card`:
-        // perform immediate atomic 1-frame handoff in sync with the dock bar (zero cooldown, zero jump, zero flash!).
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.29 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (generation != sg_dockAnimGeneration) return;
-            sg_dockAnimGeneration++;
-            stopDockAnimator(sg_dockAnimator);
-            sg_dockAnimator = nil;
-            sg_dockAnimating = NO;
-            [UIView performWithoutAnimation:settle];
-        });
-    }
-
-    sg_dockAnimator = morph;
-    if (wasAnimating) {
-        // Mid-flight reversal starts immediately with zero stagger so direction flips feel instantaneous.
-        [morph startAnimation];
-    } else {
-        [morph startAnimationAfterDelay:0.015];
-    }
 }
 
-void SGRDockNowPlayingCard(BOOL docked, CGRect row, UIView *host, BOOL animated) {
+void SGRDockNowPlayingCard(BOOL docked, CGRect row, UIView *host, UIViewPropertyAnimator *animator) {
     sg_docked = docked;
     if (docked) sg_dockRow = row;
     if (host) sg_dockHost = host;
-    applyDock(animated && !UIAccessibilityIsReduceMotionEnabled());
+    applyDock(animator);
 }
 
 static void styleNowPlayingBar(UIViewController *container) {
@@ -1349,7 +1255,7 @@ static void styleNowPlayingBar(UIViewController *container) {
     SGShapeGlass(glass, radius, NO);
     // A new track can change the card's size and brings its cover; the pill follows them.
     if (!sg_docked) syncCardMetrics(glass, card ?: bar, NO);
-    if (sg_docked && !sg_dockAnimating) applyDock(NO);
+    if (sg_docked && !sg_dockAnimating) applyDock(nil);
     else refreshMini();
 
     static dispatch_once_t once;
