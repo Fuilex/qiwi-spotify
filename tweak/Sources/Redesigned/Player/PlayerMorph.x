@@ -34,10 +34,27 @@ static const CGFloat kMiniArtRadius = 8;
 static const CGFloat kFieldMinAlpha = 0.70;
 static const CGFloat kDimMaxAlpha = 0.40;
 static const CGFloat kControlsShiftY = 40.0;
-static const NSTimeInterval kTargetOpenDuration = 0.36;
-static const NSTimeInterval kTargetCloseDuration = 0.28;
+// Real Apple Music iOS 26 SwiftUI spring parameters:
+//   Open:  .spring(response: 0.48, dampingFraction: 0.88) -> settles cleanly in ~0.46s
+//   Close: .spring(response: 0.40, dampingFraction: 0.90) -> settles cleanly in ~0.38s
+static const double kOpenResponse = 0.48;
+static const double kOpenDamping = 0.88;
+static const NSTimeInterval kOpenSettle = 0.46;
+static const double kCloseResponse = 0.40;
+static const double kCloseDamping = 0.90;
+static const NSTimeInterval kCloseSettle = 0.38;
 
 static CGRect sg_lastCoverRect;
+
+// Exact analytical damped harmonic oscillator (0 -> 1, zero initial velocity, 120 Hz real wall-clock).
+static CGFloat appleMusicSpring(NSTimeInterval elapsed, double response, double zeta) {
+    if (elapsed <= 0.0) return 0.0;
+    double omega = (2.0 * M_PI) / response;
+    double wd = omega * sqrt(MAX(0.0001, 1.0 - zeta * zeta));
+    double decay = exp(-zeta * omega * elapsed);
+    double s = 1.0 - decay * (cos(wd * elapsed) + (zeta / sqrt(MAX(0.0001, 1.0 - zeta * zeta))) * sin(wd * elapsed));
+    return (CGFloat)MIN(1.0, MAX(0.0, s));
+}
 
 static CGFloat lerp(CGFloat a, CGFloat b, CGFloat t) {
     return a + (b - a) * t;
@@ -142,7 +159,7 @@ static NSTimeInterval overlayAnimDuration(UIView *overlay, BOOL opening) {
         return MAX(0.20, sp.settlingDuration > 0 ? sp.settlingDuration : sp.duration);
     }
     if (anim && anim.duration > 0.05) return anim.duration;
-    return opening ? kTargetOpenDuration : kTargetCloseDuration;
+    return opening ? 0.28 : 0.25;
 }
 
 static char kBottomStackFindKey;
@@ -536,8 +553,8 @@ static SGRPlayerMorph *morphFor(SPTBarOverlayPresentationTransition *transition,
 
 #pragma mark - 9.1.90 CompactOverlayTransition
 
-static const CFTimeInterval kGiveUp = 0.85;
-static const float kCloseSpeed = 1.35f;
+static const CFTimeInterval kGiveUp = 1.10;
+static const float kCloseSpeed = 1.25f;
 
 @interface SGRMorphFollower : NSObject
 @property (nonatomic, strong) SGRPlayerMorph *morph;
@@ -546,9 +563,10 @@ static const float kCloseSpeed = 1.35f;
 @property (nonatomic, strong) CADisplayLink *link;
 @property (nonatomic) NSInteger still;
 @property (nonatomic) CGFloat lastY;
+@property (nonatomic) CFTimeInterval startTime;
 @property (nonatomic) CFTimeInterval settledSince;
 @property (nonatomic) BOOL sped;
-@property (nonatomic) BOOL closing, wasInteractive;
+@property (nonatomic) BOOL closing, wasInteractive, springDriven, springFinished;
 @end
 
 static void setLayerSpeed(CALayer *layer, float speed) {
@@ -567,6 +585,33 @@ static SGRMorphFollower *sg_activeFollower;
         [self finishWithReset:NO];
         return;
     }
+    CFTimeInterval now = CACurrentMediaTime();
+
+    if (self.springDriven) {
+        NSTimeInterval elapsed = now - self.startTime;
+        NSTimeInterval settle = self.closing ? kCloseSettle : kOpenSettle;
+        CGFloat s = appleMusicSpring(elapsed,
+                                     self.closing ? kCloseResponse : kOpenResponse,
+                                     self.closing ? kCloseDamping : kOpenDamping);
+        CGFloat progress = self.closing ? (1.0 - s) : s;
+        if (elapsed >= settle) {
+            progress = self.closing ? 0.0 : 1.0;
+            [self.morph apply:progress];
+            if (!self.springFinished) {
+                self.springFinished = YES;
+                // Accelerate Spotify's held container animation to finish cleanly in ~15ms.
+                setLayerSpeed(container.layer, 6.0f);
+                self.sped = YES;
+            }
+            if (overlay.layer.animationKeys.count == 0 || elapsed >= settle + 0.12) {
+                [self finishWithReset:NO];
+            }
+            return;
+        }
+        [self.morph apply:progress];
+        return;
+    }
+
     CALayer *pres = overlay.layer.presentationLayer;
     CGFloat travel = self.morph.travelY > 0 ? self.morph.travelY : container.bounds.size.height;
     BOOL interactive = self.context.isInteractive;
@@ -582,7 +627,6 @@ static SGRMorphFollower *sg_activeFollower;
     BOOL moving = overlay.layer.animationKeys.count > 0 || fabs(y - self.lastY) > 0.5 || (interactive && !settledAtTop);
     self.lastY = y;
     self.still = moving ? 0 : self.still + 1;
-    CFTimeInterval now = CACurrentMediaTime();
     if ((interactive && !settledAtTop) || !self.settledSince) self.settledSince = now;
     if ((self.still >= 5 && !interactive) || (settledAtTop && self.still >= 16) || now - self.settledSince > kGiveUp) {
         [self finishWithReset:(self.closing && settledAtTop)];
@@ -643,19 +687,21 @@ static void followTransition(id transition, id<UIViewControllerContextTransition
     follower.overlay = overlay;
     follower.context = context;
     follower.lastY = CGFLOAT_MAX;
+    follower.startTime = CACurrentMediaTime();
     follower.closing = !opening;
     follower.wasInteractive = interactive;
+    follower.springDriven = !interactive;
     sg_activeFollower = follower;
     objc_setAssociatedObject(transition, &kFollowerKey, follower, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     if (!interactive) {
+        // Hold Spotify's underlying ~0.25s transition alive past our Apple Music spring settle time
+        // so container stays intact while our exact analytical 120 Hz Apple Music spring drives every frame!
         NSTimeInterval rawDur = overlayAnimDuration(overlay, opening);
-        NSTimeInterval targetWall = opening ? kTargetOpenDuration : kTargetCloseDuration;
-        float speed = MAX(1.0f, MIN(1.40f, (float)(rawDur / targetWall)));
-        if (fabsf(speed - 1.0f) > 0.04f) {
-            setLayerSpeed(container.layer, speed);
-            follower.sped = YES;
-        }
+        NSTimeInterval holdDur = (opening ? kOpenSettle : kCloseSettle) + 0.12;
+        float speed = MAX(0.28f, MIN(0.95f, (float)(rawDur / holdDur)));
+        setLayerSpeed(container.layer, speed);
+        follower.sped = YES;
     }
 
     follower.link = [CADisplayLink displayLinkWithTarget:follower selector:@selector(tick:)];
@@ -664,8 +710,8 @@ static void followTransition(id transition, id<UIViewControllerContextTransition
     [morph apply:opening ? 0.0 : 1.0];
 
     static NSUInteger logged;
-    if (logged++ < 3) SGLog(@"player morph: unified 120Hz (%@, %@)", opening ? @"open" : @"close",
-                            interactive ? @"interactive" : @"tap");
+    if (logged++ < 3) SGLog(@"player morph: Apple Music spring 120Hz (%@, %@)", opening ? @"open" : @"close",
+                            interactive ? @"interactive" : @"spring");
 }
 
 %hook _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition
