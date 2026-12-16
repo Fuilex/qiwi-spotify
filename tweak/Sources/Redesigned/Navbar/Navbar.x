@@ -144,6 +144,10 @@ static NSMutableDictionary<NSString *, SGRTabItemView *> *customItems(UIStackVie
     return items;
 }
 
+NSArray<UIView *> *SGRNavbarOrderedItems(UIStackView *stack) {
+    return objc_getAssociatedObject(stack, &kOrderKey);
+}
+
 void SGRComposeTabBar(UIView *tabBar) {
     UIStackView *stack = SGRowIn(tabBar);
     if (!stack) return;
@@ -157,7 +161,13 @@ void SGRComposeTabBar(UIView *tabBar) {
         stockViews[ident] = item;
         measureItem(item);
         if (!sg_stockOrder) sg_stockOrder = [NSMutableArray array];
-        if (![sg_stockOrder containsObject:ident]) [sg_stockOrder addObject:ident];
+        if (![sg_stockOrder containsObject:ident]) {
+            // Spotify may add Library and Create after Search. Keep the
+            // default order stable without changing the saved editor layout.
+            NSUInteger index = sg_stockOrder.count;
+            if (index && SGRNavbarIsSearchTitle(sg_stockOrder.lastObject)) index--;
+            [sg_stockOrder insertObject:ident atIndex:index];
+        }
     }
     if (sg_stockOrder && ![sg_stockOrder isEqualToArray:SGRNavbarStock()]) SGRSetNavbarStock(sg_stockOrder);
 
@@ -226,7 +236,7 @@ static void centreContents(UIView *item) {
 }
 
 static void placeRow(UIStackView *stack) {
-    NSArray<UIView *> *order = objc_getAssociatedObject(stack, &kOrderKey);
+    NSArray<UIView *> *order = SGRNavbarOrderedItems(stack);
     UIView *bar = sg_navbarRoot;
     if (!order.count || !bar) return;
     CGFloat width = bar.bounds.size.width / order.count;

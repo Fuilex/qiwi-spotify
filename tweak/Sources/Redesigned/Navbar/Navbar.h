@@ -28,6 +28,12 @@ NSURL *SGRNavbarTabURL(NSString *uri);
 
 // Navbar.x, called from the tab bar's layout passes in TabBar.x.
 void SGRComposeTabBar(UIView *tabBar);
+NSArray<UIView *> *SGRNavbarOrderedItems(UIStackView *stack);
+
+static inline BOOL SGRNavbarIsSearchTitle(NSString *title) {
+    NSString *name = title.lowercaseString;
+    return [name isEqualToString:@"search"] || [name isEqualToString:@"поиск"];
+}
 void SGRLogTabBarRow(UIView *tabBar);
 // Lays the bar out again after the Navbar page changes something, so it does not wait for a touch.
 void SGRRefreshTabBar(void);

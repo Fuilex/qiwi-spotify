@@ -61,13 +61,15 @@ void SGRSetTabBarMinimized(BOOL minimized, BOOL animated) {
 
 // The items the bar shows, left to right as Navbar/Navbar.x placed them.
 static NSArray<UIView *> *tabItems(UIView *tabBar) {
+    UIStackView *stack = SGRowIn(tabBar);
+    // On the first pass the frames still describe Spotify's original order.
+    // Use the same composition as placeRow even before the next layout pass.
+    NSArray<UIView *> *order = SGRNavbarOrderedItems(stack) ?: stack.arrangedSubviews;
     NSMutableArray<UIView *> *items = [NSMutableArray array];
-    for (UIView *item in SGRowIn(tabBar).arrangedSubviews) {
-        if (!item.hidden && item.bounds.size.width >= 20) [items addObject:item];
+    for (UIView *item in order) {
+        if (item.superview == stack && !item.hidden && item.bounds.size.width >= 20) [items addObject:item];
     }
-    return [items sortedArrayUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
-        return [@(SGFrameIn(a, tabBar).origin.x) compare:@(SGFrameIn(b, tabBar).origin.x)];
-    }];
+    return items;
 }
 
 // Navbar.x never reorders Spotify's row and appends the mod's own tabs after it, so Home stays first.
@@ -504,12 +506,7 @@ static NSArray<SGRDockButton *> *dockButtons(UIView *stockBar) {
 }
 
 static BOOL isSearchTab(UIView *item) {
-    NSString *rawTitle = labelIn(item).text;
-    if (!rawTitle.length) return NO;
-    NSString *title = rawTitle.lowercaseString;
-    if ([title isEqualToString:@"search"] || [title isEqualToString:@"поиск"]) return YES;
-    NSString *defaultIcon = SGRNavbarDefaultIcon(rawTitle);
-    return [defaultIcon isEqualToString:@"search"];
+    return SGRNavbarIsSearchTitle(labelIn(item).text);
 }
 
 // The active tab on the left and Search (or last tab) on the right, matching Apple Music's minimized dock.
