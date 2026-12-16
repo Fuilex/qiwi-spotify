@@ -431,7 +431,7 @@ static BOOL morphProfilerEnabled(void) {
 }
 
 static char kBottomStackFindKey;
-static NSString *const SGRPositionHoldKey = @"qiwi.player.openPosition";
+static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
 
 #pragma mark - 8. Unified Motion Renderer & Session (SGRPlayerMorph)
 
@@ -526,21 +526,31 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.openPosition";
     return _coverWrap != nil;
 }
 
-- (void)enableFollowModeWithTabBarSnapshot:(UIView *)tabBarSnap {
-    _follows = YES;
+- (void)holdPositionForSpring {
     // Keep Spotify's transition and completion alive, but let the sheet alone
     // position its contents. Sampling presentationLayer and correcting it on
     // the next vsync leaves a one-frame error, especially during completion.
-    UIView *overlay = _overlay;
-    if (_opening && overlay && CATransform3DIsIdentity(overlay.layer.transform)) {
-        _heldOrigin = overlay.frame.origin;
-        CABasicAnimation *hold = [CABasicAnimation animationWithKeyPath:@"position"];
-        hold.fromValue = hold.toValue = [NSValue valueWithCGPoint:overlay.layer.position];
-        hold.duration = kMorphConfig.emergencyTimeout + 1.0;
-        hold.additive = NO;
-        [overlay.layer addAnimation:hold forKey:SGRPositionHoldKey];
-        _holdsPosition = YES;
+    UIView *overlay = _overlay, *container = _container;
+    if (!_follows || _holdsPosition || !overlay || !container ||
+        !CATransform3DIsIdentity(overlay.layer.transform)) return;
+    _heldOrigin = overlay.frame.origin;
+    CGPoint position = overlay.layer.position;
+    // On dismissal Spotify has already moved the model frame off screen.
+    // Use the expanded origin without changing the model or its final target.
+    if (!_opening) {
+        position.y += container.bounds.origin.y - _heldOrigin.y;
+        _heldOrigin.y = container.bounds.origin.y;
     }
+    CABasicAnimation *hold = [CABasicAnimation animationWithKeyPath:@"position"];
+    hold.fromValue = hold.toValue = [NSValue valueWithCGPoint:position];
+    hold.duration = kMorphConfig.emergencyTimeout + 1.0;
+    hold.additive = NO;
+    [overlay.layer addAnimation:hold forKey:SGRPositionHoldKey];
+    _holdsPosition = YES;
+}
+
+- (void)enableFollowModeWithTabBarSnapshot:(UIView *)tabBarSnap {
+    _follows = YES;
     if (_bar) {
         _bar.hidden = YES;
     }
@@ -1446,6 +1456,10 @@ static SGRMorphCoordinator *sg_activeCoordinator;
 }
 
 - (void)paceContainerToHoldTransitionForOpening:(BOOL)opening {
+    // During a live pull the native position remains the gesture input.
+    // Take over only after resolving the native dismissal/cancellation target.
+    [_morph holdPositionForSpring];
+    _lastTickTime = 0;
     CALayer *layer = _container.layer;
     if (!layer) return;
     if (!_layerPaced) {
@@ -1558,6 +1572,7 @@ static SGRMorphCoordinator *sg_activeCoordinator;
                                 kMorphConfig.returnResponse, kMorphConfig.returnDamping);
         SGRSpringRetarget(&_spring, 0.0, kMorphConfig.returnResponse, kMorphConfig.returnDamping);
         [self paceContainerToHoldTransitionForOpening:YES];
+        [_morph renderPullDownAtOffsetY:currentY];
     }
 }
 

@@ -424,11 +424,9 @@ static void watchSlider(UIView *host) {
     slider.thumbTintColor = UIColor.clearColor;
 }
 
-// Music's scrubber: the volume row's numbers again — a 7pt capsule at rest, 18pt while held, white fill
-// over a dimmed capsule, and the thumb white while held, gone at rest. The tints are set from the watch
-// pass, the window attach and the tracking calls only: setting a slider tint inside its own layout lays
-// it out again and again, and the app hangs.
-static const CGFloat kSeekTrackRest = 7, kSeekTrackHeld = 18;
+// Keep the track still during a drag or tap seek. Only the thumb changes.
+// Tint changes stay outside layout to avoid recursive layout passes.
+static const CGFloat kSeekTrackHeight = 7;
 
 %hook _TtCO17NowPlaying_ECMKit11ProgressBar6Slider
 - (BOOL)isTracking {
@@ -436,9 +434,8 @@ static const CGFloat kSeekTrackRest = 7, kSeekTrackHeld = 18;
 }
 - (CGRect)trackRectForBounds:(CGRect)bounds {
     CGRect track = %orig;
-    UISlider *slider = (UISlider *)self;
-    CGFloat height = slider.isTracking ? kSeekTrackHeld : kSeekTrackRest, midY = CGRectGetMidY(track);
-    return CGRectMake(track.origin.x, midY - height / 2, track.size.width, height);
+    return CGRectMake(track.origin.x, CGRectGetMidY(track) - kSeekTrackHeight / 2,
+                      track.size.width, kSeekTrackHeight);
 }
 - (void)didMoveToWindow {
     %orig;
