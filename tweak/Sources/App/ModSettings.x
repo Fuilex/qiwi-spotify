@@ -570,45 +570,59 @@ static NSAttributedString *rewrittenBadgeAttributedString(NSAttributedString *so
     if (!source.length) return nil;
     NSMutableAttributedString *patched = [source mutableCopy];
     [patched replaceCharactersInRange:NSMakeRange(0, patched.length) withString:text];
+    [patched removeAttribute:NSBackgroundColorAttributeName range:NSMakeRange(0, patched.length)];
     if (textColor) {
         [patched addAttribute:NSForegroundColorAttributeName value:textColor range:NSMakeRange(0, patched.length)];
     }
     return patched;
 }
 
+// The native badge can receive a new theme color inside Spotify's opening
+// transaction. Settle only its paint, never the surrounding transition.
+static void paintPlanBadge(UIView *view, UIColor *color) {
+    CALayer *layer = view.layer;
+    [layer removeAnimationForKey:@"backgroundColor"];
+    if (![view.backgroundColor isEqual:color]) view.backgroundColor = color;
+    if (!layer.backgroundColor || !CGColorEqualToColor(layer.backgroundColor, color.CGColor))
+        layer.backgroundColor = color.CGColor;
+    CGFloat radius = MIN(8, CGRectGetHeight(view.bounds) / 2);
+    if (layer.cornerRadius != radius) layer.cornerRadius = radius;
+    if (!layer.masksToBounds) layer.masksToBounds = YES;
+}
+
 static void stylePlanBadgeLabel(UILabel *label) {
     if (!label || sg_stylingBadge) return;
     sg_stylingBadge = YES;
-    UIColor *color = planBadgeColor();
-    UIColor *textColor = planBadgeTextColorFor(color);
-    NSString *text = sidebarBadgeText();
-    BOOL needsTextUpdate = objc_getAssociatedObject(label, &kPlanBadgeLabelKey) == nil
-        || ![label.backgroundColor isEqual:color];
-    if (label.attributedText.length) {
-        if (needsTextUpdate || ![label.attributedText.string isEqualToString:text]) {
-            label.attributedText = rewrittenBadgeAttributedString(label.attributedText, text, textColor);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [UIView performWithoutAnimation:^{
+        UIColor *color = planBadgeColor();
+        UIColor *textColor = planBadgeTextColorFor(color);
+        NSString *text = sidebarBadgeText();
+        BOOL needsTextUpdate = objc_getAssociatedObject(label, &kPlanBadgeLabelKey) == nil
+            || ![objc_getAssociatedObject(label, &kPlanBadgeLabelKey) isEqual:color];
+        if (label.attributedText.length) {
+            if (needsTextUpdate || ![label.attributedText.string isEqualToString:text]) {
+                label.attributedText = rewrittenBadgeAttributedString(label.attributedText, text, textColor);
+            }
+        } else {
+            if (![label.text isEqualToString:text]) label.text = text;
+            if (![label.textColor isEqual:textColor]) label.textColor = textColor;
         }
-    } else {
-        if (![label.text isEqualToString:text]) label.text = text;
-        label.textColor = textColor;
-    }
-    label.backgroundColor = color;
-    label.layer.backgroundColor = color.CGColor;
-    label.layer.cornerRadius = MIN(8, CGRectGetHeight(label.bounds) / 2);
-    label.clipsToBounds = YES;
-    objc_setAssociatedObject(label, &kPendingPlanBadgeKey, nil, OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(label, &kPlanBadgeLabelKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        paintPlanBadge(label, color);
+        objc_setAssociatedObject(label, &kPendingPlanBadgeKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        objc_setAssociatedObject(label, &kPlanBadgeLabelKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-    CGRect labelBounds = label.bounds;
-    for (UIView *badge = label.superview; badge && badge != sg_drawerRoot; badge = badge.superview) {
-        CGRect labelFrame = [label convertRect:labelBounds toView:badge];
-        if (badge.bounds.size.width > CGRectGetWidth(labelFrame) + 80 ||
-            badge.bounds.size.height > CGRectGetHeight(labelFrame) + 32) break;
-        badge.backgroundColor = color;
-        badge.layer.backgroundColor = color.CGColor;
-        badge.layer.cornerRadius = MIN(8, CGRectGetHeight(badge.bounds) / 2);
-        badge.layer.masksToBounds = YES;
-    }
+        CGRect labelBounds = label.bounds;
+        for (UIView *badge = label.superview; badge && badge != sg_drawerRoot; badge = badge.superview) {
+            CGRect labelFrame = [label convertRect:labelBounds toView:badge];
+            if (CGRectIsEmpty(labelFrame) || CGRectIsEmpty(badge.bounds) ||
+                badge.bounds.size.width > CGRectGetWidth(labelFrame) + 80 ||
+                badge.bounds.size.height > CGRectGetHeight(labelFrame) + 32) break;
+            paintPlanBadge(badge, color);
+        }
+    }];
+    [CATransaction commit];
     sg_stylingBadge = NO;
 }
 
@@ -622,7 +636,19 @@ static void updatePlanBadge(UIView *root) {
 }
 
 %hook UILabel
+- (void)setBackgroundColor:(UIColor *)color {
+    UIColor *fixed = objc_getAssociatedObject(self, &kPlanBadgeLabelKey);
+    if (fixed && !sg_stylingBadge && isDrawerBadgeLabel(self)) {
+        %orig(fixed);
+        return;
+    }
+    %orig;
+}
 - (void)setText:(NSString *)text {
+    if (!sg_stylingBadge && text.length && objc_getAssociatedObject(self, &kPlanBadgeLabelKey) &&
+        !isSidebarBadgeText(text)) {
+        objc_setAssociatedObject(self, &kPlanBadgeLabelKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    }
     if (!sg_stylingBadge && isSidebarBadgeText(text)) {
         if (objc_getAssociatedObject(self, &kPlanBadgeLabelKey) != nil || isDrawerBadgeLabel(self)) {
             %orig(sidebarBadgeText());
@@ -637,6 +663,10 @@ static void updatePlanBadge(UIView *root) {
 }
 - (void)setAttributedText:(NSAttributedString *)attributedText {
     NSString *text = attributedText.string;
+    if (!sg_stylingBadge && text.length && objc_getAssociatedObject(self, &kPlanBadgeLabelKey) &&
+        !isSidebarBadgeText(text)) {
+        objc_setAssociatedObject(self, &kPlanBadgeLabelKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    }
     if (!sg_stylingBadge && isSidebarBadgeText(text)) {
         if (objc_getAssociatedObject(self, &kPlanBadgeLabelKey) != nil || isDrawerBadgeLabel(self)) {
             UIColor *textColor = planBadgeTextColorFor(planBadgeColor());
@@ -664,6 +694,85 @@ static void updatePlanBadge(UIView *root) {
 }
 %end
 
+// The list keeps its live cells and hit testing. Animate the contents of
+// the panel separately from the native presentation and its pan recognizer.
+static NSString *const SGDrawerEntranceKey = @"qiwi.drawer.entrance";
+static char kDrawerBackdropKey;
+
+static void clearDrawerMotion(UIView *root) {
+    [root.layer removeAnimationForKey:SGDrawerEntranceKey];
+    UIView *backdrop = objc_getAssociatedObject(root, &kDrawerBackdropKey);
+    [backdrop removeFromSuperview];
+    objc_setAssociatedObject(root, &kDrawerBackdropKey, nil, OBJC_ASSOCIATION_ASSIGN);
+}
+
+static void animateDrawerEntrance(UIViewController *owner) {
+    UIView *root = owner.view;
+    clearDrawerMotion(root);
+    id<UIViewControllerTransitionCoordinator> transition = owner.transitionCoordinator;
+    if (UIAccessibilityIsReduceMotionEnabled() || transition.initiallyInteractive ||
+        transition.isInteractive || root.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassRegular) return;
+
+    CGFloat width = CGRectGetWidth(root.bounds);
+    if (width <= 0) return;
+    CGFloat direction = root.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ? 1 : -1;
+    NSTimeInterval duration = 0.39;
+    CAKeyframeAnimation *travel = [CAKeyframeAnimation animationWithKeyPath:@"sublayerTransform.translation.x"];
+    CGFloat dx = direction * MIN(88, width * 0.215);
+    travel.values = @[@(dx), @(dx * 0.64), @(dx * 0.22), @(dx * 0.045), @0];
+    travel.keyTimes = @[@0, @0.18, @0.41, @0.67, @1];
+    travel.calculationMode = kCAAnimationCubic;
+    travel.additive = YES;
+    travel.duration = duration;
+    CAKeyframeAnimation *reveal = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+    CGFloat alpha = root.layer.opacity;
+    reveal.values = @[@0, @0, @(alpha * 0.42), @(alpha * 0.91), @(alpha)];
+    reveal.keyTimes = @[@0, @0.12, @0.34, @0.64, @1];
+    reveal.duration = duration * 0.79;
+    CAAnimationGroup *group = [CAAnimationGroup animation];
+    group.animations = alpha > 0.99 ? @[travel, reveal] : @[travel];
+    group.duration = duration;
+    [root.layer addAnimation:group forKey:SGDrawerEntranceKey];
+
+    // Blur only the outgoing screen. Never put an effect over the menu or
+    // intercept touches, even if the presentation hierarchy is different.
+    if (!transition || UIAccessibilityIsReduceTransparencyEnabled()) return;
+    [transition animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+        UIView *container = ctx.containerView;
+        UIView *panel = root;
+        while (panel && panel.superview != container) panel = panel.superview;
+        UIView *source = [ctx viewControllerForKey:UITransitionContextFromViewControllerKey].viewIfLoaded;
+        if (!container || !panel || !source || source == panel || [source isDescendantOfView:panel]) return;
+        UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:nil];
+        blur.frame = container.bounds;
+        blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        blur.userInteractionEnabled = NO;
+        blur.accessibilityElementsHidden = YES;
+        [container insertSubview:blur belowSubview:panel];
+        objc_setAssociatedObject(root, &kDrawerBackdropKey, blur, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSTimeInterval span = MAX(0.1, ctx.transitionDuration);
+        UIViewAnimationOptions options = UIViewAnimationOptionOverrideInheritedDuration |
+            UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState;
+        [UIView animateWithDuration:span * 0.36 delay:0 options:options animations:^{
+            blur.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+        } completion:^(BOOL finished) {
+            if (!finished || !blur.superview) {
+                [blur removeFromSuperview];
+                return;
+            }
+            [UIView animateWithDuration:span * 0.48 delay:span * 0.12 options:options animations:^{
+                blur.effect = nil;
+            } completion:^(BOOL done) {
+                [blur removeFromSuperview];
+                if (objc_getAssociatedObject(root, &kDrawerBackdropKey) == blur)
+                    objc_setAssociatedObject(root, &kDrawerBackdropKey, nil, OBJC_ASSOCIATION_ASSIGN);
+            }];
+        }];
+    } completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+        if (ctx.isCancelled) clearDrawerMotion(root);
+    }];
+}
+
 // Keep the drawer's plan badge and the Qiwi settings row current before and as Spotify builds its view.
 %hook _TtC23SideDrawer_ListPageImpl18ListViewController
 - (void)viewDidLoad {
@@ -675,6 +784,11 @@ static void updatePlanBadge(UIView *root) {
     %orig;
     sg_drawerRoot = ((UIViewController *)self).view;
     updatePlanBadge(sg_drawerRoot);
+    animateDrawerEntrance((UIViewController *)self);
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    clearDrawerMotion(((UIViewController *)self).view);
+    %orig;
 }
 - (void)viewDidLayoutSubviews {
     %orig;
