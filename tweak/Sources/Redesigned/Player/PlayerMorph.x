@@ -13,15 +13,8 @@
 //   4. SGRSavedViewState    Captures and restores ONLY the exact original properties modified
 //                           by the morph (respecting SGRLyricsFadedView and originally hidden
 //                           elements) in a single atomic transaction on teardown.
-//   5. SGRMorphStateMachine Explicit phases (Opening, InteractivePulling, ReturningToExpanded,
-//                           ClosingMorph, Finishing, Disposed) with monotonic session IDs so
-//                           interruptions or late cleanup from a prior transition can never
-//                           corrupt an active transition.
-//   6. Two-Mode Gesture     Matches Apple Music iOS 26: while dragging down, the full player
-//                           tracks 1:1 as an intact rounded sheet; on finger release, velocity
-//                           projects the outcome (WWDC 2018 exponential deceleration) and hands
-//                           off the live finger velocity directly into either the Return spring
-//                           or the Morph-to-Mini-Player spring from the exact dragged rect.
+//   5. Interactive dismissal is observed without changing Spotify's view tree.
+//      UIKit handles cancellation. Only a confirmed close starts a custom spring.
 #import <QuartzCore/QuartzCore.h>
 #import <os/signpost.h>
 #import "Core/SGCore.h"
@@ -48,14 +41,10 @@ typedef struct {
     double closeDamping;
     double releaseCloseResponse;
     double releaseCloseDamping;
-    double returnResponse;
-    double returnDamping;
 
     // Physical settle criteria (position in normalized units, velocity in units/sec)
     double settlePosEps;
     double settleVelEps;
-    double settleDragPosEps;    // points (for interactive cancel return)
-    double settleDragVelEps;    // points/sec
     CFTimeInterval emergencyTimeout;
 
     // Container & material transition (Apple Music Liquid Glass -> album color field)
@@ -82,15 +71,7 @@ typedef struct {
     CGFloat artworkShadowStart;
     CGFloat artworkShadowEnd;
     float artworkShadowMax;
-    CGFloat miniArtworkRadius;
     CGFloat screenRadiusFallback;
-
-    // Interactive pull-down sheet (direct manipulation before release)
-    CGFloat pullMaxInsetX;
-    CGFloat pullCornerRadius;
-    CGFloat pullHeightShrinkRatio;
-    CGFloat pullRubberbandConstant;
-    double projectionDecelRate; // WWDC 2018 exponential deceleration rate
 } SGRMorphConfig;
 
 static const SGRMorphConfig kMorphConfig = {
@@ -101,13 +82,9 @@ static const SGRMorphConfig kMorphConfig = {
     .closeDamping = 0.925,
     .releaseCloseResponse = 0.350,
     .releaseCloseDamping = 0.92,
-    .returnResponse = 0.360,
-    .returnDamping = 0.93,
 
     .settlePosEps = 0.0015,
     .settleVelEps = 0.015,
-    .settleDragPosEps = 0.5,
-    .settleDragVelEps = 6.0,
     .emergencyTimeout = 1.40,
 
     // Material continuity: stays genuinely translucent frosted Liquid Glass through the first half
@@ -136,14 +113,7 @@ static const SGRMorphConfig kMorphConfig = {
     .artworkShadowStart = 0.40,
     .artworkShadowEnd = 1.00,
     .artworkShadowMax = 0.28f,
-    .miniArtworkRadius = 8.0,
     .screenRadiusFallback = 55.0,
-
-    .pullMaxInsetX = 12.0,
-    .pullCornerRadius = 38.0,
-    .pullHeightShrinkRatio = 0.06,
-    .pullRubberbandConstant = 0.55,
-    .projectionDecelRate = 0.992,
 };
 
 #pragma mark - 2. Exact Analytical 1D Spring Engine (Unclamped State, Continuous Velocity)
@@ -246,17 +216,7 @@ static inline CGFloat smoothstep(CGFloat edge0, CGFloat edge1, CGFloat x) {
     return u * u * (3.0 - 2.0 * u);
 }
 
-// Apple WWDC 2018 exponential deceleration projection (points).
-static inline CGFloat projectMomentum(CGFloat velocityPtsPerSec, double decelRate) {
-    return (CGFloat)((velocityPtsPerSec / 1000.0) * decelRate / (1.0 - decelRate));
-}
-
 // Progressive boundary resistance for upward over-pull past y = 0.
-static inline CGFloat rubberbandOffset(CGFloat overshoot, CGFloat dimension, CGFloat c) {
-    if (dimension <= 1.0) return 0.0;
-    return (overshoot * dimension * c) / (dimension + c * fabs(overshoot));
-}
-
 static CGFloat screenCornerRadius(void) {
     static CGFloat radius;
     static dispatch_once_t once;
@@ -401,7 +361,6 @@ typedef NS_ENUM(NSInteger, SGRMorphPhase) {
     SGRMorphPhaseIdle = 0,
     SGRMorphPhaseOpening,
     SGRMorphPhaseInteractivePulling,
-    SGRMorphPhaseReturningToExpanded,
     SGRMorphPhaseClosingMorph,
     SGRMorphPhaseFinishing,
     SGRMorphPhaseDisposed,
@@ -490,6 +449,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     // Resolved & live geometry
     CGRect _cardRect;
     CGRect _barArtworkRect;
+    CGFloat _miniRadius;
     CGRect _coverRestRect;
     CGRect _morphStartSheet;
     CGFloat _morphStartRadius;
@@ -554,7 +514,12 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     if (_bar) {
         _bar.hidden = YES;
     }
-    if (tabBarSnap) {
+    [self hideTabBarSnapshot:tabBarSnap];
+}
+
+- (void)hideTabBarSnapshot:(UIView *)tabBarSnap {
+    if (tabBarSnap && _tabBarSnap != tabBarSnap) {
+        _tabBarSnap.alpha = _savedTabBarAlpha;
         _tabBarSnap = tabBarSnap;
         _savedTabBarAlpha = tabBarSnap.alpha;
         tabBarSnap.alpha = 0.0;
@@ -623,6 +588,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     _endRadius = screenCornerRadius();
     _fullArtRadius = SGRRadiusArtwork * SGRPlayerCoverScale();
     _barArtworkRect = SGRNowPlayingArtworkFrameIn(container);
+    _miniRadius = SGRMiniArtworkRadius(CGRectGetWidth(_barArtworkRect), SGFlag(SGRKeyNowPlayingRoundedArtwork, NO));
 
     // Save exact original overlay & bar state before touching any property.
     _savedOverlayAlpha = overlay.alpha;
@@ -639,7 +605,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
 
     CGRect full = container.bounds;
 
-    // On interactive swipe-down, overlay is already expanded & laid out: zero layout stall on touch-down.
+    // A closing overlay is already laid out when the gesture ends.
     if (opening && !interactive) {
         [UIView performWithoutAnimation:^{
             [overlay layoutIfNeeded];
@@ -776,12 +742,12 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             self->_cover.contentMode = UIViewContentModeScaleAspectFill;
             self->_cover.clipsToBounds = YES;
             self->_cover.layer.cornerCurve = kCACornerCurveContinuous;
-            self->_cover.layer.cornerRadius = opening ? kMorphConfig.miniArtworkRadius / minScale : self->_fullArtRadius;
+            self->_cover.layer.cornerRadius = opening ? self->_miniRadius / minScale : self->_fullArtRadius;
             [self->_coverWrap addSubview:self->_cover];
             [self->_coverClip addSubview:self->_coverWrap];
 
             if (interactive && !opening) {
-                // During direct interactive drag, real player artwork stays live inside the intact sheet.
+                // Keep the real cover visible until the first matching frame.
                 self->_coverClip.hidden = YES;
             } else {
                 SGRPlayerSetCoverHidden(YES);
@@ -838,7 +804,8 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     _useCustomMorphOrigin = YES;
     _morphStartSheet = startSheet;
     _morphStartRadius = startRadius;
-    _releaseDimAlpha = _dimView.alpha;
+    CGFloat pull = clamp01(startSheet.origin.y / MAX(1, _container.bounds.size.height * 0.55));
+    _releaseDimAlpha = lerp(kMorphConfig.dimMaxAlpha, kMorphConfig.dimPullMinAlpha, pull);
     if (!CGRectIsNull(startCover) && startCover.size.width > 40.0) {
         _morphStartCover = startCover;
     } else if (!CGRectIsNull(_coverRestRect)) {
@@ -869,79 +836,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     return overlay.frame.origin;
 }
 
-#pragma mark - Mode A: Interactive Intact-Sheet Pull-Down (Matches Apple Music drag_sheet)
-
-- (void)renderPullDownAtOffsetY:(CGFloat)rawDragY {
-    UIView *container = _container, *overlay = _overlay;
-    if (!container || !overlay || _tornDown) return;
-
-    CGRect full = container.bounds;
-    CGFloat dragY = rawDragY >= 0.0
-        ? rawDragY
-        : -rubberbandOffset(-rawDragY, full.size.height, kMorphConfig.pullRubberbandConstant);
-
-    CGFloat pullFrac = clamp01(dragY / MAX(1.0, full.size.height * 0.55));
-    CGFloat insetX = lerp(0.0, kMorphConfig.pullMaxInsetX, pullFrac);
-    CGFloat sheetH = MAX(120.0, full.size.height - MAX(0.0, dragY) * kMorphConfig.pullHeightShrinkRatio);
-    CGRect sheet = CGRectMake(insetX, dragY, full.size.width - 2.0 * insetX, sheetH);
-    CGFloat radius = lerp(_endRadius, kMorphConfig.pullCornerRadius, clamp01(fabs(dragY) / 72.0));
-    CGPoint origin = [self liveOverlayOrigin];
-
-    _currentSheetRect = sheet;
-    _currentSheetRadius = radius;
-    if (!CGRectIsNull(_coverRestRect)) {
-        _currentCoverRect = CGRectOffset(_coverRestRect,
-                                         CGRectGetMidX(sheet) - full.size.width * 0.5,
-                                         sheet.origin.y);
-    }
-
-    CGFloat shiftX = CGRectGetMidX(sheet) - (origin.x + overlay.bounds.size.width * 0.5);
-    CGFloat shiftY = sheet.origin.y - origin.y;
-
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    [UIView performWithoutAnimation:^{
-        self->_dimView.alpha = lerp(kMorphConfig.dimMaxAlpha, kMorphConfig.dimPullMinAlpha, pullFrac);
-
-        self->_sheet.frame = sheet;
-        self->_sheet.layer.cornerRadius = radius;
-        self->_fieldFill.alpha = 1.0;
-        if (self->_rimLayer) {
-            self->_rimLayer.frame = self->_sheet.bounds;
-            self->_rimLayer.cornerRadius = radius;
-            self->_rimLayer.opacity = 0.0f;
-        }
-
-        // Pure translation (scale = 1.0): full player stays razor-sharp & 100% intact while pulling.
-        // CoreAnimation applies overlay.layer.sublayerTransform to overlay.layer.mask as well, so
-        // _maskView sits in overlay's post-sublayerTransform coordinate space (y = 0, centered X).
-        overlay.layer.sublayerTransform = CATransform3DMakeTranslation(shiftX, shiftY, 0.0);
-        CGFloat maskX = (overlay.bounds.size.width - sheet.size.width) * 0.5;
-        self->_maskView.frame = CGRectMake(maskX, 0.0, sheet.size.width, sheet.size.height);
-        self->_maskView.layer.cornerRadius = radius;
-
-        if (self->_savedBgPlane.view) self->_savedBgPlane.view.alpha = self->_savedBgPlane.alpha;
-        if (self->_savedHeader.view) self->_savedHeader.view.alpha = self->_savedHeader.alpha;
-        for (SGRSavedViewProp *prop in self->_savedControls) {
-            UIView *v = prop.view;
-            if (!v) continue;
-            v.alpha = prop.alpha;
-            v.transform = prop.transform;
-        }
-
-        if (self->_barRiderWrap && self->_barRider) {
-            self->_barRiderWrap.frame = sheet;
-            self->_barRiderWrap.layer.cornerRadius = radius;
-            self->_barRider.alpha = 0.0;
-        }
-        if (self->_coverClip) {
-            self->_coverClip.hidden = YES;
-        }
-    }];
-    [CATransaction commit];
-}
-
-#pragma mark - Mode B: Spatial Card <-> Full Player Morph (Unclamped Physical Progress)
+#pragma mark - Spatial Card <-> Full Player Morph (Unclamped Physical Progress)
 
 - (void)renderMorphAtProgress:(double)physicalProgress {
     UIView *container = _container, *overlay = _overlay;
@@ -1026,8 +921,9 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     CGFloat bgAlpha = smoothstep(kMorphConfig.bgPlaneStart, kMorphConfig.bgPlaneEnd, p);
     float rimAlpha = (float)(kMorphConfig.rimMaxAlpha * (1.0 - smoothstep(kMorphConfig.rimFadeStart, kMorphConfig.rimFadeEnd, p)));
     CGFloat miniAlpha = 1.0 - smoothstep(kMorphConfig.miniFadeStart, kMorphConfig.miniFadeEnd, p);
-    // On release the compact controls arrive before the cover lands.
-    if (_useCustomMorphOrigin) miniAlpha = 1.0 - smoothstep(0.54, 0.94, p);
+    // A release can start much closer to the dock. Give the artwork room
+    // before showing the compact labels on top of it.
+    if (_useCustomMorphOrigin) miniAlpha = 1.0 - smoothstep(0.18, 0.55, p);
     CGFloat headerAlpha = smoothstep(kMorphConfig.headerRevealStart, kMorphConfig.headerRevealEnd, p);
 
     _currentSheetRect = sheet;
@@ -1110,6 +1006,9 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             self->_coverClip.layer.cornerRadius = radius;
 
             CGRect curCover = SGRMorphRect(startCover, topCover, travel, travelY);
+            // Clear the two-line mini title before the cover grows across it.
+            CGFloat clearance = smoothstep(0, 0.13, travel) * (1 - smoothstep(0.13, 0.37, travel));
+            curCover.origin.y += MIN(13, self->_cardRect.size.height * 0.24) * clearance;
             self->_currentCoverRect = curCover;
 
             // The snapshot keeps its original bounds even when the real artwork
@@ -1119,7 +1018,10 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             self->_coverWrap.center = CGPointMake(CGRectGetMidX(curCover) - sheet.origin.x,
                                                   CGRectGetMidY(curCover) - sheet.origin.y);
             self->_coverWrap.transform = CGAffineTransformMakeScale(MAX(0.01, sx), MAX(0.01, sy));
-            CGFloat visibleRadius = lerp(kMorphConfig.miniArtworkRadius, self->_fullArtRadius, p);
+            // Match the actual dock contour throughout the last part of the flight.
+            CGFloat side = MIN(curCover.size.width, curCover.size.height);
+            CGFloat compactRadius = side * self->_miniRadius / MAX(1, self->_barArtworkRect.size.width);
+            CGFloat visibleRadius = lerp(compactRadius, self->_fullArtRadius, smoothstep(0.01, 0.26, p));
             self->_cover.layer.cornerRadius = visibleRadius / MAX(0.01, MIN(sx, sy));
 
             CGFloat shadowT = smoothstep(kMorphConfig.artworkShadowStart, kMorphConfig.artworkShadowEnd, p);
@@ -1173,7 +1075,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             bar.hidden = self->_savedBarHidden;
             bar.alpha = self->_savedBarAlpha;
         }
-        if (tabBarSnap && self->_follows) {
+        if (tabBarSnap) {
             tabBarSnap.alpha = self->_savedTabBarAlpha;
         }
         if (self->_coverHidden) {
@@ -1242,7 +1144,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
                 p.view.transform = p.transform;
             }
             if (bar && follows) { bar.hidden = savedBarHidden; bar.alpha = savedBarAlpha; }
-            if (tabBarSnap && follows) tabBarSnap.alpha = savedTabAlpha;
+            if (tabBarSnap) tabBarSnap.alpha = savedTabAlpha;
             if (coverHidden) SGRPlayerSetCoverHidden(NO);
             [dimView removeFromSuperview];
             [sheet removeFromSuperview];
@@ -1264,8 +1166,16 @@ static uint64_t sg_nextSessionID = 1;
 
 static SGRPlayerMorph *legacyMorphFor(SPTBarOverlayPresentationTransition *transition, BOOL create) {
     SGRPlayerMorph *morph = objc_getAssociatedObject(transition, &kLegacyMorphKey);
-    if (morph || !create || SGRReduceMotion()) return morph;
+    if (!create) return morph;
     id<UIViewControllerContextTransitioning> context = [transition transitioningContext];
+    if (!context || context.isInteractive || context.transitionWasCancelled) {
+        if (morph) {
+            [morph tearDownWithGlassReset:NO];
+            objc_setAssociatedObject(transition, &kLegacyMorphKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return nil;
+    }
+    if (morph || SGRReduceMotion()) return morph;
     UIView *container = context.containerView;
     UIView *overlay = [transition overlayView];
     if (!container || !overlay || overlay.superview != container) return nil;
@@ -1286,7 +1196,7 @@ static SGRPlayerMorph *legacyMorphFor(SPTBarOverlayPresentationTransition *trans
     %orig;
     SGRPlayerMorph *morph = legacyMorphFor(self, YES);
     [morph renderMorphAtProgress:[self progress]];
-    if (morph) [self tabBarSnapshotView].alpha = 0.0;
+    [morph hideTabBarSnapshot:[self tabBarSnapshotView]];
 }
 
 - (void)destroyTransitioningContext {
@@ -1309,12 +1219,6 @@ static NSTimeInterval spotifyOverlayAnimDuration(UIView *overlay, BOOL opening) 
     }
     if (anim && anim.duration > 0.05) return anim.duration;
     return opening ? 0.28 : 0.25;
-}
-
-static CGFloat spotifyTargetOverlayY(UIView *overlay) {
-    if (!overlay) return 0.0;
-    CGFloat anchorOffset = overlay.bounds.size.height * overlay.layer.anchorPoint.y;
-    return overlay.layer.position.y - anchorOffset;
 }
 
 static void applyLayerSpeed(CALayer *layer, float speed) {
@@ -1370,7 +1274,9 @@ static SGRMorphCoordinator *sg_activeCoordinator;
     CGFloat _lastDragY;
     CGFloat _dragVelocityY; // smoothed pts/sec during InteractivePulling
     BOOL _finishingExpanded;
-    BOOL _finishingCancelledClose;
+    __weak UIView *_pendingBar;
+    __weak UIView *_pendingTabs;
+    BOOL _dismissalConfirmed;
 
     // Optional debug profiling
     os_signpost_id_t _signpostID;
@@ -1413,11 +1319,10 @@ static SGRMorphCoordinator *sg_activeCoordinator;
     }
 
     if (interactive && !opening) {
-        // Mode A: Direct 1:1 finger tracking of intact rounded full-player sheet.
+        // Observe the live gesture without masks, cover hiding or layer time changes.
         _phase = SGRMorphPhaseInteractivePulling;
-        CGFloat initialY = [morph liveOverlayOrigin].y;
-        _lastDragY = initialY;
-        [morph renderPullDownAtOffsetY:initialY];
+        CALayer *live = overlay.layer.presentationLayer ?: overlay.layer;
+        _lastDragY = live.frame.origin.y;
     } else if (opening) {
         [morph resumeFromSnapshot:handoff];
         _phase = SGRMorphPhaseOpening;
@@ -1455,13 +1360,29 @@ static SGRMorphCoordinator *sg_activeCoordinator;
     return self;
 }
 
+- (void)observeDismissal:(id<UIViewControllerTransitionCoordinator>)driver
+                      bar:(UIView *)bar tabs:(UIView *)tabs {
+    _pendingBar = bar;
+    _pendingTabs = tabs;
+    __weak typeof(self) weakSelf = self;
+    [driver notifyWhenInteractionChangesUsingBlock:^(id<UIViewControllerTransitionCoordinatorContext> result) {
+        SGRMorphCoordinator *owner = weakSelf;
+        if (!owner || owner.phase != SGRMorphPhaseInteractivePulling) return;
+        if (result.isCancelled) {
+            [owner finishWithGlassReset:NO];
+            return;
+        }
+        owner->_dismissalConfirmed = YES;
+    }];
+}
+
 - (void)paceContainerToHoldTransitionForOpening:(BOOL)opening {
     // During a live pull the native position remains the gesture input.
     // Take over only after resolving the native dismissal/cancellation target.
+    CALayer *layer = _container.layer;
+    if (!layer || layer.speed <= 0) return;
     [_morph holdPositionForSpring];
     _lastTickTime = 0;
-    CALayer *layer = _container.layer;
-    if (!layer) return;
     if (!_layerPaced) {
         _savedLayerSpeed = layer.speed;
         _savedLayerBeginTime = layer.beginTime;
@@ -1478,7 +1399,7 @@ static SGRMorphCoordinator *sg_activeCoordinator;
 
 - (void)accelerateSpotifyCompletion {
     CALayer *layer = _container.layer;
-    if (!layer) return;
+    if (!layer || layer.speed <= 0) return;
     if (!_layerPaced) {
         _savedLayerSpeed = layer.speed;
         _savedLayerBeginTime = layer.beginTime;
@@ -1514,10 +1435,7 @@ static SGRMorphCoordinator *sg_activeCoordinator;
     // Normalize to the actual gap to the card for the next transition.
     CGFloat gap = MAX(1.0, _morph.cardRect.origin.y - _container.bounds.origin.y);
     snap.progress = clamp01((_morph.cardRect.origin.y - snap.sheetRect.origin.y) / gap);
-    if (_phase == SGRMorphPhaseInteractivePulling || _phase == SGRMorphPhaseReturningToExpanded) {
-        CGFloat vy = _phase == SGRMorphPhaseReturningToExpanded ? (CGFloat)_spring.velocity : _dragVelocityY;
-        snap.velocity = -vy / gap;
-    } else if (_phase == SGRMorphPhaseFinishing) {
+    if (_phase == SGRMorphPhaseFinishing) {
         snap.velocity = 0;
     } else {
         snap.velocity = _spring.velocity;
@@ -1529,58 +1447,52 @@ static SGRMorphCoordinator *sg_activeCoordinator;
 
 - (void)transitionFromPullRelease {
     UIView *overlay = _overlay, *container = _container;
-    if (!overlay || !container || !_morph) {
+    if (!_context || _context.transitionWasCancelled || !overlay || overlay.superview != container) {
         [self finishWithGlassReset:NO];
         return;
     }
-
-    // The timeout budgets the spring only, not time spent holding a drag.
-    _startTime = CACurrentMediaTime();
-    CGFloat currentY = _lastDragY;
-    CGFloat fullH = MAX(1.0, container.bounds.size.height);
-    CGFloat spotifyTargetY = spotifyTargetOverlayY(overlay);
-
-    // Combine Spotify's committed transition target with WWDC 2018 momentum projection.
-    CGFloat projectedY = currentY + projectMomentum(_dragVelocityY, kMorphConfig.projectionDecelRate);
-    BOOL committedDismiss = !_context.transitionWasCancelled &&
-        (spotifyTargetY > 80.0 || (spotifyTargetY > 1.0 && projectedY > fullH * 0.25));
-
-    if (committedDismiss) {
-        // Hand off live dragged geometry + finger release velocity directly into ClosingMorph spring!
-        CGRect liveCover = !CGRectIsEmpty(_morph.currentCoverRect)
-            ? _morph.currentCoverRect
-            : SGRPlayerCoverFrameIn(container);
-        [_morph beginMorphFromSheet:_morph.currentSheetRect
-                             radius:_morph.currentSheetRadius
-                          coverRect:liveCover];
-
-        CGFloat remainingY = MAX(120.0, _morph.cardRect.origin.y - currentY);
-        double normVel = -((double)_dragVelocityY / (double)remainingY);
-        // Preserve ordinary drags, soften very fast releases near the card.
-        if (normVel < -3.0) normVel = -3.0 - 3.0 * tanh((-normVel - 3.0) / 3.0);
-        normVel = MIN(2.0, normVel);
-
-        _phase = SGRMorphPhaseClosingMorph;
-        _spring = SGRSpringMake(1.0, normVel, 1.0, kMorphConfig.releaseCloseResponse, kMorphConfig.releaseCloseDamping);
-        SGRSpringRetarget(&_spring, 0.0, kMorphConfig.releaseCloseResponse, kMorphConfig.releaseCloseDamping);
-        [self paceContainerToHoldTransitionForOpening:NO];
-        [_morph renderMorphAtProgress:1.0];
-    } else {
-        // Cancelled pull: spring intact rounded sheet smoothly back to y = 0 carrying exact velocity.
-        _phase = SGRMorphPhaseReturningToExpanded;
-        _spring = SGRSpringMake((double)currentY, (double)_dragVelocityY, (double)currentY,
-                                kMorphConfig.returnResponse, kMorphConfig.returnDamping);
-        SGRSpringRetarget(&_spring, 0.0, kMorphConfig.returnResponse, kMorphConfig.returnDamping);
-        [self paceContainerToHoldTransitionForOpening:YES];
-        [_morph renderPullDownAtOffsetY:currentY];
+    // Use this frame's geometry, even if a frame elapsed since the last drag sample.
+    CALayer *live = overlay.layer.presentationLayer;
+    CGRect sheet = live ? live.frame : (CGRect){CGPointMake(0, _lastDragY), overlay.bounds.size};
+    if (CGRectIsEmpty(sheet) || CGRectGetMinY(sheet) >= CGRectGetMaxY(container.bounds) ||
+        !CATransform3DIsIdentity(overlay.layer.transform) || _container.layer.speed <= 0) {
+        [self finishWithGlassReset:NO];
+        return;
     }
+    CGFloat currentY = CGRectGetMinY(sheet);
+    CGFloat radius = live ? live.cornerRadius : overlay.layer.cornerRadius;
+    CGRect art = SGRPlayerCoverFrameIn(overlay);
+    if (!CGRectIsNull(art)) art = CGRectOffset(art, sheet.origin.x, sheet.origin.y);
+    _morph = [[SGRPlayerMorph alloc] initWithSessionID:_sessionID container:container
+                                               overlay:overlay bar:_pendingBar opening:NO interactive:YES];
+    if (!_morph) {
+        [self finishWithGlassReset:NO];
+        return;
+    }
+    [_morph enableFollowModeWithTabBarSnapshot:_pendingTabs];
+    _startTime = CACurrentMediaTime();
+    [_morph beginMorphFromSheet:sheet radius:radius coverRect:art];
+
+    CGFloat remainingY = MAX(120.0, _morph.cardRect.origin.y - currentY);
+    double normVel = -((double)_dragVelocityY / (double)remainingY);
+    // Preserve ordinary drags, soften very fast releases near the card.
+    if (normVel < -3.0) normVel = -3.0 - 3.0 * tanh((-normVel - 3.0) / 3.0);
+    normVel = MIN(2.0, normVel);
+
+    _phase = SGRMorphPhaseClosingMorph;
+    _spring = SGRSpringMake(1.0, normVel, 1.0, kMorphConfig.releaseCloseResponse, kMorphConfig.releaseCloseDamping);
+    SGRSpringRetarget(&_spring, 0.0, kMorphConfig.releaseCloseResponse, kMorphConfig.releaseCloseDamping);
+    [self paceContainerToHoldTransitionForOpening:NO];
+    [_morph renderMorphAtProgress:1.0];
 }
 
 - (void)tick:(CADisplayLink *)link {
     if (_phase == SGRMorphPhaseDisposed) return;
 
     UIView *container = _container, *overlay = _overlay;
-    if (!container || !overlay || !overlay.window || !_morph) {
+    BOOL observing = _phase == SGRMorphPhaseInteractivePulling;
+    if (!container || !overlay || !overlay.window || (!_morph && !observing) ||
+        (observing && !_context) || (_closing && _context.transitionWasCancelled)) {
         [self finishWithGlassReset:NO];
         return;
     }
@@ -1601,19 +1513,23 @@ static SGRMorphCoordinator *sg_activeCoordinator;
 
     // Emergency timeout failsafe (never the primary completion criterion).
     if (_phase != SGRMorphPhaseInteractivePulling && (now - _startTime) > kMorphConfig.emergencyTimeout) {
-        [self finishWithGlassReset:(_closing && _phase == SGRMorphPhaseReturningToExpanded)];
+        [self finishWithGlassReset:NO];
         return;
     }
 
     switch (_phase) {
         case SGRMorphPhaseInteractivePulling: {
-            // Spotify may already have moved the model layer to its destination.
-            // Use the last displayed drag, not the first native spring frame.
-            if (!_context.isInteractive) {
+            if (_dismissalConfirmed) {
                 [self transitionFromPullRelease];
                 break;
             }
-            CGFloat y = [_morph liveOverlayOrigin].y;
+            if (!_context.isInteractive) {
+                // No confirmation from UIKit. Leave the native finish alone.
+                [self finishWithGlassReset:NO];
+                return;
+            }
+            CALayer *live = overlay.layer.presentationLayer ?: overlay.layer;
+            CGFloat y = live.frame.origin.y;
             if (dt > 0.001 && dt < 0.1) {
                 CGFloat instantV = (y - _lastDragY) / (CGFloat)dt;
                 CGFloat keep = (CGFloat)pow(0.45, dt * 60.0);
@@ -1622,23 +1538,8 @@ static SGRMorphCoordinator *sg_activeCoordinator;
                 _dragVelocityY = 0;
             }
             _lastDragY = y;
-            [_morph renderPullDownAtOffsetY:y];
             break;
         }
-        case SGRMorphPhaseReturningToExpanded: {
-            SGRSpringStep(&_spring, dt);
-            [_morph renderPullDownAtOffsetY:(CGFloat)_spring.position];
-            if (SGRSpringIsSettled(_spring, kMorphConfig.settleDragPosEps, kMorphConfig.settleDragVelEps)) {
-                [_morph renderPullDownAtOffsetY:0.0];
-                _finishingExpanded = YES;
-                _finishingCancelledClose = YES;
-                _phase = SGRMorphPhaseFinishing;
-                _finishingSince = now;
-                [self accelerateSpotifyCompletion];
-            }
-            break;
-        }
-
         case SGRMorphPhaseOpening:
         case SGRMorphPhaseClosingMorph: {
             SGRSpringStep(&_spring, dt);
@@ -1647,7 +1548,6 @@ static SGRMorphCoordinator *sg_activeCoordinator;
                 BOOL isOpen = (_phase == SGRMorphPhaseOpening);
                 [_morph renderMorphAtProgress:_spring.target];
                 _finishingExpanded = isOpen;
-                _finishingCancelledClose = NO;
                 _phase = SGRMorphPhaseFinishing;
                 _finishingSince = now;
                 [self accelerateSpotifyCompletion];
@@ -1657,15 +1557,11 @@ static SGRMorphCoordinator *sg_activeCoordinator;
 
         case SGRMorphPhaseFinishing: {
             // Keep final resting frame locked pixel-for-pixel while Spotify finishes its internal callback.
-            if (_finishingCancelledClose) {
-                [_morph renderPullDownAtOffsetY:0.0];
-            } else {
-                [_morph renderMorphAtProgress:_finishingExpanded ? 1.0 : 0.0];
-            }
+            [_morph renderMorphAtProgress:_finishingExpanded ? 1.0 : 0.0];
             NSArray<NSString *> *keys = overlay.layer.animationKeys;
             BOOL nativeDone = !keys.count || (keys.count == 1 && [keys.firstObject isEqualToString:SGRPositionHoldKey]);
             if (nativeDone || (now - _finishingSince) > 0.14) {
-                [self finishWithGlassReset:_finishingCancelledClose];
+                [self finishWithGlassReset:NO];
             }
             break;
         }
@@ -1729,15 +1625,22 @@ static id ivarOf(id object, const char *name) {
     return ivar ? object_getIvar(object, ivar) : nil;
 }
 
-static char kCoordinatorKey, kTransitionSessionKey;
+static char kCoordinatorKey, kTransitionSessionKey, kStartingInteractionKey;
 
-static void startCompactTransition(id transition, id<UIViewControllerContextTransitioning> context) {
+static void startCompactTransition(id transition, id<UIViewControllerContextTransitioning> context, BOOL gesture) {
     if (SGRReduceMotion() || !context) return;
     UIView *container = context.containerView;
     if (!container || container.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassRegular) return;
 
     UIViewController *to = [context viewControllerForKey:UITransitionContextToViewControllerKey];
     BOOL opening = to.isBeingPresented;
+    UIViewController *from = [context viewControllerForKey:UITransitionContextFromViewControllerKey];
+    id<UIViewControllerTransitionCoordinator> driver = from.transitionCoordinator ?: to.transitionCoordinator;
+    BOOL interactive = !opening && (gesture || context.isInteractive || driver.initiallyInteractive);
+    if (context.transitionWasCancelled) return;
+    SGRMorphCoordinator *existing = objc_getAssociatedObject(transition, &kCoordinatorKey);
+    if (existing.context == context && existing.phase != SGRMorphPhaseDisposed &&
+        (!interactive || existing.phase == SGRMorphPhaseInteractivePulling)) return;
     UIView *overlay = opening
         ? [context viewForKey:UITransitionContextToViewKey]
         : [context viewForKey:UITransitionContextFromViewKey];
@@ -1756,21 +1659,21 @@ static void startCompactTransition(id transition, id<UIViewControllerContextTran
         [attachedOld finishWithGlassReset:NO];
     }
 
-    BOOL interactive = context.isInteractive;
+    // Never infer a successful dismissal from the model layer's offscreen target.
+    if (interactive && !driver.isInteractive) return;
     uint64_t sid = sg_nextSessionID++;
     UIView *barSnap = ivarOf(transition, "npbSnapshotView");
     UIView *tabSnap = ivarOf(transition, "tabBarSnapshotView");
     if (barSnap && ![barSnap isKindOfClass:UIView.class]) barSnap = nil;
     if (tabSnap && ![tabSnap isKindOfClass:UIView.class]) tabSnap = nil;
 
-    SGRPlayerMorph *morph = [[SGRPlayerMorph alloc] initWithSessionID:sid
-                                                            container:container
-                                                              overlay:overlay
-                                                                  bar:barSnap
-                                                              opening:opening
-                                                          interactive:interactive];
-    if (!morph) return;
-    [morph enableFollowModeWithTabBarSnapshot:tabSnap];
+    SGRPlayerMorph *morph = nil;
+    if (!interactive) {
+        morph = [[SGRPlayerMorph alloc] initWithSessionID:sid container:container
+                                                  overlay:overlay bar:barSnap opening:opening interactive:NO];
+        if (!morph) return;
+        [morph enableFollowModeWithTabBarSnapshot:tabSnap];
+    }
 
     SGRMorphCoordinator *coordinator = [[SGRMorphCoordinator alloc] initWithSessionID:sid
                                                                                 morph:morph
@@ -1780,6 +1683,7 @@ static void startCompactTransition(id transition, id<UIViewControllerContextTran
                                                                               opening:opening
                                                                           interactive:interactive
                                                                               handoff:handoff];
+    if (interactive) [coordinator observeDismissal:driver bar:barSnap tabs:tabSnap];
     sg_activeCoordinator = coordinator;
     objc_setAssociatedObject(transition, &kCoordinatorKey, coordinator, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(transition, &kTransitionSessionKey, @(sid), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1788,12 +1692,15 @@ static void startCompactTransition(id transition, id<UIViewControllerContextTran
 %hook _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition
 - (void)animateTransition:(id<UIViewControllerContextTransitioning>)context {
     %orig;
-    startCompactTransition(self, context);
+    if (!objc_getAssociatedObject(self, &kStartingInteractionKey)) startCompactTransition(self, context, NO);
 }
 
 - (void)startInteractiveTransition:(id<UIViewControllerContextTransitioning>)context {
+    // Spotify can call animateTransition: from inside this method.
+    objc_setAssociatedObject(self, &kStartingInteractionKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
-    startCompactTransition(self, context);
+    objc_setAssociatedObject(self, &kStartingInteractionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    startCompactTransition(self, context, YES);
 }
 
 - (void)animationEnded:(BOOL)transitionCompleted {

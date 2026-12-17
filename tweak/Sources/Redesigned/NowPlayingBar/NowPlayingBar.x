@@ -351,7 +351,7 @@ static void restyleCardContent(UIView *card) {
         CGSize size = v.bounds.size;
         BOOL square = size.width >= 36 && size.width <= 48 && fabs(size.width - size.height) < 1;
         if (!square || v.layer.cornerRadius <= 0) return;
-        CGFloat radius = SGFlag(SGRKeyNowPlayingRoundedArtwork, NO) ? MIN(9, size.width * 0.22) : size.width / 2;
+        CGFloat radius = SGRMiniArtworkRadius(size.width, SGFlag(SGRKeyNowPlayingRoundedArtwork, NO));
         UIView *outer = v;
         for (UIView *u = v; u && u != card && CGSizeEqualToSize(u.bounds.size, size); u = u.superview) {
             roundView(u, radius);
@@ -482,7 +482,7 @@ static void togglePlayback(void);
     CGFloat dockedCoverX = kPillInset + (rounded ? 2 : 0);
     CGFloat coverX = dockedCoverX + (sg_cardCoverX - dockedCoverX) * expandT;
     _cover.frame = CGRectMake(coverX, coverY, side, side);
-    _cover.layer.cornerRadius = rounded ? MIN(9, side * 0.22) : side / 2;
+    _cover.layer.cornerRadius = SGRMiniArtworkRadius(side, rounded);
     _cover.layer.cornerCurve = kCACornerCurveContinuous;
     CGFloat toggleWidth = MIN(kToggleWidth, bounds.size.width / 3);
     CGFloat dockedToggleCenterX = bounds.size.width - 6 - toggleWidth / 2;
@@ -1203,11 +1203,17 @@ static SGRDockCardRenderer applyDock(BOOL animated) {
         // vertical path so the cover clears the selected tab in both directions.
         CGFloat w = card.size.width + (pill.size.width - card.size.width) * squeeze;
         CGFloat h = card.size.height + (pill.size.height - card.size.height) * squeeze;
+        // Compress during vertical travel, releasing at either resting shape.
+        CGFloat lift = MAX(0, MIN(1, drop));
+        CGFloat pressure = 4 * lift * (1 - lift);
+        h -= 2.2 * pressure;
         CGFloat x = CGRectGetMidX(card) + (CGRectGetMidX(pill) - CGRectGetMidX(card)) * squeeze;
+        x += 3.5 * pressure;
         CGFloat y = CGRectGetMidY(card) + (CGRectGetMidY(pill) - CGRectGetMidY(card)) * drop;
         placeMini(mini, CGRectMake(x - w * 0.5, y - h * 0.5, w, h));
         [mini layoutIfNeeded];
-        CGFloat alpha = MAX(0, 1.0 - squeeze * 1.7);
+        CGFloat alpha = MAX(0, MIN(1, 1.0 - squeeze * 1.7));
+        alpha = alpha * alpha * (3 - 2 * alpha);
         CGFloat scale = 0.76 + 0.24 * alpha;
         mini.accessories.alpha = sg_cardAccessoriesImage ? alpha : 0;
         mini.accessories.transform = CGAffineTransformMakeScale(scale, scale);

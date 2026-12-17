@@ -868,8 +868,13 @@ static CGPoint barIconCenter(SGRSystemTabBar *bar, UIView *source, UIView *host,
 
 // Minimizing gathers the bar into its two ends; expanding is the reverse, and both side icons physically
 // glide between their exact centers in the system tab bar and the two minimized glass circles.
+@interface SGRTabBarHost : UIView
+- (void)setFadeVisible:(BOOL)visible;
+- (void)updateFadeForDrop:(CGFloat)drop;
+@end
+
 static void applyMinimized(UIView *stockBar, BOOL animated) {
-    UIView *host = objc_getAssociatedObject(stockBar, &kHostKey);
+    SGRTabBarHost *host = objc_getAssociatedObject(stockBar, &kHostKey);
     SGRSystemTabBar *bar = objc_getAssociatedObject(stockBar, &kBarKey);
     if (!host || !bar || !host.window) return;
     BOOL minimized = sg_minimized;
@@ -1104,6 +1109,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             label.center = CGPointMake(center.x - 6 * pressure, center.y);
             label.alpha = labelFade;
         }
+        [host updateFadeForDrop:pose.drop];
         if (renderCard) renderCard(pose.squeeze, pose.drop, finished);
         if (finished) {
             settle();
@@ -1187,19 +1193,16 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
 
 @end
 
-static const CGFloat kFadeRise = 112;
 static const NSUInteger kFadeStops = 7;
-
-@interface SGRTabBarHost : UIView
-- (void)setFadeVisible:(BOOL)visible;
-@end
 
 @implementation SGRTabBarHost {
     CAGradientLayer *_fade;
+    CGFloat _fadeDrop;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
+    _fadeDrop = sg_minimized ? 1 : 0;
     _fade = [CAGradientLayer layer];
     NSNull *off = NSNull.null;
     _fade.actions = @{@"bounds": off, @"position": off, @"frame": off};
@@ -1207,7 +1210,8 @@ static const NSUInteger kFadeStops = 7;
     NSMutableArray *colors = [NSMutableArray array], *locations = [NSMutableArray array];
     for (NSUInteger i = 0; i < kFadeStops; i++) {
         CGFloat t = (CGFloat)i / (kFadeStops - 1);
-        [colors addObject:(id)[UIColor colorWithWhite:0 alpha:0.85 * t * t * (3 - 2 * t)].CGColor];
+        CGFloat u = MIN(1, t * 1.24);
+        [colors addObject:(id)[UIColor colorWithWhite:0 alpha:0.85 * u * u * (3 - 2 * u)].CGColor];
         [locations addObject:@(t)];
     }
     _fade.colors = colors;
@@ -1302,8 +1306,15 @@ static void applyBottomGradientToStockBar(UIView *stockBar, BOOL visible) {
     BOOL visible = SGFlag(SGRKeyNavbarBottomGradient, YES);
     _fade.hidden = !visible;
     _fade.opacity = visible ? 1 : 0;
+    [self updateFadeForDrop:_fadeDrop];
+}
+
+- (void)updateFadeForDrop:(CGFloat)drop {
+    // Track the higher glass surface without darkening the list after collapse.
+    _fadeDrop = MAX(0, MIN(1, drop));
+    CGFloat rise = 148 - 58 * _fadeDrop;
     CGRect bounds = self.bounds;
-    CGRect fade = CGRectMake(0, -kFadeRise, bounds.size.width, bounds.size.height + kFadeRise);
+    CGRect fade = CGRectMake(0, -rise, bounds.size.width, bounds.size.height + rise);
     if (!CGRectEqualToRect(_fade.frame, fade)) _fade.frame = fade;
 }
 
