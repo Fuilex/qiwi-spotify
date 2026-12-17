@@ -69,12 +69,17 @@ UIImage *SGRNowPlayingBarContentSnapshot(void) {
     if (cardRect.size.width < 40 || cardRect.size.height < 24) return sg_cachedBarContentSnap;
 
     UIView *artwork = sg_cardArtwork;
+    UIView *progress = sg_miniProgressView, *stock = sg_progressLine;
     __block UIImage *img = nil;
     [UIView performWithoutAnimation:^{
         BOOL barHidden = bar.hidden;
         CGFloat barAlpha = bar.alpha;
         BOOL glassHidden = glass.hidden;
         BOOL artHidden = artwork.hidden;
+        BOOL progressHidden = progress.hidden, stockHidden = stock.hidden;
+        // The moving track is rendered live, never baked into the text snapshot.
+        progress.hidden = YES;
+        stock.hidden = YES;
 
         bar.hidden = NO;
         bar.alpha = 1.0;
@@ -89,6 +94,8 @@ UIImage *SGRNowPlayingBarContentSnapshot(void) {
             [bar.layer renderInContext:ctx.CGContext];
         }];
 
+        progress.hidden = progressHidden;
+        stock.hidden = stockHidden;
         if (artwork) artwork.hidden = artHidden;
         glass.hidden = glassHidden;
         bar.alpha = barAlpha;
@@ -186,6 +193,9 @@ static CGFloat progressThickness(void) {
 
 static BOOL isProgressLine(UIView *view, UIView *card) {
     if (view == card || !view.superview) return NO;
+    // The custom track and its fill have the same size as Spotify's line.
+    if ([view isKindOfClass:SGRMiniProgressView.class] ||
+        [view.superview isKindOfClass:SGRMiniProgressView.class]) return NO;
     CGSize size = view.bounds.size;
     if (size.height <= 0 || size.height > 10 || size.width < MAX(200, card.bounds.size.width * 0.7)) return NO;
     CGRect frame = [view convertRect:view.bounds toView:card];
@@ -226,6 +236,7 @@ static CGFloat livePlaybackProgress(void) {
 }
 
 static void updateMiniProgressBarOnPill(CGFloat progress, CGFloat thickness);
+static __weak SGRMiniProgressView *sg_transitionProgress;
 
 static void updateMiniProgress(void) {
     UIView *line = sg_progressLine;
@@ -233,17 +244,33 @@ static void updateMiniProgress(void) {
     CGFloat thickness = progressThickness();
     CGFloat progress = livePlaybackProgress();
     updateMiniProgressBarOnPill(progress, thickness);
+    [sg_transitionProgress setProgress:progress thickness:thickness];
     if (!custom) return;
-    BOOL transitioning = !SGIsInside(custom, sgr_nowPlayingRoot) || SGPlayerTransitionEnds() > 0;
+    // Spotify can reparent the whole card during a transition. Keep our track
+    // while it belongs to that card, regardless of the controller's timing.
+    UIView *card = custom.superview;
     if (line) {
         NSNumber *originalAlpha = objc_getAssociatedObject(line, &kProgressAlphaKey);
-        BOOL hideOriginal = !transitioning && SGIsInside(line, sgr_nowPlayingRoot);
-        if (originalAlpha) line.alpha = hideOriginal ? 0 : originalAlpha.doubleValue;
+        BOOL replaced = card && [line isDescendantOfView:card];
+        CGFloat alpha = replaced ? 0 : originalAlpha.doubleValue;
+        if (originalAlpha && line.alpha != alpha) line.alpha = alpha;
     }
-    custom.hidden = transitioning || thickness <= 0;
-    if (transitioning) return;
-
     [(SGRMiniProgressView *)custom setProgress:progress thickness:thickness];
+}
+
+UIView *SGRNowPlayingTransitionProgress(void) {
+    UIVisualEffectView *glass = sg_cardGlass;
+    UIView *live = sg_miniProgressView;
+    CGRect frame = glass.bounds;
+    if (live.superview && glass.window && live.window == glass.window && !CGRectIsEmpty(live.bounds)) {
+        CGRect local = [glass convertRect:live.bounds fromView:live];
+        if (!CGRectIsEmpty(local) && CGRectIntersectsRect(glass.bounds, local)) frame = local;
+    }
+    SGRMiniProgressView *track = [[SGRMiniProgressView alloc] initWithFrame:frame];
+    track.layer.cornerRadius = live ? live.layer.cornerRadius : MIN(kCardRadius, frame.size.height / 2);
+    sg_transitionProgress = track;
+    updateMiniProgress();
+    return track;
 }
 
 static void ensureMiniProgress(UIView *card) {

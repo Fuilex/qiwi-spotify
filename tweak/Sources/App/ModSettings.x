@@ -557,6 +557,8 @@ static UIColor *planBadgeColor(void) {
 
 static __weak UIView *sg_drawerRoot;
 static char kPlanBadgeLabelKey;
+static char kPlanPlateKey;
+static __weak UILabel *sg_planLabel;
 static char kPendingPlanBadgeKey;
 static BOOL sg_stylingBadge;
 
@@ -603,17 +605,57 @@ static NSAttributedString *rewrittenBadgeAttributedString(NSAttributedString *so
     return patched;
 }
 
-// The native badge can receive a new theme color inside Spotify's opening
-// transaction. Settle only its paint, never the surrounding transition.
-static void paintPlanBadge(UIView *view, UIColor *color) {
-    CALayer *layer = view.layer;
-    [layer removeAnimationForKey:@"backgroundColor"];
-    if (![view.backgroundColor isEqual:color]) view.backgroundColor = color;
-    if (!layer.backgroundColor || !CGColorEqualToColor(layer.backgroundColor, color.CGColor))
-        layer.backgroundColor = color.CGColor;
-    CGFloat radius = MIN(8, CGRectGetHeight(view.bounds) / 2);
-    if (layer.cornerRadius != radius) layer.cornerRadius = radius;
-    if (!layer.masksToBounds) layer.masksToBounds = YES;
+// Spotify may repaint the padded wrapper after it sets the label text.
+// Give the entire badge a single backing layer, below its live text.
+static void detachPlanPlate(UILabel *label) {
+    CALayer *plate = objc_getAssociatedObject(label, &kPlanPlateKey);
+    [plate removeFromSuperlayer];
+    if (sg_planLabel == label) sg_planLabel = nil;
+}
+
+static void layoutPlanPlate(UILabel *label, UIColor *color) {
+    if (!label.superview || CGRectIsEmpty(label.bounds)) return;
+    UIView *host = label.superview;
+    UIView *branch = label;
+    // Find the narrow container, never the full-width plan row.
+    for (UIView *v = label.superview; v && v != sg_drawerRoot; v = v.superview) {
+        if (CGRectIsEmpty(v.bounds)) continue;
+        if (v.bounds.size.width > label.bounds.size.width + 54 ||
+            v.bounds.size.height > label.bounds.size.height + 24) break;
+        host = v;
+    }
+    while (branch && branch.superview != host) branch = branch.superview;
+    if (!branch || branch.layer.superlayer != host.layer || CGRectIsEmpty(host.bounds)) return;
+    CGRect box = host.bounds;
+    if (box.size.width > label.bounds.size.width + 54 ||
+        box.size.height > label.bounds.size.height + 24) {
+        box = CGRectInset([label convertRect:label.bounds toView:host], -10, -4);
+    }
+    CALayer *plate = objc_getAssociatedObject(label, &kPlanPlateKey);
+    if (!plate) {
+        plate = [CALayer layer];
+        plate.cornerCurve = kCACornerCurveContinuous;
+        objc_setAssociatedObject(label, &kPlanPlateKey, plate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (plate.superlayer != host.layer) {
+        [plate removeFromSuperlayer];
+        [host.layer insertSublayer:plate below:branch.layer];
+    }
+    plate.frame = box;
+    plate.cornerRadius = MIN(8, box.size.height / 2);
+    plate.backgroundColor = color.CGColor;
+    if (CGRectEqualToRect(box, host.bounds)) {
+        // A nested native wrapper can otherwise paint gray over the plate.
+        for (UIView *v = label.superview; v; v = v.superview) {
+            [v.layer removeAnimationForKey:@"backgroundColor"];
+            if (v.backgroundColor && ![v.backgroundColor isEqual:UIColor.clearColor])
+                v.backgroundColor = UIColor.clearColor;
+            if (v == host) break;
+        }
+    }
+    [CATransaction commit];
 }
 
 static void stylePlanBadgeLabel(UILabel *label) {
@@ -635,18 +677,12 @@ static void stylePlanBadgeLabel(UILabel *label) {
             if (![label.text isEqualToString:text]) label.text = text;
             if (![label.textColor isEqual:textColor]) label.textColor = textColor;
         }
-        paintPlanBadge(label, color);
+        sg_planLabel = label;
+        if (![label.backgroundColor isEqual:UIColor.clearColor]) label.backgroundColor = UIColor.clearColor;
         objc_setAssociatedObject(label, &kPendingPlanBadgeKey, nil, OBJC_ASSOCIATION_ASSIGN);
         objc_setAssociatedObject(label, &kPlanBadgeLabelKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-        CGRect labelBounds = label.bounds;
-        for (UIView *badge = label.superview; badge && badge != sg_drawerRoot; badge = badge.superview) {
-            CGRect labelFrame = [label convertRect:labelBounds toView:badge];
-            if (CGRectIsEmpty(labelFrame) || CGRectIsEmpty(badge.bounds) ||
-                badge.bounds.size.width > CGRectGetWidth(labelFrame) + 80 ||
-                badge.bounds.size.height > CGRectGetHeight(labelFrame) + 32) break;
-            paintPlanBadge(badge, color);
-        }
+        layoutPlanPlate(label, color);
     }];
     [CATransaction commit];
     sg_stylingBadge = NO;
@@ -665,7 +701,7 @@ static void updatePlanBadge(UIView *root) {
 - (void)setBackgroundColor:(UIColor *)color {
     UIColor *fixed = objc_getAssociatedObject(self, &kPlanBadgeLabelKey);
     if (fixed && !sg_stylingBadge && isDrawerBadgeLabel(self)) {
-        %orig(fixed);
+        %orig(UIColor.clearColor);
         return;
     }
     %orig;
@@ -673,6 +709,7 @@ static void updatePlanBadge(UIView *root) {
 - (void)setText:(NSString *)text {
     if (!sg_stylingBadge && text.length && objc_getAssociatedObject(self, &kPlanBadgeLabelKey) &&
         !isSidebarBadgeText(text)) {
+        detachPlanPlate(self);
         objc_setAssociatedObject(self, &kPlanBadgeLabelKey, nil, OBJC_ASSOCIATION_ASSIGN);
     }
     if (!sg_stylingBadge && isSidebarBadgeText(text)) {
@@ -691,6 +728,7 @@ static void updatePlanBadge(UIView *root) {
     NSString *text = attributedText.string;
     if (!sg_stylingBadge && text.length && objc_getAssociatedObject(self, &kPlanBadgeLabelKey) &&
         !isSidebarBadgeText(text)) {
+        detachPlanPlate(self);
         objc_setAssociatedObject(self, &kPlanBadgeLabelKey, nil, OBJC_ASSOCIATION_ASSIGN);
     }
     if (!sg_stylingBadge && isSidebarBadgeText(text)) {
@@ -711,6 +749,7 @@ static void updatePlanBadge(UIView *root) {
     if (sg_stylingBadge) return;
     if (!objc_getAssociatedObject(self, &kPendingPlanBadgeKey) && !objc_getAssociatedObject(self, &kPlanBadgeLabelKey)) return;
     if (isDrawerBadgeLabel(self)) stylePlanBadgeLabel(self);
+    else detachPlanPlate(self);
 }
 - (void)willMoveToWindow:(UIWindow *)newWindow {
     %orig;
@@ -725,7 +764,12 @@ static __weak UIView *sg_disappearingDrawer;
 static void attachDrawerList(UICollectionView *list) {
     UIView *root = sg_drawerRoot;
     if (!root || ![list isDescendantOfView:root]) return;
-    if (root != sg_disappearingDrawer) SGDrawerAttach(root, list);
+    if (root == sg_disappearingDrawer) return;
+    SGDrawerAttach(root, list);
+    UILabel *label = sg_planLabel;
+    if (label && [label isDescendantOfView:list])
+        layoutPlanPlate(label, objc_getAssociatedObject(label, &kPlanBadgeLabelKey) ?: planBadgeColor());
+    else if (!label) updatePlanBadge(list);
 }
 
 // Spotify owns the drawer's rows and top inset. Qiwi Settings lives in Settings only.

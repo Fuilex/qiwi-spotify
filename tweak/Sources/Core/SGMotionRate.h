@@ -1,0 +1,10 @@
+#import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+
+// Only request the screen's peak while a transition is running. iOS still
+// manages the available refresh rate, e.g. under Low Power Mode.
+static inline CAFrameRateRange SGMotionRate(UIWindow *window) {
+    NSInteger maximum = window.screen.maximumFramesPerSecond;
+    float peak = maximum > 0 ? MIN(120, maximum) : 60;
+    return CAFrameRateRangeMake(peak, peak, peak);
+}

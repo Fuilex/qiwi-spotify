@@ -58,7 +58,17 @@ static inline SGRDockPose SGRDockSample(SGRDockPose from, SGRDockPose velocity, 
     // Narrow before descending, lift before widening. The row rebounds
     // independently of the card. Ease the final subpixel tail to exact rest.
     double tail = 1 - SGRDockRamp(0.78, 1, t);
-    double row = SGRDockAxis(from.tabs, velocity.tabs * rate, goal, time, 0, compact ? 20.5 : 16.9, compact ? 0.82 : 0.85);
+    // Give the lower pane a gentler launch. Ramp the clock only from
+    // rest so reversing a swipe still inherits its actual velocity.
+    double rowTime = time;
+    if (!compact && fabs(velocity.tabs) < 0.01) {
+        double lead = 0.036;
+        rowTime -= 0.34 * lead * (1 - exp(-time / lead));
+        // Recover the lag over the slower tail, before the tab hand-off.
+        rowTime += 0.023 * SGRDockRamp(0.100, 0.235, time);
+    }
+    double row = SGRDockAxis(from.tabs, velocity.tabs * rate, goal, rowTime, 0,
+                             compact ? 20.5 : 15.8, compact ? 0.82 : 0.87);
     double width = SGRDockAxis(from.squeeze, velocity.squeeze * rate, goal, time,
                                compact ? 0 : 0.070, compact ? 18 : 17.4, 0.86);
     double height = SGRDockAxis(from.drop, velocity.drop * rate, goal, time,

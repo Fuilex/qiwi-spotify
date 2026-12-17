@@ -17,6 +17,8 @@ static inline CGFloat SGRMiniArtworkRadius(CGFloat side, BOOL roundedSquare) {
 }
 // Transparent-background snapshot of the mini-player's live text & buttons (without glass or artwork).
 UIImage *SGRNowPlayingBarContentSnapshot(void);
+// A live track with the same playback clock and geometry as the mini player.
+UIView *SGRNowPlayingTransitionProgress(void);
 void SGRNowPlayingBarRefresh(void);
 
 // Docks the card into one row with the tab bar's two round buttons (TabBar.x, TabBarMinimize.x). The card is not

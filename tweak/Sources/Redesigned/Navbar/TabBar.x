@@ -1,6 +1,7 @@
 #import "Core/SGCore.h"
 #import "Navbar.h"
 #import "DockMotion.h"
+#import "Core/SGMotionRate.h"
 #import "Redesigned/Kit/SGRTokens.h"
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 #import "Settings/SGPage.h"
@@ -20,6 +21,8 @@ static CGFloat sg_room, sg_glassHeight;   // see "room for the glass bar"
 @property (nonatomic) BOOL holding;
 @property (nonatomic) NSUInteger iconRetries;
 @property (nonatomic) BOOL retryPending;
+@property (nonatomic, copy) NSArray *opticsKey;
+@property (nonatomic, strong) UIImage *opticsImage;
 @end
 
 static void syncBar(UIView *stockBar);
@@ -343,7 +346,7 @@ typedef void (^SGRDockRenderer)(SGRDockPose pose, BOOL finished);
     if (gap <= 0) return;
     // Keep motion continuous across a missed refresh while scrolling album
     // grids. After suspension, settle immediately rather than replaying it.
-    double dt = MIN(gap, 1.5 * frame);
+    double dt = MIN(gap, 1.25 * frame);
     _elapsed += dt;
     double t = gap >= 0.25 ? 1 : MIN(1, _elapsed / _duration);
     SGRDockPose next = SGRDockSample(_from, _initialVelocity, _compact, t);
@@ -370,7 +373,7 @@ typedef void (^SGRDockRenderer)(SGRDockPose pose, BOOL finished);
     _render = [render copy];
     _duration = MAX(0.001, SGRDockDuration(pose, compact));
     _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
-    _link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+    _link.preferredFrameRateRange = SGMotionRate(sg_stockBar.window);
     [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 @end
@@ -1062,7 +1065,26 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             [optics addSubview:leftLens];
             if (rightLens) [optics addSubview:rightLens];
             sg_barAnimator.optics = optics;
-            leftLens.blurred.image = softDockContents(midViews, labelViews, pillInHost);
+            // Reuse the blur made on collapse. Re-rasterizing all tab labels
+            // and running two convolutions at the start of expansion stalls it.
+            NSMutableArray *key = [NSMutableArray arrayWithObjects:
+                [NSValue valueWithCGRect:pillInHost], @(host.window.screen.scale), nil];
+            for (UIImageView *v in midViews) {
+                if (v.hidden) continue;
+                [key addObjectsFromArray:@[(id)v.image ?: NSNull.null, (id)v.tintColor ?: NSNull.null,
+                                           [NSValue valueWithCGRect:v.frame]]];
+            }
+            for (UILabel *v in labelViews) {
+                if (v.hidden) continue;
+                [key addObjectsFromArray:@[v.text ?: @"", v.font, v.textColor,
+                                           [NSValue valueWithCGRect:v.frame]]];
+            }
+            SGRSystemTabBar *systemBar = (SGRSystemTabBar *)bar;
+            if (![systemBar.opticsKey isEqualToArray:key] || !systemBar.opticsImage) {
+                systemBar.opticsImage = softDockContents(midViews, labelViews, pillInHost);
+                systemBar.opticsKey = key;
+            }
+            leftLens.blurred.image = systemBar.opticsImage;
         }
     };
 
@@ -1098,8 +1120,8 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         CGFloat bounded = MAX(0, MIN(1, t));
         CGFloat pressure = 4 * bounded * (1 - bounded);
         CGFloat peel = 0.60 * bounded + 0.40 * SGRDockRamp(0, 1, t);
-        CGFloat fade = 1 - SGRDockRamp(0.018, 0.36, t);
-        CGFloat labelFade = 1 - SGRDockRamp(0.008, 0.29, t);
+        CGFloat fade = 1 - SGRDockRamp(0.018, 0.40, t);
+        CGFloat labelFade = 1 - SGRDockRamp(0.008, 0.33, t);
         CGFloat dx = circle0InHost.origin.x - circle0.origin.x;
         CGFloat dy = circle0InHost.origin.y - circle0.origin.y;
 
@@ -1113,7 +1135,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         CGFloat reflection = pressure * SGRDockRamp(0.18, 0.45, t);
         [leftLens placeInRect:leftInHost intensity:reflection];
         leftLens.blurred.frame = CGRectOffset(pillInHost, -leftInHost.origin.x - 6 * pressure, -leftInHost.origin.y);
-        leftLens.blurred.alpha = 0.90 * (1 - fade) * (1 - SGRDockRamp(0.20, 0.76, t));
+        leftLens.blurred.alpha = 0.69 * (1 - fade) * (1 - SGRDockRamp(0.20, 0.76, t));
         if (hasRight) {
             // Spotify may initially put Search in the middle of the row.
             // Split the glass at the actual icon instead of leaving it in the gap.

@@ -22,6 +22,7 @@
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 #import "Player.h"
 #import "Core/SGGlass.h"
+#import "Core/SGMotionRate.h"
 
 @interface SPTBarOverlayPresentationTransition : NSObject
 - (id<UIViewControllerContextTransitioning>)transitioningContext;
@@ -445,7 +446,8 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     UIImageView *_cover;        // single artwork image view
     UIView *_barRiderWrap;      // behind the flying cover, above the full player
     UIImageView *_barRider;     // crisp unstretched mini-player content snapshot
-    CALayer *_progressMask;
+    UIView *_progressTrack;
+    CGRect _progressFrame;
 
     // Resolved & live geometry
     CGRect _cardRect;
@@ -772,20 +774,10 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             self->_barRider.contentMode = UIViewContentModeScaleAspectFit;
             self->_barRider.frame = CGRectMake((initialSheet.size.width - card.size.width) * 0.5, 0,
                                                card.size.width, card.size.height);
-            // The mini progress track is centred 3 pt from the bottom and
-            // at most 5 pt tall. Fade just that strip as the cover takes off.
-            CALayer *contentMask = [CALayer layer];
-            contentMask.frame = self->_barRider.bounds;
-            CALayer *head = [CALayer layer];
-            CGFloat split = MAX(0, card.size.height - 6.0);
-            head.frame = CGRectMake(0, 0, card.size.width, split);
-            head.backgroundColor = UIColor.blackColor.CGColor;
-            [contentMask addSublayer:head];
-            self->_progressMask = [CALayer layer];
-            self->_progressMask.frame = CGRectMake(0, split, card.size.width, card.size.height - split);
-            self->_progressMask.backgroundColor = UIColor.blackColor.CGColor;
-            [contentMask addSublayer:self->_progressMask];
-            self->_barRider.layer.mask = contentMask;
+            self->_progressTrack = SGRNowPlayingTransitionProgress();
+            self->_progressFrame = self->_progressTrack.frame;
+            self->_progressTrack.alpha = opening ? 1 : 0;
+            [self->_barRiderWrap addSubview:self->_progressTrack];
             self->_barRider.alpha = opening ? 1.0 : 0.0;
             [self->_barRiderWrap addSubview:self->_barRider];
         }
@@ -992,7 +984,12 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             CGFloat riderLift = 2.0 * smoothstep(0, 0.35, p);
             self->_barRider.frame = CGRectMake((sheet.size.width - self->_cardRect.size.width) * 0.5, -riderLift,
                                                self->_cardRect.size.width, self->_cardRect.size.height);
-            self->_progressMask.opacity = (float)(1.0 - smoothstep(0.003, 0.11, p));
+            // Follow the moving lower edge, then meet the real card at exactly
+            // the same inset and thickness. Text lift must not move this line.
+            self->_progressTrack.frame = CGRectOffset(self->_progressFrame,
+                (sheet.size.width - self->_cardRect.size.width) * 0.5,
+                sheet.size.height - self->_cardRect.size.height);
+            self->_progressTrack.alpha = 1 - smoothstep(0.018, 0.145, p);
             self->_barRider.alpha = miniAlpha;
         }
 
@@ -1097,7 +1094,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     _coverWrap = nil;
     _coverClip = nil;
     _dimView = nil;
-    _progressMask = nil;
+    _progressTrack = nil;
     _barRider = nil;
     _barRiderWrap = nil;
     _maskView = nil;
@@ -1356,7 +1353,7 @@ static SGRMorphCoordinator *sg_activeCoordinator;
     proxy.target = self;
     proxy.action = @selector(tick:);
     _displayLink = [CADisplayLink displayLinkWithTarget:proxy selector:@selector(handleTick:)];
-    _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+    _displayLink.preferredFrameRateRange = SGMotionRate(_container.window);
     [_displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 
     return self;

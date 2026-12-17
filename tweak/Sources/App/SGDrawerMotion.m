@@ -1,4 +1,5 @@
 #import "SGDrawerMotion.h"
+#import "Core/SGMotionRate.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
@@ -128,7 +129,9 @@ static UIViewController *ownerOf(UIView *view) {
 - (void)setDepth:(BOOL)open {
     BOOL blur = open && !UIAccessibilityIsReduceTransparencyEnabled();
     _backdrop.effect = blur ? [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark] : nil;
-    _backdrop.contentView.backgroundColor = [UIColor colorWithWhite:0 alpha:(open ? (blur ? 0.72 : 1) : 0)];
+    // Spotify already dims its presenter. Preserve enough detail for a
+    // continuous reveal when the drawer follows the finger back.
+    _backdrop.contentView.backgroundColor = [UIColor colorWithWhite:0 alpha:(open ? (blur ? 0.32 : 1) : 0)];
 }
 
 - (void)transition:(BOOL)open owner:(UIViewController *)owner {
@@ -148,7 +151,7 @@ static UIViewController *ownerOf(UIView *view) {
         self.hiding = !visible;
         [self setDepth:visible];
     }]) return;
-    [UIView animateWithDuration:open ? 0.24 : 0.20 delay:0
+    [UIView animateWithDuration:open ? 0.19 : 0.14 delay:0
         options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState |
                 UIViewAnimationOptionCurveEaseInOut animations:^{ [self setDepth:open]; } completion:nil];
 }
@@ -188,6 +191,7 @@ static UIViewController *ownerOf(UIView *view) {
     _entered = YES;
     if (UIAccessibilityIsReduceMotionEnabled() || ownerOf(_root).transitionCoordinator.isInteractive ||
         list.dragging || list.decelerating) return;
+    CAFrameRateRange rate = SGMotionRate(list.window);
     CGFloat direction = list.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ? 1 : -1;
     for (UICollectionViewCell *cell in list.visibleCells) {
         CGFloat depth = MIN(1, MAX(0, (cell.center.y - list.bounds.origin.y) / MAX(1, list.bounds.size.height)));
@@ -201,10 +205,11 @@ static UIViewController *ownerOf(UIView *view) {
         // Only the live rows fade in. The gradient stays opaque throughout.
         CAAnimationGroup *entry = [CAAnimationGroup animation];
         entry.duration = shift.duration;
+        entry.preferredFrameRateRange = rate;
         CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        fade.fromValue = @0.32;
+        fade.fromValue = @0.45;
         fade.toValue = @1;
-        fade.duration = 0.18 + 0.04 * depth;
+        fade.duration = 0.16 + 0.035 * depth;
         fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
         entry.animations = cell.layer.opacity >= 0.99 ? @[shift, fade] : @[shift];
         [cell.layer addAnimation:entry forKey:SGEntrance];
