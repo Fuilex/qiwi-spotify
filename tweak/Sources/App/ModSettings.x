@@ -385,13 +385,12 @@ static UIViewController *modSettingsPage(void) {
 #pragma mark - row in the settings list
 
 @interface SGModSettingsRow : UIControl
-@property (nonatomic) BOOL drawer;
 @end
 
 static UIColor *planBadgeColor(void);
 
 @implementation SGModSettingsRow {
-    UIView *_drawerPill;
+    UIView *_settingsPill;
     UIImageView *_icon;
     UILabel *_title;
     UIImageView *_chevron;
@@ -412,47 +411,36 @@ static UIColor *planBadgeColor(void);
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat width = self.bounds.size.width, height = self.bounds.size.height;
-    if (self.drawer) {
-        if (!_drawerPill) {
-            _drawerPill = [UIView new];
-            _drawerPill.userInteractionEnabled = NO;
-            _drawerPill.layer.cornerCurve = kCACornerCurveContinuous;
-            _drawerPill.layer.borderWidth = 0.5;
-            _drawerPill.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.14].CGColor;
-            _drawerPill.backgroundColor = [UIColor colorWithWhite:1 alpha:0.07];
-            [self insertSubview:_drawerPill atIndex:0];
-            _title.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
-            _title.adjustsFontSizeToFitWidth = YES;
-            _title.minimumScaleFactor = 0.85;
-            _chevron.tintColor = [UIColor colorWithWhite:1 alpha:0.55];
-            self.isAccessibilityElement = YES;
-            self.accessibilityTraits = UIAccessibilityTraitButton;
-            self.accessibilityLabel = _title.text;
-        }
-        _drawerPill.frame = CGRectInset(self.bounds, 12, 6);
-        _drawerPill.layer.cornerRadius = _drawerPill.bounds.size.height / 2;
-        _icon.tintColor = planBadgeColor();
-        _icon.frame = CGRectMake(26, (height - 24) / 2, 24, 24);
-        _title.frame = CGRectMake(61, 0, MAX(0, width - 113), height);
-        _chevron.frame = CGRectMake(width - 39, (height - 12) / 2, 12, 12);
-        return;
+    if (!_settingsPill) {
+        _settingsPill = [UIView new];
+        _settingsPill.userInteractionEnabled = NO;
+        _settingsPill.layer.cornerCurve = kCACornerCurveContinuous;
+        _settingsPill.layer.borderWidth = 0.5;
+        _settingsPill.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.14].CGColor;
+        _settingsPill.backgroundColor = [UIColor colorWithWhite:1 alpha:0.07];
+        [self insertSubview:_settingsPill atIndex:0];
+        _title.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+        _title.adjustsFontSizeToFitWidth = YES;
+        _title.minimumScaleFactor = 0.85;
+        _chevron.tintColor = [UIColor colorWithWhite:1 alpha:0.55];
+        self.isAccessibilityElement = YES;
+        self.accessibilityTraits = UIAccessibilityTraitButton;
+        self.accessibilityLabel = _title.text;
     }
-    _title.font = SGTitleFont();
-    _icon.frame = CGRectMake(12, (height - 24) / 2, 24, 24);
-    _title.frame = CGRectMake(48, 0, width - 96, height);
-    _chevron.frame = CGRectMake(width - 24, (height - 12) / 2, 12, 12);
+    _settingsPill.frame = CGRectInset(self.bounds, 12, 6);
+    _settingsPill.layer.cornerRadius = _settingsPill.bounds.size.height / 2;
+    _icon.tintColor = planBadgeColor();
+    _icon.frame = CGRectMake(26, (height - 24) / 2, 24, 24);
+    _title.frame = CGRectMake(61, 0, MAX(0, width - 113), height);
+    _chevron.frame = CGRectMake(width - 39, (height - 12) / 2, 12, 12);
 }
 
 - (void)setHighlighted:(BOOL)highlighted {
     [super setHighlighted:highlighted];
-    if (!self.drawer) {
-        self.alpha = highlighted ? 0.5 : 1;
-        return;
-    }
     [UIView animateWithDuration:UIAccessibilityIsReduceMotionEnabled() ? 0 : (highlighted ? 0.08 : 0.19)
                           delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
-        self->_drawerPill.backgroundColor = [UIColor colorWithWhite:1 alpha:(highlighted ? 0.17 : 0.07)];
+        self->_settingsPill.backgroundColor = [UIColor colorWithWhite:1 alpha:(highlighted ? 0.17 : 0.07)];
     } completion:nil];
 }
 
@@ -469,13 +457,6 @@ static UINavigationController *navigationIn(UIViewController *page) {
     UIViewController *owner = nil;
     for (UIResponder *r = self; r && !owner; r = r.nextResponder) {
         if ([r isKindOfClass:UIViewController.class]) owner = (UIViewController *)r;
-    }
-    UIViewController *presenting = self.drawer ? owner.presentingViewController : nil;
-    if (presenting) {
-        [presenting dismissViewControllerAnimated:YES completion:^{
-            SGShowPage(navigationIn(presenting).topViewController ?: presenting, modSettingsPage());
-        }];
-        return;
     }
     SGShowPage(owner, modSettingsPage());
 }
@@ -496,27 +477,16 @@ void SGOpenModSettings(UIView *source) {
 static void placeRow(UICollectionView *list, SGModSettingsRow *row) {
     SGAdoptFonts(list, row);
     CGFloat bottom = list.contentSize.height;
-    row.hidden = !row.drawer && bottom <= 0;
-    row.frame = CGRectMake(0, row.drawer ? -kRowHeight : bottom, list.bounds.size.width, kRowHeight);
+    row.hidden = bottom <= 0;
+    row.frame = CGRectMake(0, bottom, list.bounds.size.width, kRowHeight);
 
     UIEdgeInsets inset = list.contentInset;
     NSValue *applied = objc_getAssociatedObject(list, &kInsetKey);
-    if (applied && UIEdgeInsetsEqualToEdgeInsets(inset, applied.UIEdgeInsetsValue)) return;
-    if (row.drawer) inset.top += kRowHeight;
-    else inset.bottom += kRowHeight;
+    // A navigation bar adjustment to the top inset must not grow the footer.
+    if (applied && fabs(inset.bottom - applied.UIEdgeInsetsValue.bottom) < 0.5) return;
+    inset.bottom += kRowHeight;
     objc_setAssociatedObject(list, &kInsetKey, [NSValue valueWithUIEdgeInsets:inset], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     list.contentInset = inset;
-}
-
-static SGModSettingsRow *ensureDrawerRow(UICollectionView *list) {
-    SGModSettingsRow *row = objc_getAssociatedObject(list, &kRowKey);
-    if (!row) {
-        row = [[SGModSettingsRow alloc] initWithFrame:CGRectZero];
-        row.drawer = YES;
-        objc_setAssociatedObject(list, &kRowKey, row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (row.superview != list) [list addSubview:row];
-    return row;
 }
 
 static UIViewController *settingsListIn(UIViewController *page, Class kind) {
@@ -536,23 +506,43 @@ static BOOL isSettingsRoot(UIViewController *list) {
     return YES;
 }
 
+static UICollectionView *settingsCollectionIn(UIView *view, NSUInteger depth) {
+    if ([view isKindOfClass:UICollectionView.class]) return (UICollectionView *)view;
+    if (!depth || view.hidden) return nil;
+    UICollectionView *best = nil;
+    for (UIView *child in view.subviews) {
+        UICollectionView *list = settingsCollectionIn(child, depth - 1);
+        if (list && (!best || list.bounds.size.height > best.bounds.size.height)) best = list;
+    }
+    return best;
+}
+
 %hook _TtC21Settings_PlatformImpl26SettingsListViewController
 - (void)viewDidLayoutSubviews {
     %orig;
-    BOOL root = isSettingsRoot((UIViewController *)self);
-    for (UIView *sub in ((UIViewController *)self).view.subviews) {
-        if (![sub isKindOfClass:UICollectionView.class]) continue;
-        SGModSettingsRow *row = objc_getAssociatedObject(sub, &kRowKey);
-        if (!root) {
-            [row removeFromSuperview];
-            objc_setAssociatedObject(sub, &kRowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            continue;
+    UIViewController *page = (UIViewController *)self;
+    UICollectionView *list = settingsCollectionIn(page.view, 4);
+    if (!list) return;
+    SGModSettingsRow *row = objc_getAssociatedObject(list, &kRowKey);
+    if (!isSettingsRoot(page)) {
+        if (!row) return;
+        [row removeFromSuperview];
+        objc_setAssociatedObject(list, &kRowKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        NSValue *applied = objc_getAssociatedObject(list, &kInsetKey);
+        UIEdgeInsets inset = list.contentInset;
+        if (applied && fabs(inset.bottom - applied.UIEdgeInsetsValue.bottom) < 0.5) {
+            inset.bottom -= kRowHeight;
+            list.contentInset = inset;
         }
-        if (row) continue;
-        row = [[SGModSettingsRow alloc] initWithFrame:CGRectZero];
-        objc_setAssociatedObject(sub, &kRowKey, row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [sub addSubview:row];
+        objc_setAssociatedObject(list, &kInsetKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        return;
     }
+    if (!row) {
+        row = [[SGModSettingsRow alloc] initWithFrame:CGRectZero];
+        objc_setAssociatedObject(list, &kRowKey, row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [list addSubview:row];
+    }
+    placeRow(list, row);
 }
 %end
 
@@ -734,11 +724,11 @@ static __weak UIView *sg_disappearingDrawer;
 
 static void attachDrawerList(UICollectionView *list) {
     UIView *root = sg_drawerRoot;
-    if (!root || ![list isDescendantOfView:root]) root = list;
+    if (!root || ![list isDescendantOfView:root]) return;
     if (root != sg_disappearingDrawer) SGDrawerAttach(root, list);
 }
 
-// Keep the drawer's plan badge and the Qiwi settings row current before and as Spotify builds its view.
+// Spotify owns the drawer's rows and top inset. Qiwi Settings lives in Settings only.
 %hook _TtC23SideDrawer_ListPageImpl18ListViewController
 - (void)viewDidLoad {
     %orig;
@@ -755,6 +745,7 @@ static void attachDrawerList(UICollectionView *list) {
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     UIView *root = ((UIViewController *)self).view;
+    if (sg_disappearingDrawer == root) sg_disappearingDrawer = nil;
     SGDrawerDidShow(root);
 }
 - (void)viewWillDisappear:(BOOL)animated {
@@ -770,13 +761,14 @@ static void attachDrawerList(UICollectionView *list) {
     %orig;
     sg_drawerRoot = ((UIViewController *)self).view;
     updatePlanBadge(sg_drawerRoot);
-    if (sg_drawerRoot != sg_disappearingDrawer) SGDrawerAttach(sg_drawerRoot, nil);
+    if (sg_drawerRoot == sg_disappearingDrawer) return;
+    // Finish enumerating before installing or reordering the background.
+    __block UICollectionView *list = nil;
     SGForEachView(sg_drawerRoot, ^(UIView *view) {
-        if (![view isKindOfClass:UICollectionView.class] ||
-            ![NSStringFromClass(view.class) containsString:@"SideDrawerListCollectionView"]) return;
-        ensureDrawerRow((UICollectionView *)view);
-        attachDrawerList((UICollectionView *)view);
+        if (!list && [view isKindOfClass:UICollectionView.class] &&
+            [NSStringFromClass(view.class) containsString:@"SideDrawerListCollectionView"]) list = (UICollectionView *)view;
     });
+    SGDrawerAttach(sg_drawerRoot, list);
 }
 %end
 
@@ -786,18 +778,13 @@ static void attachDrawerList(UICollectionView *list) {
     %orig;
     if (![NSStringFromClass(self.class) containsString:@"SideDrawerListCollectionView"]) return;
     if (self.window) attachDrawerList(self);
-    else SGDrawerDidHide(self);
+    else if (self == sg_drawerRoot || !sg_drawerRoot.window) SGDrawerDidHide(sg_drawerRoot);
 }
 - (void)layoutSubviews {
     %orig;
     SGModSettingsRow *row = objc_getAssociatedObject(self, &kRowKey);
     BOOL drawerList = [NSStringFromClass(self.class) containsString:@"SideDrawerListCollectionView"];
-    if (drawerList) {
-        updatePlanBadge(self);
-        attachDrawerList(self);
-    }
-    if (!row && drawerList)
-        row = ensureDrawerRow(self);
+    if (drawerList) attachDrawerList(self);
     if (row && row.superview != self) [self addSubview:row];
     if (row) placeRow(self, row);
 }

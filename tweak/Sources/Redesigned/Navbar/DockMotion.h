@@ -35,7 +35,13 @@ static inline double SGRDockFocus(SGRDockPose pose) {
 // Apply the delay only at rest. A reversal should not freeze a moving surface.
 static inline double SGRDockAxis(double x, double velocity, double goal, double time,
                                  double delay, double omega, double damping) {
-    double t = fmax(0, time - (fabs(velocity) < 0.01 ? delay : 0));
+    double t = fmax(0, time);
+    // Ease into the width change while the mini player lifts. Start moving
+    // immediately, with no stationary interval or sudden switch at 64 ms.
+    if (delay > 0 && goal == 0 && fabs(velocity) < 0.01)
+        t -= delay * (1 - exp(-t / delay));
+    else if (fabs(velocity) < 0.01)
+        t = fmax(0, t - delay);
     double decay = omega * damping;
     double freq = omega * sqrt(1 - damping * damping);
     double delta = x - goal;
@@ -52,11 +58,11 @@ static inline SGRDockPose SGRDockSample(SGRDockPose from, SGRDockPose velocity, 
     // Narrow before descending, lift before widening. The row rebounds
     // independently of the card. Ease the final subpixel tail to exact rest.
     double tail = 1 - SGRDockRamp(0.78, 1, t);
-    double row = SGRDockAxis(from.tabs, velocity.tabs * rate, goal, time, 0, compact ? 20.5 : 18.5, 0.82);
+    double row = SGRDockAxis(from.tabs, velocity.tabs * rate, goal, time, 0, compact ? 20.5 : 16.9, compact ? 0.82 : 0.85);
     double width = SGRDockAxis(from.squeeze, velocity.squeeze * rate, goal, time,
-                               compact ? 0 : 0.064, compact ? 18 : 18.5, 0.86);
+                               compact ? 0 : 0.070, compact ? 18 : 17.4, 0.86);
     double height = SGRDockAxis(from.drop, velocity.drop * rate, goal, time,
-                                compact ? 0.064 : 0, compact ? 17.5 : 22, 0.86);
+                                compact ? 0.064 : 0, compact ? 17.5 : 20.6, 0.86);
     return (SGRDockPose){
         goal + (fmax(-0.027, fmin(1.027, row)) - goal) * tail,
         goal + (fmax(-0.02, fmin(1.02, width)) - goal) * tail,

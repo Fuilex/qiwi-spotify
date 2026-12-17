@@ -397,6 +397,9 @@ static void togglePlayback(void);
 
 @implementation SGRMiniPlayer {
     NSString *_marqueeKey;
+    NSString *_measuredTitle;
+    UIFont *_measuredFont;
+    CGFloat _measuredWidth;
     NSString *_renderKey;
 }
 
@@ -539,7 +542,13 @@ static const CGFloat kMarqueeSpeed = 32, kMarqueePause = 1.4, kMarqueeFade = 18;
 
 - (void)layoutTitle {
     CGFloat clip = _titleClip.bounds.size.width, height = _titleClip.bounds.size.height;
-    CGFloat text = ceil([_title.text ?: @"" sizeWithAttributes:@{NSFontAttributeName: _title.font}].width);
+    NSString *title = _title.text ?: @"";
+    if (![_measuredTitle isEqualToString:title] || ![_measuredFont isEqual:_title.font]) {
+        _measuredTitle = [title copy];
+        _measuredFont = _title.font;
+        _measuredWidth = ceil([title sizeWithAttributes:@{NSFontAttributeName: _measuredFont}].width);
+    }
+    CGFloat text = _measuredWidth;
     BOOL overflows = text > clip + 0.5 && clip > 0;
     BOOL canScroll = overflows && !UIAccessibilityIsReduceMotionEnabled();
     BOOL moves = canScroll && !sg_dockAnimating;
@@ -547,12 +556,12 @@ static const CGFloat kMarqueeSpeed = 32, kMarqueePause = 1.4, kMarqueeFade = 18;
     // Clip the same full-width title throughout the transition and at rest.
     // Only its horizontal scrolling waits for the dock to settle.
     CGRect frame = CGRectMake(0, 0, canScroll ? text : clip, height);
-    NSString *key = [NSString stringWithFormat:@"%@|%.1f|%d|%d", _title.text, clip, canScroll, moves];
+    NSString *key = sg_dockAnimating ? nil : [NSString stringWithFormat:@"%@|%.1f|%d|%d", title, clip, canScroll, moves];
     if (!CGRectEqualToRect(_title.frame, frame)) _title.frame = frame;
     BOOL running = [_title.layer animationForKey:@"marquee"] != nil;
     if ([key isEqualToString:_marqueeKey] && running == moves) return;
     _marqueeKey = key;
-    [_title.layer removeAnimationForKey:@"marquee"];
+    if (running) [_title.layer removeAnimationForKey:@"marquee"];
     // The right edge fades out while a title runs on past it.
     if (canScroll) {
         CAGradientLayer *mask = (CAGradientLayer *)_titleClip.layer.mask;
@@ -1149,7 +1158,10 @@ static SGRDockCardRenderer applyDock(BOOL animated) {
     else if (host.subviews.lastObject != mini) [host bringSubviewToFront:mini];
 
     view.transform = CGAffineTransformIdentity;
-    syncCardMetrics(glass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot, docked);
+    // The hidden card has already been measured at collapse. Avoid scanning
+    // its complete hierarchy on the first frame of an expansion.
+    if (!animated || docked || view.alpha > 0.5 || fabs(glass.bounds.size.width - sg_cardRefWidth) > 0.5)
+        syncCardMetrics(glass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot, docked);
     refreshMini();
     CGRect card = [host convertRect:glass.bounds fromView:glass];
     CGRect row = [host convertRect:sg_dockRow fromView:nil];
@@ -1259,7 +1271,7 @@ static void styleNowPlayingBar(UIViewController *container) {
     glass.frame = frame;
     SGShapeGlass(glass, radius, NO);
     // A new track can change the card's size and brings its cover; the pill follows them.
-    if (!sg_docked) syncCardMetrics(glass, card ?: bar, NO);
+    if (!sg_docked && !sg_dockAnimating) syncCardMetrics(glass, card ?: bar, NO);
     if (sg_docked && !sg_dockAnimating) applyDock(NO);
     else refreshMini();
 

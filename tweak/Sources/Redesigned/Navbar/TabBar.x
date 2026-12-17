@@ -54,6 +54,7 @@ void SGRTabBarMarkCustomSelected(UIView *customItem) {
 // round glass buttons at its ends, and the now playing card takes the row between them (applyMinimized).
 static BOOL sg_minimized;
 static BOOL sg_barAnimating;
+static __weak UIView *sg_deferredBar;
 
 BOOL SGRTabBarMinimized(void) {
     return sg_minimized;
@@ -322,7 +323,7 @@ typedef void (^SGRDockRenderer)(SGRDockPose pose, BOOL finished);
 @implementation SGRDockTimeline {
     CADisplayLink *_link;
     SGRDockPose _from, _initialVelocity;
-    CFTimeInterval _start, _duration, _previous;
+    CFTimeInterval _elapsed, _duration, _previous;
     BOOL _compact;
     SGRDockRenderer _render;
 }
@@ -337,14 +338,14 @@ typedef void (^SGRDockRenderer)(SGRDockPose pose, BOOL finished);
 
 - (void)tick:(CADisplayLink *)link {
     if (link != _link) return;
-    if (!_start) {
-        // A busy first scroll callback can span several refresh intervals.
-        // Show the beginning of the motion even if that callback arrived late.
-        double firstStep = MIN(1.0 / 60.0, link.targetTimestamp - link.timestamp);
-        _previous = _start = link.targetTimestamp - firstStep;
-    }
-    double t = (link.targetTimestamp - _start) / _duration;
-    double dt = link.targetTimestamp - _previous;
+    double frame = MAX(1.0 / 120.0, MIN(1.0 / 60.0, link.targetTimestamp - link.timestamp));
+    double gap = _previous > 0 ? link.targetTimestamp - _previous : frame;
+    if (gap <= 0) return;
+    // Keep motion continuous across a missed refresh while scrolling album
+    // grids. After suspension, settle immediately rather than replaying it.
+    double dt = MIN(gap, 1.5 * frame);
+    _elapsed += dt;
+    double t = gap >= 0.25 ? 1 : MIN(1, _elapsed / _duration);
     SGRDockPose next = SGRDockSample(_from, _initialVelocity, _compact, t);
     if (dt > 0.001) {
         _velocity = (SGRDockPose){(next.tabs - _pose.tabs) / dt,
@@ -362,6 +363,7 @@ typedef void (^SGRDockRenderer)(SGRDockPose pose, BOOL finished);
 }
 
 - (void)startFrom:(SGRDockPose)pose velocity:(SGRDockPose)velocity compact:(BOOL)compact render:(SGRDockRenderer)render {
+    _previous = _elapsed = 0;
     _from = _pose = pose;
     _initialVelocity = _velocity = velocity;
     _compact = compact;
@@ -1096,8 +1098,8 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         CGFloat bounded = MAX(0, MIN(1, t));
         CGFloat pressure = 4 * bounded * (1 - bounded);
         CGFloat peel = 0.60 * bounded + 0.40 * SGRDockRamp(0, 1, t);
-        CGFloat fade = 1 - SGRDockRamp(0.01, 0.29, t);
-        CGFloat labelFade = 1 - SGRDockRamp(0, 0.21, t);
+        CGFloat fade = 1 - SGRDockRamp(0.018, 0.36, t);
+        CGFloat labelFade = 1 - SGRDockRamp(0.008, 0.29, t);
         CGFloat dx = circle0InHost.origin.x - circle0.origin.x;
         CGFloat dy = circle0InHost.origin.y - circle0.origin.y;
 
@@ -1157,7 +1159,12 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             settle();
             sg_barAnimating = NO;
             sg_barAnimator = nil;
-            if (!minimized && willAnimate) syncBar(stockBar);
+            if (sg_deferredBar == stockBar) {
+                sg_deferredBar = nil;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (stockBar.window && sg_stockBar == stockBar) syncBar(stockBar);
+                });
+            }
         }
     };
     if (!willAnimate) {
@@ -1468,6 +1475,12 @@ static void retryBarSync(SGRSystemTabBar *bar) {
 }
 
 static void syncBar(UIView *stockBar) {
+    // Defer repeated native layout callbacks. The renderer already owns
+    // the geometry and glyphs until the last frame of the transition.
+    if (sg_barAnimating && stockBar == sg_stockBar && sg_barAnimator) {
+        sg_deferredBar = stockBar;
+        return;
+    }
     sg_stockBar = stockBar;
 
     SGRSystemTabBar *bar = objc_getAssociatedObject(stockBar, &kBarKey);
