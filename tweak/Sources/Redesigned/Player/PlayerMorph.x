@@ -21,6 +21,7 @@
 #import "Redesigned/Kit/SGRKit.h"
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 #import "Player.h"
+#import "Core/SGGlass.h"
 
 @interface SPTBarOverlayPresentationTransition : NSObject
 - (id<UIViewControllerContextTransitioning>)transitioningContext;
@@ -75,12 +76,12 @@ typedef struct {
 } SGRMorphConfig;
 
 static const SGRMorphConfig kMorphConfig = {
-    // Fitted to 60 fps Apple Music iOS 26 capture (open RMSE 0.0060, drag-release RMSE 0.0025).
-    .openResponse = 0.377,
+    // Give the large sheet and cover more time through the middle of travel.
+    .openResponse = 0.398,
     .openDamping = 0.94,
-    .closeResponse = 0.355,
+    .closeResponse = 0.392,
     .closeDamping = 0.925,
-    .releaseCloseResponse = 0.350,
+    .releaseCloseResponse = 0.389,
     .releaseCloseDamping = 0.92,
 
     .settlePosEps = 0.0015,
@@ -92,23 +93,23 @@ static const SGRMorphConfig kMorphConfig = {
     // and live SGRArtworkField before the spring settling tail ends (zero handoff blink).
     .dimMaxAlpha = 0.40,
     .dimPullMinAlpha = 0.08,
-    .fieldMinAlpha = 0.04,
+    .fieldMinAlpha = 0.0,
     .fieldRiseStart = 0.39,
     .fieldRiseEnd = 0.93,
     .bgPlaneStart = 0.52,
     .bgPlaneEnd = 0.96,
-    .rimMaxAlpha = 0.28,
+    .rimMaxAlpha = 0.10,
     .rimFadeStart = 0.30,
     .rimFadeEnd = 0.82,
 
     // Let the mini title ride the top edge until the artwork clears it.
-    .miniFadeStart = 0.32,
-    .miniFadeEnd = 0.72,
+    .miniFadeStart = 0.19,
+    .miniFadeEnd = 0.62,
     .headerRevealStart = 0.64,
     .headerRevealEnd = 0.91,
-    .controlsRevealStart = 0.48,
-    .controlsRevealEnd = 0.87,
-    .controlsStaggerSpan = 0.070,
+    .controlsRevealStart = 0.39,
+    .controlsRevealEnd = 0.90,
+    .controlsStaggerSpan = 0.052,
     .controlsMaxLiftY = 16.0,
     .artworkShadowStart = 0.40,
     .artworkShadowEnd = 1.00,
@@ -654,13 +655,13 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
-        // 1. Expanding frosted glass card backdrop (UltraThinMaterialDark stays genuinely glassy
-        //    during early expansion instead of turning opaque grey prematurely).
+        // Match the dock's material from frame one, including the fallback
+        // on iOS versions without UIGlassEffect. Only the clipping radius moves.
         if (SGRReduceTransparency()) {
             self->_sheet = [[UIView alloc] initWithFrame:initialSheet];
             self->_sheet.backgroundColor = SGRSolidGlassFill();
         } else {
-            UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+            UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
             blur.frame = initialSheet;
             blur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
             self->_sheet = blur;
@@ -698,7 +699,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             self->_rimLayer.cornerRadius = initialRadius;
             self->_rimLayer.borderWidth = 0.5;
             self->_rimLayer.borderColor = [UIColor colorWithWhite:1.0 alpha:1.0].CGColor;
-            self->_rimLayer.opacity = opening ? (float)kMorphConfig.rimMaxAlpha : 0.0f;
+            self->_rimLayer.opacity = 0.0f;
             [self->_sheet.layer addSublayer:self->_rimLayer];
         }
 
@@ -919,7 +920,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     CGFloat fieldAlpha = lerp(kMorphConfig.fieldMinAlpha, 1.0,
                               smoothstep(kMorphConfig.fieldRiseStart, kMorphConfig.fieldRiseEnd, p));
     CGFloat bgAlpha = smoothstep(kMorphConfig.bgPlaneStart, kMorphConfig.bgPlaneEnd, p);
-    float rimAlpha = (float)(kMorphConfig.rimMaxAlpha * (1.0 - smoothstep(kMorphConfig.rimFadeStart, kMorphConfig.rimFadeEnd, p)));
+    float rimAlpha = (float)(kMorphConfig.rimMaxAlpha * smoothstep(0, 0.24, p) * (1.0 - smoothstep(kMorphConfig.rimFadeStart, kMorphConfig.rimFadeEnd, p)));
     CGFloat miniAlpha = 1.0 - smoothstep(kMorphConfig.miniFadeStart, kMorphConfig.miniFadeEnd, p);
     // A release can start much closer to the dock. Give the artwork room
     // before showing the compact labels on top of it.
@@ -988,10 +989,10 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
         if (self->_barRiderWrap && self->_barRider) {
             self->_barRiderWrap.frame = sheet;
             self->_barRiderWrap.layer.cornerRadius = radius;
-            CGFloat riderLift = 4.0 * smoothstep(0, 0.28, p);
+            CGFloat riderLift = 2.0 * smoothstep(0, 0.35, p);
             self->_barRider.frame = CGRectMake((sheet.size.width - self->_cardRect.size.width) * 0.5, -riderLift,
                                                self->_cardRect.size.width, self->_cardRect.size.height);
-            self->_progressMask.opacity = (float)(1.0 - smoothstep(0.0, 0.085, p));
+            self->_progressMask.opacity = (float)(1.0 - smoothstep(0.003, 0.11, p));
             self->_barRider.alpha = miniAlpha;
         }
 
@@ -1005,10 +1006,11 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             self->_coverClip.frame = sheet;
             self->_coverClip.layer.cornerRadius = radius;
 
-            CGRect curCover = SGRMorphRect(startCover, topCover, travel, travelY);
-            // Clear the two-line mini title before the cover grows across it.
-            CGFloat clearance = smoothstep(0, 0.13, travel) * (1 - smoothstep(0.13, 0.37, travel));
-            curCover.origin.y += MIN(13, self->_cardRect.size.height * 0.24) * clearance;
+            // Separate size from vertical travel. Narrow early on descent
+            // without a second vertical acceleration just before landing.
+            CGFloat rest = 1 - travel;
+            CGFloat sizeT = travel * (1 - 0.48 * rest * rest * rest * rest);
+            CGRect curCover = SGRMorphRect(startCover, topCover, sizeT, travelY);
             self->_currentCoverRect = curCover;
 
             // The snapshot keeps its original bounds even when the real artwork
@@ -1021,7 +1023,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             // Match the actual dock contour throughout the last part of the flight.
             CGFloat side = MIN(curCover.size.width, curCover.size.height);
             CGFloat compactRadius = side * self->_miniRadius / MAX(1, self->_barArtworkRect.size.width);
-            CGFloat visibleRadius = lerp(compactRadius, self->_fullArtRadius, smoothstep(0.01, 0.26, p));
+            CGFloat visibleRadius = lerp(compactRadius, self->_fullArtRadius, smoothstep(0.015, 0.32, p));
             self->_cover.layer.cornerRadius = visibleRadius / MAX(0.01, MIN(sx, sy));
 
             CGFloat shadowT = smoothstep(kMorphConfig.artworkShadowStart, kMorphConfig.artworkShadowEnd, p);
@@ -1392,7 +1394,7 @@ static SGRMorphCoordinator *sg_activeCoordinator;
     // Keep Spotify's underlying transition container alive until our spring satisfies its physical
     // settle criterion, without letting Spotify's shorter ~0.25s animation tear down prematurely.
     NSTimeInterval spotifyDur = spotifyOverlayAnimDuration(_overlay, opening);
-    NSTimeInterval holdTarget = opening ? 0.56 : 0.46;
+    NSTimeInterval holdTarget = opening ? 0.59 : 0.53;
     float speed = MAX(0.32f, MIN(0.92f, (float)(spotifyDur / holdTarget)));
     applyLayerSpeed(layer, speed);
 }
@@ -1542,7 +1544,9 @@ static SGRMorphCoordinator *sg_activeCoordinator;
         }
         case SGRMorphPhaseOpening:
         case SGRMorphPhaseClosingMorph: {
-            SGRSpringStep(&_spring, dt);
+            // Avoid skipping the middle of the morph after a slow layout.
+            double frame = MAX(1.0 / 120.0, link.targetTimestamp - link.timestamp);
+            SGRSpringStep(&_spring, MIN(dt, 2 * frame));
             [_morph renderMorphAtProgress:_spring.position];
             if (SGRSpringIsSettled(_spring, kMorphConfig.settlePosEps, kMorphConfig.settleVelEps)) {
                 BOOL isOpen = (_phase == SGRMorphPhaseOpening);

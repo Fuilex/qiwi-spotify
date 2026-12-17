@@ -694,83 +694,90 @@ static void updatePlanBadge(UIView *root) {
 }
 %end
 
-// The list keeps its live cells and hit testing. Animate the contents of
-// the panel separately from the native presentation and its pan recognizer.
+// The drawer may be embedded and slide in without a UIKit transition.
+// Cover the fast native push with the outgoing frame, then reveal the live
+// list. The overlay never owns a gesture or replaces Spotify's hierarchy.
 static NSString *const SGDrawerEntranceKey = @"qiwi.drawer.entrance";
-static char kDrawerBackdropKey;
+static __weak UIView *sg_drawerMotionTarget;
+static __weak UIView *sg_drawerBackdrop;
+static __weak UIView *sg_disappearingDrawer;
 
-static void clearDrawerMotion(UIView *root) {
-    [root.layer removeAnimationForKey:SGDrawerEntranceKey];
-    UIView *backdrop = objc_getAssociatedObject(root, &kDrawerBackdropKey);
-    [backdrop removeFromSuperview];
-    objc_setAssociatedObject(root, &kDrawerBackdropKey, nil, OBJC_ASSOCIATION_ASSIGN);
+static void clearDrawerMotion(void) {
+    [sg_drawerMotionTarget.layer removeAnimationForKey:SGDrawerEntranceKey];
+    [sg_drawerBackdrop removeFromSuperview];
+    sg_drawerBackdrop = nil;
+    sg_drawerMotionTarget = nil;
 }
 
-static void animateDrawerEntrance(UIViewController *owner) {
-    UIView *root = owner.view;
-    clearDrawerMotion(root);
-    id<UIViewControllerTransitionCoordinator> transition = owner.transitionCoordinator;
-    if (UIAccessibilityIsReduceMotionEnabled() || transition.initiallyInteractive ||
-        transition.isInteractive || root.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassRegular) return;
-
-    CGFloat width = CGRectGetWidth(root.bounds);
-    if (width <= 0) return;
-    CGFloat direction = root.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ? 1 : -1;
-    NSTimeInterval duration = 0.39;
-    CAKeyframeAnimation *travel = [CAKeyframeAnimation animationWithKeyPath:@"sublayerTransform.translation.x"];
-    CGFloat dx = direction * MIN(88, width * 0.215);
-    travel.values = @[@(dx), @(dx * 0.64), @(dx * 0.22), @(dx * 0.045), @0];
-    travel.keyTimes = @[@0, @0.18, @0.41, @0.67, @1];
-    travel.calculationMode = kCAAnimationCubic;
-    travel.additive = YES;
-    travel.duration = duration;
-    CAKeyframeAnimation *reveal = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
-    CGFloat alpha = root.layer.opacity;
-    reveal.values = @[@0, @0, @(alpha * 0.42), @(alpha * 0.91), @(alpha)];
-    reveal.keyTimes = @[@0, @0.12, @0.34, @0.64, @1];
-    reveal.duration = duration * 0.79;
-    CAAnimationGroup *group = [CAAnimationGroup animation];
-    group.animations = alpha > 0.99 ? @[travel, reveal] : @[travel];
-    group.duration = duration;
-    [root.layer addAnimation:group forKey:SGDrawerEntranceKey];
-
-    // Blur only the outgoing screen. Never put an effect over the menu or
-    // intercept touches, even if the presentation hierarchy is different.
-    if (!transition || UIAccessibilityIsReduceTransparencyEnabled()) return;
-    [transition animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
-        UIView *container = ctx.containerView;
-        UIView *panel = root;
-        while (panel && panel.superview != container) panel = panel.superview;
-        UIView *source = [ctx viewControllerForKey:UITransitionContextFromViewControllerKey].viewIfLoaded;
-        if (!container || !panel || !source || source == panel || [source isDescendantOfView:panel]) return;
+static void animateDrawerEntrance(UIView *view) {
+    UIWindow *window = view.window;
+    if (!window || window.hidden || CGRectIsEmpty(window.bounds)) return;
+    UIView *root = sg_drawerRoot;
+    if (!root || ![view isDescendantOfView:root]) root = view;
+    if (root == sg_disappearingDrawer) return;
+    UIView *active = sg_drawerMotionTarget;
+    if (active && (active == root || [root isDescendantOfView:active] || [active isDescendantOfView:root])) return;
+    if (CGRectGetWidth(root.bounds) < CGRectGetWidth(window.bounds) * 0.55) return;
+    clearDrawerMotion();
+    sg_drawerMotionTarget = root;
+    if (UIAccessibilityIsReduceMotionEnabled() ||
+        root.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassRegular) return;
+    for (UIView *node = root; node; node = node.superview) {
+        for (UIGestureRecognizer *gesture in node.gestureRecognizers) {
+            if ([gesture isKindOfClass:UIPanGestureRecognizer.class] &&
+                (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged)) return;
+        }
+    }
+    // A programmatic slide may use an interactive transition controller
+    // even for a button tap. Only an actual pan above should opt out.
+    UIView *outgoing = [window snapshotViewAfterScreenUpdates:NO];
+    if (outgoing) {
+        UIView *stage = [[UIView alloc] initWithFrame:window.bounds];
+        stage.userInteractionEnabled = NO;
+        stage.accessibilityElementsHidden = YES;
+        stage.clipsToBounds = YES;
+        outgoing.frame = stage.bounds;
+        [stage addSubview:outgoing];
         UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:nil];
-        blur.frame = container.bounds;
-        blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        blur.userInteractionEnabled = NO;
-        blur.accessibilityElementsHidden = YES;
-        [container insertSubview:blur belowSubview:panel];
-        objc_setAssociatedObject(root, &kDrawerBackdropKey, blur, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        NSTimeInterval span = MAX(0.1, ctx.transitionDuration);
+        blur.frame = stage.bounds;
+        [stage addSubview:blur];
+        [window addSubview:stage];
+        sg_drawerBackdrop = stage;
         UIViewAnimationOptions options = UIViewAnimationOptionOverrideInheritedDuration |
-            UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState;
-        [UIView animateWithDuration:span * 0.36 delay:0 options:options animations:^{
-            blur.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+            UIViewAnimationOptionOverrideInheritedCurve | UIViewAnimationOptionAllowUserInteraction;
+        BOOL reduce = UIAccessibilityIsReduceTransparencyEnabled();
+        [UIView animateWithDuration:0.115 delay:0 options:options | UIViewAnimationOptionCurveEaseOut animations:^{
+            if (!reduce) blur.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+            else blur.backgroundColor = [UIColor colorWithWhite:0 alpha:0.36];
+            outgoing.transform = CGAffineTransformMakeScale(1.018, 1.018);
         } completion:^(BOOL finished) {
-            if (!finished || !blur.superview) {
-                [blur removeFromSuperview];
+            if (!finished || !stage.superview) {
+                [stage removeFromSuperview];
                 return;
             }
-            [UIView animateWithDuration:span * 0.48 delay:span * 0.12 options:options animations:^{
+            // Fade the snapshot separately. The blur needs an opaque ancestor
+            // throughout its lifetime to keep sampling the underlying scene.
+            [UIView animateWithDuration:0.19 delay:0 options:options | UIViewAnimationOptionCurveEaseOut animations:^{
                 blur.effect = nil;
+                blur.backgroundColor = UIColor.clearColor;
             } completion:^(BOOL done) {
-                [blur removeFromSuperview];
-                if (objc_getAssociatedObject(root, &kDrawerBackdropKey) == blur)
-                    objc_setAssociatedObject(root, &kDrawerBackdropKey, nil, OBJC_ASSOCIATION_ASSIGN);
+                [stage removeFromSuperview];
             }];
         }];
-    } completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
-        if (ctx.isCancelled) clearDrawerMotion(root);
-    }];
+        [UIView animateWithDuration:0.195 delay:0.054 options:options | UIViewAnimationOptionCurveEaseInOut animations:^{
+            outgoing.alpha = 0;
+        } completion:nil];
+    }
+
+    CGFloat direction = root.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ? 1 : -1;
+    CGFloat dx = direction * MIN(90, CGRectGetWidth(root.bounds) * 0.22);
+    CAKeyframeAnimation *travel = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
+    travel.values = @[@(dx), @(dx * 0.89), @(dx * 0.43), @(dx * 0.11), @(dx * 0.018), @0];
+    travel.keyTimes = @[@0, @0.17, @0.39, @0.61, @0.82, @1];
+    travel.calculationMode = kCAAnimationCubic;
+    travel.additive = YES;
+    travel.duration = 0.42;
+    [root.layer addAnimation:travel forKey:SGDrawerEntranceKey];
 }
 
 // Keep the drawer's plan badge and the Qiwi settings row current before and as Spotify builds its view.
@@ -784,16 +791,19 @@ static void animateDrawerEntrance(UIViewController *owner) {
     %orig;
     sg_drawerRoot = ((UIViewController *)self).view;
     updatePlanBadge(sg_drawerRoot);
-    animateDrawerEntrance((UIViewController *)self);
+    sg_disappearingDrawer = nil;
+    animateDrawerEntrance(sg_drawerRoot);
 }
 - (void)viewWillDisappear:(BOOL)animated {
-    clearDrawerMotion(((UIViewController *)self).view);
+    sg_disappearingDrawer = ((UIViewController *)self).view;
+    clearDrawerMotion();
     %orig;
 }
 - (void)viewDidLayoutSubviews {
     %orig;
     sg_drawerRoot = ((UIViewController *)self).view;
     updatePlanBadge(sg_drawerRoot);
+    animateDrawerEntrance(sg_drawerRoot);
     SGForEachView(sg_drawerRoot, ^(UIView *view) {
         if (![view isKindOfClass:UICollectionView.class] ||
             ![NSStringFromClass(view.class) containsString:@"SideDrawerListCollectionView"]) return;
@@ -804,11 +814,23 @@ static void animateDrawerEntrance(UIViewController *owner) {
 
 // The lists lay out after their controllers and again whenever their content changes.
 %hook UICollectionView
+- (void)didMoveToWindow {
+    %orig;
+    if (![NSStringFromClass(self.class) containsString:@"SideDrawerListCollectionView"]) return;
+    if (self.window) {
+        animateDrawerEntrance(self);
+    } else if (sg_drawerMotionTarget == self || (sg_drawerMotionTarget && !sg_drawerMotionTarget.window)) {
+        clearDrawerMotion();
+    }
+}
 - (void)layoutSubviews {
     %orig;
     SGModSettingsRow *row = objc_getAssociatedObject(self, &kRowKey);
     BOOL drawerList = [NSStringFromClass(self.class) containsString:@"SideDrawerListCollectionView"];
-    if (drawerList) updatePlanBadge(self);
+    if (drawerList) {
+        updatePlanBadge(self);
+        if (!sg_drawerMotionTarget) animateDrawerEntrance(self);
+    }
     if (!row && drawerList)
         row = ensureDrawerRow(self);
     if (row && row.superview != self) [self addSubview:row];

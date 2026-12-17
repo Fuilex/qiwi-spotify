@@ -28,8 +28,21 @@ static void applyMinimized(UIView *stockBar, BOOL animated);
 // The mod's own tab the user last opened a page with; it overrides Spotify's label whites until a stock
 // tab is tapped, because Spotify has no idea one of the mod's tabs is showing a page.
 static __weak UIView *sg_customSource;
+// Spotify can rebuild the source views during navigation. Keep the requested
+// tab by title while its label colors still describe the previous screen.
+static NSString *sg_pendingDockTitle;
+static NSUInteger sg_dockTapID;
+static __weak UIViewController *sg_lastTabController;
+static __weak UIViewController *sg_dockChoiceController;
+
+static void clearDockChoice(void) {
+    sg_pendingDockTitle = nil;
+    sg_dockChoiceController = nil;
+    ++sg_dockTapID;
+}
 
 void SGRTabBarMarkCustomSelected(UIView *customItem) {
+    clearDockChoice();
     sg_customSource = customItem;
     UIView *stockBar = sg_stockBar;
     if (customItem && stockBar) syncBar(stockBar);
@@ -96,7 +109,9 @@ static UIView *iconIn(UIView *item) {
 
 // Spotify paints the selected tab's label white and the rest #B3B3B3.
 static BOOL isActive(UIView *item) {
-    UIColor *color = labelIn(item).textColor;
+    UILabel *label = labelIn(item);
+    if (sg_pendingDockTitle.length) return [label.text isEqualToString:sg_pendingDockTitle];
+    UIColor *color = label.textColor;
     CGFloat white = 0, alpha = 0, r, g, b;
     if (![color getWhite:&white alpha:&alpha] && [color getRed:&r green:&g blue:&b alpha:&alpha]) white = MIN(r, MIN(g, b));
     return white > 0.95;
@@ -270,7 +285,7 @@ BOOL SGRFireTapRecognizers(UIView *view) {
     return fireTapRecognizers(view);
 }
 
-static void forwardTap(UIView *item) {
+static BOOL forwardTap(UIView *item) {
     __block BOOL sent = NO;
     SGForEachView(item, ^(UIView *v) {
         if (!sent) sent = fireTapRecognizers(v);
@@ -288,6 +303,7 @@ static void forwardTap(UIView *item) {
         });
         SGLogLong(@"navbar", out);
     }
+    return sent;
 }
 
 #pragma mark - the two round buttons
@@ -420,8 +436,29 @@ static SGRDockTimeline *sg_barAnimator;
 // simply expands the bar in place without popping the current navigation stack (like Apple Music).
 - (void)tapped {
     UIView *source = self.source;
-    BOOL active = source && (source == sg_customSource || isActive(source));
-    if (source && !active) forwardTap(source);
+    BOOL active = sg_customSource ? source == sg_customSource : isActive(source);
+    if (source && !active) {
+        UIView *oldCustom = sg_customSource;
+        sg_customSource = nil;
+        sg_dockChoiceController = nil;
+        sg_pendingDockTitle = [labelIn(source).text copy];
+        NSUInteger tapID = ++sg_dockTapID;
+        // Set the real UITabBar selection before a synchronous expansion.
+        if (sg_stockBar) syncBar(sg_stockBar);
+        if (!forwardTap(source)) {
+            clearDockChoice();
+            sg_customSource = oldCustom;
+            if (sg_stockBar) syncBar(sg_stockBar);
+        } else {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.80 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                // Only roll back an unconfirmed tap. A confirmed controller
+                // remains authoritative until the next navigation event.
+                if (tapID != sg_dockTapID || sg_dockChoiceController) return;
+                clearDockChoice();
+                if (sg_stockBar) syncBar(sg_stockBar);
+            });
+        }
+    }
     SGRSetTabBarMinimized(NO, YES);
 }
 @end
@@ -549,6 +586,11 @@ static CGRect layoutDock(UIView *stockBar, UIView *host, UITabBar *bar, CGRect c
         }
     }
     UIView *leftSource = (activeSource && activeSource != rightSource) ? activeSource : sources.firstObject;
+    UIView *previousLeft = buttons.firstObject.source;
+    if (sg_pendingDockTitle && activeSource == rightSource && previousLeft &&
+        previousLeft != rightSource && [sources containsObject:previousLeft]) {
+        leftSource = previousLeft;
+    }
     if (leftSource == rightSource && sources.count > 1) {
         for (UIView *s in sources) {
             if (s != rightSource) { leftSource = s; break; }
@@ -1115,6 +1157,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             settle();
             sg_barAnimating = NO;
             sg_barAnimator = nil;
+            if (!minimized && willAnimate) syncBar(stockBar);
         }
     };
     if (!willAnimate) {
@@ -1138,6 +1181,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     NSUInteger index = [self.items indexOfObject:item];
     if (index == NSNotFound || index >= self.sources.count) return;
     // A stock tab chosen for real takes the highlight back from the mod's own tab.
+    clearDockChoice();
     if (sg_customSource) sg_customSource = nil;
     // Home tapped while on Home pops Spotify's stack, which would take Mod Settings straight off it.
     if (!self.holding) forwardTap(self.sources[index]);
@@ -1613,6 +1657,11 @@ static void itemDidLayOut(UIView *item) {
     if (bar) applyBottomGradientToStockBar(bar, SGFlag(SGRKeyNavbarBottomGradient, YES));
 }
 - (void)setSelectedViewController:(UIViewController *)controller {
+    if (controller && controller != sg_lastTabController && sg_pendingDockTitle) {
+        if (sg_dockChoiceController && sg_dockChoiceController != controller) clearDockChoice();
+        else sg_dockChoiceController = controller;
+    }
+    if (controller) sg_lastTabController = controller;
     %orig;
     dispatch_async(dispatch_get_main_queue(), ^{
         UIView *bar = sg_stockBar;
