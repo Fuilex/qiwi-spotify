@@ -85,6 +85,8 @@ static void clearPanel(UIView *view, CGFloat minWidth, NSUInteger depth) {
 }
 
 static void styleList(UICollectionView *list, UIView *root) {
+    // Limit this to the vertical drawer itself, not the friends carousel.
+    if (list.showsVerticalScrollIndicator) list.showsVerticalScrollIndicator = NO;
     CGFloat width = list.bounds.size.width * 0.65;
     if (width <= 0 || ![list isDescendantOfView:root]) return;
     [CATransaction begin];
@@ -110,6 +112,34 @@ static UIViewController *ownerOf(UIView *view) {
     return nil;
 }
 
+// Blend the exposed material into the solid black edge of the drawer.
+// This view lives inside the backdrop, below the panel and its controls.
+@interface SGDrawerEdgeShade : UIView
+@end
+
+@implementation SGDrawerEdgeShade {
+    CGFloat _lastEdge;
+    BOOL _lastRTL;
+}
++ (Class)layerClass { return CAGradientLayer.class; }
+
+- (void)alignWithPanelWidth:(CGFloat)width rtl:(BOOL)rtl {
+    CGFloat total = self.bounds.size.width;
+    if (total <= 0 || width <= 0) return;
+    CGFloat edge = MAX(0.1, MIN(0.98, width / total));
+    if (edge == _lastEdge && rtl == _lastRTL) return;
+    _lastEdge = edge;
+    _lastRTL = rtl;
+    CAGradientLayer *ramp = (CAGradientLayer *)self.layer;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    ramp.startPoint = CGPointMake(rtl ? 1 : 0, 0.5);
+    ramp.endPoint = CGPointMake(rtl ? 0 : 1, 0.5);
+    ramp.locations = @[@0, @(MAX(0.01, edge - 0.10)), @(edge), @1];
+    [CATransaction commit];
+}
+@end
+
 @interface SGDrawerMotion : NSObject
 @property (nonatomic, weak) UIView *root;
 @property (nonatomic, weak) UICollectionView *list;
@@ -118,6 +148,7 @@ static UIViewController *ownerOf(UIView *view) {
 
 @implementation SGDrawerMotion {
     UIVisualEffectView *_backdrop;
+    SGDrawerEdgeShade *_edgeShade;
     BOOL _entered;
     NSUInteger _generation;
 }
@@ -128,6 +159,7 @@ static UIViewController *ownerOf(UIView *view) {
 
 - (void)setDepth:(BOOL)open {
     BOOL blur = open && !UIAccessibilityIsReduceTransparencyEnabled();
+    _edgeShade.alpha = open ? 1 : 0;
     _backdrop.effect = blur ? [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark] : nil;
     // Spotify already dims its presenter. Preserve enough detail for a
     // continuous reveal when the drawer follows the finger back.
@@ -169,7 +201,10 @@ static UIViewController *ownerOf(UIView *view) {
         [_backdrop removeFromSuperview];
         return;
     }
+    CGFloat width = _list ? MIN(root.bounds.size.width, _list.bounds.size.width) : root.bounds.size.width;
+    BOOL rtl = root.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
     if (_backdrop.superview == parent) {
+        [_edgeShade alignWithPanelWidth:width rtl:rtl];
         NSArray *children = parent.subviews;
         if ([children indexOfObjectIdenticalTo:_backdrop] > [children indexOfObjectIdenticalTo:panel])
             [parent insertSubview:_backdrop belowSubview:panel];
@@ -181,6 +216,17 @@ static UIViewController *ownerOf(UIView *view) {
     _backdrop.frame = parent.bounds;
     _backdrop.userInteractionEnabled = NO;
     _backdrop.accessibilityElementsHidden = YES;
+    _edgeShade = [[SGDrawerEdgeShade alloc] initWithFrame:_backdrop.bounds];
+    _edgeShade.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _edgeShade.userInteractionEnabled = NO;
+    _edgeShade.opaque = NO;
+    _edgeShade.alpha = 0;
+    CAGradientLayer *ramp = (CAGradientLayer *)_edgeShade.layer;
+    id clear = (__bridge id)[UIColor colorWithWhite:0 alpha:0].CGColor;
+    ramp.colors = @[clear, clear, (__bridge id)UIColor.blackColor.CGColor,
+                    (__bridge id)[UIColor colorWithWhite:0 alpha:0.94].CGColor];
+    [_edgeShade alignWithPanelWidth:width rtl:rtl];
+    [_backdrop.contentView addSubview:_edgeShade];
     [parent insertSubview:_backdrop belowSubview:panel];
     [self transition:YES owner:ownerOf(root)];
 }
@@ -220,6 +266,7 @@ static UIViewController *ownerOf(UIView *view) {
     ++_generation;
     [_backdrop removeFromSuperview];
     _backdrop = nil;
+    _edgeShade = nil;
     for (UICollectionViewCell *cell in _list.visibleCells)
         [cell.layer removeAnimationForKey:SGEntrance];
 }
@@ -264,6 +311,8 @@ void SGDrawerAttach(UIView *root, UICollectionView *list) {
         objc_setAssociatedObject(root, &kMotionKey, motion, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (motion.hiding) return;
+    if ([root isKindOfClass:UIScrollView.class] && ((UIScrollView *)root).showsVerticalScrollIndicator)
+        ((UIScrollView *)root).showsVerticalScrollIndicator = NO;
     if (list) motion.list = list;
     [motion attachBackdrop];
     installSurface(root, motion.list);
