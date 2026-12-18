@@ -250,7 +250,7 @@ static UIImage *drawerDefocus(UIImage *source, BOOL rtl) {
     }
     // UIKit controls progress and rolls back both properties on cancellation.
     if (driver && [driver animateAlongsideTransitionInView:_backdrop animation:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
-        [self setDepth:open];
+        if (self->_generation == generation) [self setDepth:open];
     } completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
         if (self->_generation != generation) return;
         BOOL visible = ctx.isCancelled ? !open : open;
@@ -314,9 +314,12 @@ static UIImage *drawerDefocus(UIImage *source, BOOL rtl) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 SGDrawerMotion *motion = weakSelf;
                 UIImageView *scene = destination;
-                if (!motion || !scene || motion->_scene != scene || motion.hiding ||
+                if (!motion || !scene || motion->_scene != scene || !scene.window ||
                     !motion.root.window || UIAccessibilityIsReduceTransparencyEnabled()) return;
+                // A close can still be cancelled. Save the result for setDepth:
+                // without fading it back in over an outgoing gesture.
                 scene.image = processed;
+                if (motion.hiding) return;
                 [UIView animateWithDuration:UIAccessibilityIsReduceMotionEnabled() ? 0 : 0.12
                                  animations:^{ scene.alpha = 1; }];
             });
@@ -363,6 +366,11 @@ static UIImage *drawerDefocus(UIImage *source, BOOL rtl) {
         entry.animations = cell.layer.opacity >= 0.99 ? @[shift, fade] : @[shift];
         [cell.layer addAnimation:entry forKey:SGEntrance];
     }
+}
+
+- (void)restoreDepth {
+    ++_generation;
+    [self setDepth:YES];
 }
 
 - (void)detach {
@@ -441,7 +449,7 @@ void SGDrawerDidShow(UIView *root) {
     BOOL returning = motion.hiding;
     motion.hiding = NO;
     SGDrawerAttach(root, nil);
-    if (returning) [motion setDepth:YES];
+    if (returning) [motion restoreDepth];
 }
 
 void SGDrawerDidHide(UIView *root) {

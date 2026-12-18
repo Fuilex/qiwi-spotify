@@ -42,6 +42,7 @@ static CGFloat currentScale(void) {
 
 // The child of the tilt view the size of the cover.
 static UIView *coverIn(UIView *tilt) {
+    if (!tilt) return nil;
     UIView *cover = [sg_covers objectForKey:tilt];
     if (cover.superview == tilt) return cover;
     for (UIView *sub in tilt.subviews) {
@@ -73,16 +74,28 @@ static void scaleCover(UIView *tilt, CGFloat scale) {
 
 #pragma mark - where the cover is
 
-// The tilt view of the cover on screen: the queue is a cover per cell and the cells out of view are
-// kept hidden (player/02.txt:521), so the one showing is the one in a window with nothing hidden over it.
+// A preloaded neighbour can be in the same window and not hidden. Use
+// horizontal position only: the whole sheet travels vertically on dismissal.
 static UIView *showingTilt(void) {
+    UIView *best = nil;
+    CGFloat distance = CGFLOAT_MAX;
     for (UIView *tilt in sg_tilts) {
-        if (!tilt.window) continue;
+        UIWindow *window = tilt.window;
+        if (!window || CGRectIsEmpty(tilt.bounds)) continue;
         BOOL hidden = NO;
         for (UIView *v = tilt; v && !hidden; v = v.superview) hidden = v.hidden;
-        if (!hidden) return tilt;
+        if (hidden) continue;
+        if (sg_tilts.count == 1) return tilt;
+        CGRect frame = [tilt convertRect:tilt.bounds toView:window];
+        if (CGRectGetMaxX(frame) <= CGRectGetMinX(window.bounds) ||
+            CGRectGetMinX(frame) >= CGRectGetMaxX(window.bounds)) continue;
+        CGFloat offset = fabs(CGRectGetMidX(frame) - CGRectGetMidX(window.bounds));
+        if (offset < distance) {
+            best = tilt;
+            distance = offset;
+        }
     }
-    return nil;
+    return best;
 }
 
 UIView *SGRPlayerCoverList(void) {

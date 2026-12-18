@@ -67,8 +67,14 @@ CGRect SGRNowPlayingArtworkFrameIn(UIView *host) {
 }
 
 static UIImage *sg_cachedBarContentSnap;
+static NSString *sg_snapshotURI;
 
 UIImage *SGRNowPlayingBarContentSnapshot(void) {
+    NSString *uri = SGURIString(SGPlayerState().track.URI);
+    if (!uri.length || ![uri isEqualToString:sg_snapshotURI]) {
+        sg_cachedBarContentSnap = nil;
+        sg_snapshotURI = [uri copy];
+    }
     UIVisualEffectView *glass = sg_cardGlass;
     UIView *bar = glass.superview;
     if (!bar || !glass || CGRectIsEmpty(glass.bounds)) return sg_cachedBarContentSnap;
@@ -741,6 +747,7 @@ static UIImage *bluetoothGlyphImage(UIColor *color) {
 
 static SGRMiniPlayer *sg_mini;
 static void refreshMini(void);
+static void refreshMiniContent(void);
 
 static void updateMiniProgressBarOnPill(CGFloat progress, CGFloat thickness) {
     if (sg_mini && sg_mini.progressBar) {
@@ -797,7 +804,7 @@ void SGRNowPlayingBarRefresh(void) {
     if (sg_cardContent && SGIsInside(sg_cardContent, sgr_nowPlayingRoot)) restyleCardContent(sg_cardContent);
     updateMiniProgress();
     [sg_mini setNeedsLayout];
-    [sg_mini layoutIfNeeded];
+    if (!sg_dockAnimating) [sg_mini layoutIfNeeded];
     refreshMini();
 }
 
@@ -810,7 +817,15 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
 static void refreshMini(void) {
     SGRMiniPlayer *mini = sg_mini;
     if (!mini) return;
-    if (sg_cardGlass) syncCardMetrics(sg_cardGlass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot, NO);
+    if (sg_cardGlass && !sg_dockAnimating)
+        syncCardMetrics(sg_cardGlass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot, NO);
+    refreshMiniContent();
+}
+
+// Geometry comes from the current layout pass or the dock transition's start.
+static void refreshMiniContent(void) {
+    SGRMiniPlayer *mini = sg_mini;
+    if (!mini) return;
     SPTPlayerState *state = SGPlayerState();
     SPTPlayerTrack *track = state.track;
     NSString *title = track.trackTitle;
@@ -866,7 +881,7 @@ static NSString *sg_miniTrackURI;
 - (void)playerStateDidChange:(SPTPlayerState *)state {
     NSUInteger refreshGeneration = ++sg_miniRefreshGeneration;
     NSString *trackURI = SGURIString(state.track.URI);
-    BOOL trackChanged = ![trackURI isEqualToString:sg_miniTrackURI];
+    BOOL trackChanged = trackURI != sg_miniTrackURI && ![trackURI isEqualToString:sg_miniTrackURI];
     BOOL pausedChanged = (state.isPaused != sg_lastWatchedPaused);
     if (pausedChanged) {
         sg_lastWatchedPaused = state.isPaused;
@@ -875,8 +890,8 @@ static NSString *sg_miniTrackURI;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.40 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (sg_cardGlass && !sg_docked && !sg_dockAnimating) {
                 syncCardMetrics(sg_cardGlass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot, YES);
-            }
-            refreshMini();
+                refreshMiniContent();
+            } else refreshMini();
         });
     }
     if (trackChanged) {
@@ -885,6 +900,7 @@ static NSString *sg_miniTrackURI;
         // Clear cached accessory buttons so the new track never flashes the previous track's Liked/Add icon.
         sg_cardAccessoriesImage = nil;
         sg_cardAccessoriesTrackURI = nil;
+        sg_cachedBarContentSnap = nil;
     }
     NSUInteger generation = sg_miniTrackGeneration;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -900,8 +916,8 @@ static NSString *sg_miniTrackURI;
             if (generation != sg_miniTrackGeneration) return;
             if (sg_cardGlass && !sg_docked && !sg_dockAnimating) {
                 syncCardMetrics(sg_cardGlass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot, YES);
-            }
-            refreshMini();
+                refreshMiniContent();
+            } else refreshMini();
         });
     }
 }
@@ -1209,7 +1225,7 @@ static SGRDockCardRenderer applyDock(BOOL animated) {
     // its complete hierarchy on the first frame of an expansion.
     if (!animated || docked || view.alpha > 0.5 || fabs(glass.bounds.size.width - sg_cardRefWidth) > 0.5)
         syncCardMetrics(glass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot, docked);
-    refreshMini();
+    refreshMiniContent();
     CGRect card = [host convertRect:glass.bounds fromView:glass];
     CGRect row = [host convertRect:sg_dockRow fromView:nil];
     if (row.size.width > 80) sg_pillRefWidth = row.size.width;
@@ -1285,7 +1301,7 @@ SGRDockCardRenderer SGRDockNowPlayingCard(BOOL docked, CGRect row, UIView *host,
     // The previous display link has stopped, including on an immediate reversal.
     sg_dockAnimating = NO;
     sg_docked = docked;
-    if (docked) sg_dockRow = row;
+    if (!CGRectIsEmpty(row)) sg_dockRow = row;
     if (host) sg_dockHost = host;
     return applyDock(animated);
 }
@@ -1320,9 +1336,11 @@ static void styleNowPlayingBar(UIViewController *container) {
     SGShapeGlass(glass, radius, NO);
     // A new track can change the card's size and brings its cover; the pill follows them.
     if (sg_dockAnimating) return;
-    if (!sg_docked) syncCardMetrics(glass, card ?: bar, NO);
     if (sg_docked) applyDock(NO);
-    else refreshMini();
+    else {
+        syncCardMetrics(glass, card ?: bar, NO);
+        refreshMiniContent();
+    }
 
     static dispatch_once_t once;
     dispatch_once(&once, ^{

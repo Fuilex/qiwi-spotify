@@ -21,6 +21,8 @@
 #import "Redesigned/Kit/SGRKit.h"
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 #import "Player.h"
+#import "Redesigned/Kit/SGRBridges.h"
+#import "Shared/Player/PlayerState.h"
 #import "Core/SGGlass.h"
 #import "Core/SGMotionRate.h"
 
@@ -444,6 +446,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     UIView *_coverClip;         // above overlay, clips _coverWrap identically to _sheet
     UIView *_coverWrap;         // fixed-bounds shadow host, GPU center+scale only
     UIImageView *_cover;        // single artwork image view
+    id _artworkObserver;
     UIView *_barRiderWrap;      // behind the flying cover, above the full player
     UIImageView *_barRider;     // crisp unstretched mini-player content snapshot
     UIView *_progressTrack;
@@ -484,6 +487,31 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
 @synthesize currentSheetRadius = _currentSheetRadius;
 @synthesize currentCoverRect = _currentCoverRect;
 @synthesize tornDown = _tornDown;
+
+// Upgrade the thumbnail in place if full resolution arrives during the spring.
+// Never hand a late result to a newer transition or overwrite a custom cover.
+- (void)watchTransitionArtwork {
+    __weak SGRPlayerMorph *weakSelf = self;
+    NSString *initialURI = [SGURIString(SGPlayerState().track.URI) copy];
+    _artworkObserver = [NSNotificationCenter.defaultCenter
+        addObserverForName:SGRNowPlayingArtworkDidChangeNotification object:nil
+        queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            SGRPlayerMorph *motion = weakSelf;
+            if (!motion || motion->_tornDown || !motion->_cover) return;
+            NSString *uri = SGURIString(SGPlayerState().track.URI);
+            if (!uri.length || ![uri isEqualToString:note.userInfo[@"trackURI"]]) return;
+            UIImage *image = SGRNowPlayingTransitionArtwork();
+            if (!image) return;
+            if (![initialURI isEqualToString:uri]) motion->_barRider.hidden = YES;
+            if (motion->_cover.image != image) motion->_cover.image = image;
+        }];
+}
+
+- (void)stopWatchingArtwork {
+    if (!_artworkObserver) return;
+    [NSNotificationCenter.defaultCenter removeObserver:_artworkObserver];
+    _artworkObserver = nil;
+}
 
 - (BOOL)hasCover {
     return _coverWrap != nil;
@@ -742,6 +770,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
                                                                            cornerRadius:self->_fullArtRadius].CGPath;
 
             self->_cover = [[UIImageView alloc] initWithImage:artwork];
+            [self watchTransitionArtwork];
             self->_cover.frame = self->_coverWrap.bounds;
             self->_cover.userInteractionEnabled = NO;
             self->_cover.contentMode = UIViewContentModeScaleAspectFill;
@@ -1039,6 +1068,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
 - (void)tearDownWithGlassReset:(BOOL)needsGlassReset {
     if (_tornDown) return;
     _tornDown = YES;
+    [self stopWatchingArtwork];
 
     UIView *overlay = _overlay;
     UIView *bar = _bar;
@@ -1113,6 +1143,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
 }
 
 - (void)dealloc {
+    [self stopWatchingArtwork];
     if (!_tornDown) {
         // Capture locally so dealloc never resurrects self; emergency cleanup only.
         UIView *dimView = _dimView, *sheet = _sheet, *coverClip = _coverClip, *barRiderWrap = _barRiderWrap;
