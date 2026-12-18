@@ -240,7 +240,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     CATransform3D _rest;
     float _opacity;
     CGFloat _progress, _velocity, _imageMix;
-    CFTimeInterval _last;
+    CFTimeInterval _last, _exitEnd;
     BOOL _opening, _tracking, _nativeDrag, _composited;
     NSUInteger _generation;
 }
@@ -256,11 +256,13 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     NSMutableArray *levels = [NSMutableArray arrayWithCapacity:65];
     for (NSUInteger i = 0; i <= 64; ++i) {
         double seconds = i / 120.0;
-        double z = 12.0 * seconds;
+        // The text starts as soon as the background softens. Use one
+        // continuous curve rather than waiting for the blur to finish.
+        double z = 10.8 * seconds;
         double p = 1 + ((_progress - 1) * (1 + z) + _velocity * seconds) * exp(-z);
-        CGFloat dx = sign * 31 * (1 - drawerRamp(0.20, 0.98, p));
+        CGFloat dx = sign * 27 * (1 - drawerRamp(0.06, 0.975, p));
         [positions addObject:[NSValue valueWithCATransform3D:CATransform3DTranslate(_rest, dx, 0, 0)]];
-        [levels addObject:@(_opacity * drawerRamp(0.28, 0.965, p))];
+        [levels addObject:@(_opacity * drawerRamp(0.09, 0.95, p))];
     }
     shift.values = positions;
     fade.values = levels;
@@ -327,9 +329,60 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     objc_setAssociatedObject(window, &kReturnKey, _returnFrame, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+// The native controller can leave the hierarchy in under 180 ms. For a
+// tap, keep its rendered list on the stationary backdrop until the fade
+// completes. Pans continue to use the live view and UIKit progress.
+- (void)animateTapExit {
+    UIImageView *frame = _returnFrame;
+    UICollectionView *list = _list;
+    if (!frame.window || !list.window || !_returnBlur.image || _progress < 0.94 ||
+        list.dragging || list.decelerating || list.window != frame.window) return;
+    // Embedded drawers may use a pan without a UIKit transition driver.
+    for (UIView *node = list; node; node = node.superview) {
+        for (UIGestureRecognizer *gesture in node.gestureRecognizers) {
+            if ([gesture isKindOfClass:UIPanGestureRecognizer.class] &&
+                (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged))
+                return;
+        }
+    }
+    CGRect rect = [frame convertRect:list.bounds fromView:list];
+    if (CGRectIsEmpty(rect) || CGRectGetWidth(CGRectIntersection(frame.bounds, rect)) < rect.size.width * 0.96) return;
+    UIView *rows = [list snapshotViewAfterScreenUpdates:NO];
+    if (!rows) return;
+    rows.frame = rect;
+    rows.userInteractionEnabled = NO;
+    SGDrawerSurface *wash = [[SGDrawerSurface alloc] initWithFrame:frame.bounds];
+    wash.backgroundColor = UIColor.clearColor;
+    [frame addSubview:wash];
+    [frame addSubview:rows];
+    frame.alpha = 1;
+    UIImageView *blur = _returnBlur;
+    SGDrawerVeil *veil = _returnVeil;
+    blur.alpha = _scene.alpha;
+    veil.alpha = _veil.alpha;
+    wash.alpha = _wash.alpha;
+    CGFloat distance = list.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ? 32 : -32;
+    _exitEnd = CACurrentMediaTime() + 0.34;
+    [UIView animateWithDuration:0.235 delay:0
+        options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
+        animations:^{
+            rows.transform = CGAffineTransformMakeTranslation(distance, 0);
+            rows.alpha = 0;
+        } completion:nil];
+    [UIView animateWithDuration:0.295 delay:0.045
+        options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
+        animations:^{
+            veil.alpha = 0;
+            wash.alpha = 0;
+            blur.alpha = 0;
+        } completion:nil];
+}
+
 - (void)finishReturn:(BOOL)completed {
     UIImageView *frame = _returnFrame;
     if (!frame) return;
+    NSTimeInterval remaining = MAX(0, _exitEnd - CACurrentMediaTime());
+    _exitEnd = 0;
     _returnFrame = nil;
     _returnBlur = nil;
     _returnVeil = nil;
@@ -345,7 +398,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
         return;
     }
     // Leave one commit for the presenter to draw after viewDidDisappear.
-    [UIView animateWithDuration:0.105 delay:0.018
+    [UIView animateWithDuration:0.105 delay:MAX(0.018, remaining)
         options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState |
                 UIViewAnimationOptionCurveEaseInOut
         animations:^{ frame.alpha = 0; } completion:^(BOOL finished) { remove(); }];
@@ -362,13 +415,13 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     // live system blur over a scrolling library costs a second blur pass.
     _still.alpha = (_returnFrame || (_opening && !_nativeDrag && !_hiding)) ? 1 : drawerRamp(0, 0.18, p);
     if (_returnFrame && UIAccessibilityIsReduceTransparencyEnabled()) [self finishReturn:NO];
-    if (_returnFrame) {
+    if (_returnFrame && !_exitEnd) {
         _returnFrame.alpha = 1 - drawerRamp(0.34, 0.83, p);
         _returnBlur.alpha = depth * drawerRamp(0, 1, _imageMix);
         _returnVeil.alpha = _veil.alpha;
     }
     _scene.alpha = depth * drawerRamp(0, 1, _imageMix);
-    if (!_movingList || _composited) return;
+    if (!_movingList || _composited || _exitEnd) return;
     CGFloat text = drawerRamp(0.39, 0.96, p);
     CGFloat travel = drawerRamp(0.24, 1, p);
     UICollectionView *list = _movingList;
@@ -391,7 +444,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
 }
 
 - (void)bindList {
-    if (!_link || !_list.window || _movingList == _list || _list.dragging || _list.decelerating ||
+    if (_exitEnd || !_link || !_list.window || _movingList == _list || _list.dragging || _list.decelerating ||
         _list.layer.opacity < 0.01) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -481,6 +534,8 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     // Once a pan starts, preserve the native horizontal travel through the
     // release and any cancellation. Re-enabling compensation mid-pan jumps.
     if (owner || !_link) _nativeDrag = _tracking;
+    if (open && _exitEnd) [self finishReturn:NO];
+    if (!open && !_tracking && !driver.initiallyInteractive) [self animateTapExit];
     if (_tracking) {
         __weak SGDrawerMotion *weakSelf = self;
         [driver notifyWhenInteractionChangesUsingBlock:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {

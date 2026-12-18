@@ -8,7 +8,6 @@
 #import "Shared/Navigation/TabIcons.h"
 #import "Headers/SPTEncoreIconView.h"
 #import <objc/message.h>
-#import <Accelerate/Accelerate.h>
 
 static char kBarKey, kHostKey, kDockKey, kDockContainerKey, kTravelGlyphsKey, kMiddleGlyphsKey, kTabLabelsKey, kSelectionPillKey;
 static __weak UIView *sg_stockBar;
@@ -21,8 +20,6 @@ static CGFloat sg_room, sg_glassHeight;   // see "room for the glass bar"
 @property (nonatomic) BOOL holding;
 @property (nonatomic) NSUInteger iconRetries;
 @property (nonatomic) BOOL retryPending;
-@property (nonatomic, copy) NSArray *opticsKey;
-@property (nonatomic, strong) UIImage *opticsImage;
 @end
 
 static void syncBar(UIView *stockBar);
@@ -315,121 +312,12 @@ static BOOL forwardTap(UIView *item) {
 static const CGFloat kDockSize = 48, kDockGap = 8, kDockContainerTopPad = 120;
 typedef void (^SGRDockRenderer)(SGRDockPose pose, BOOL finished);
 
-// Two open subpaths have identical topology at every keyframe. Filling
-// closes the halves at their shared seam; stroking leaves no divider there.
-static void dockHalf(CGMutablePathRef path, CGAffineTransform matrix,
-                     CGFloat w, CGFloat r, CGFloat neck) {
-    CGFloat k = 0.55228475 * r;
-    CGFloat tip = r * neck, s = sqrt(neck);
-    // The short inner segment collapses at separation. While joined it
-    // meets the other half horizontally, avoiding a V-shaped notch.
-    CGFloat x = w - 0.24 * r * s, y = tip + 0.38 * (r - tip) * s;
-    CGFloat dx = 0.16 * r * s, dy = k * (1 - neck) * (1 - 0.5 * s);
-    CGFloat a = 0.5 * s, lip = w - 0.10 * r * s;
-    CGPathMoveToPoint(path, &matrix, w, -tip);
-    CGPathAddCurveToPoint(path, &matrix, lip, -tip, x+a*dx, -y+a*dy, x, -y);
-    CGPathAddCurveToPoint(path, &matrix, x-dx, -y-dy, w-r+k, -r, w-r, -r);
-    CGPathAddLineToPoint(path, &matrix, r, -r);
-    CGPathAddCurveToPoint(path, &matrix, r-k, -r, 0, -k, 0, 0);
-    CGPathAddCurveToPoint(path, &matrix, 0, k, r-k, r, r, r);
-    CGPathAddLineToPoint(path, &matrix, w-r, r);
-    CGPathAddCurveToPoint(path, &matrix, w-r+k, r, x-dx, y+dy, x, y);
-    CGPathAddCurveToPoint(path, &matrix, x+a*dx, y-a*dy, lip, tip, w, tip);
-}
-
-// The material never changes bounds during the transition. Core Animation
-// interpolates the outline independently of layout and scrolling callbacks.
-@interface SGRDockContour : UIView
-@property (nonatomic) CGFloat expandedHeight;
-@property (nonatomic, weak) UIImageView *searchGlyph;
-@property (nonatomic) CGPoint searchSlot;
-@property (nonatomic, readonly) UIImageView *blurred;
-- (void)prepareFrom:(SGRDockPose)pose velocity:(SGRDockPose)velocity compact:(BOOL)compact duration:(double)duration;
-- (void)playAt:(CFTimeInterval)start;
-@end
-
-@implementation SGRDockContour {
-    CAShapeLayer *_clip, *_rim;
-    CAKeyframeAnimation *_path, *_searchPath;
-}
-
-- (instancetype)initWithFrame:(CGRect)frame {
-    if (!(self = [super initWithFrame:frame])) return nil;
-    self.userInteractionEnabled = NO;
-    self.accessibilityElementsHidden = YES;
-    BOOL solid = UIAccessibilityIsReduceTransparencyEnabled();
-    self.backgroundColor = [UIColor colorWithWhite:0.10 alpha:solid ? 1 : 0.40];
-    if (!solid) {
-        UIVisualEffectView *surface = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
-        surface.userInteractionEnabled = NO;
-        surface.frame = self.bounds;
-        SGShapeGlass(surface, frame.size.height * 0.5, YES);
-        [self addSubview:surface];
-    }
-    _blurred = [[UIImageView alloc] initWithFrame:self.bounds];
-    [self addSubview:_blurred];
-    _clip = [CAShapeLayer layer];
-    _clip.frame = self.bounds;
-    self.layer.mask = _clip;
-    _rim = [CAShapeLayer layer];
-    _rim.frame = self.bounds;
-    _rim.fillColor = nil;
-    _rim.strokeColor = [UIColor colorWithWhite:1 alpha:0.18].CGColor;
-    _rim.lineWidth = 1.0;
-    [self.layer addSublayer:_rim];
-    return self;
-}
-
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *hit = [super hitTest:point withEvent:event];
-    return hit == self ? nil : hit;
-}
-
-- (void)prepareFrom:(SGRDockPose)pose velocity:(SGRDockPose)velocity compact:(BOOL)compact duration:(double)duration {
-    NSUInteger count = MAX(2, (NSUInteger)ceil(duration * 120));
-    NSMutableArray *values = [NSMutableArray arrayWithCapacity:count + 1];
-    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
-    NSMutableArray *centers = [NSMutableArray arrayWithCapacity:count + 1];
-    CGFloat right = CGRectGetMaxX(self.frame), mid = CGRectGetMidY(self.frame);
-    for (NSUInteger i = 0; i <= count; i++) {
-        double tabs = SGRDockSample(pose, velocity, compact, (double)i / count).tabs;
-        SGRDockOutline o = SGRDockOutlineAt(w, self.expandedHeight, kDockSize, tabs);
-        CGPoint center = CGPointMake(SGRDockSearchX(o, right, _searchSlot.x),
-                                     mid + (_searchSlot.y - mid) * o.neck);
-        [centers addObject:[NSValue valueWithCGPoint:center]];
-        CGMutablePathRef p = CGPathCreateMutable();
-        dockHalf(p, CGAffineTransformMakeTranslation(0, h/2), o.leftWidth, o.radius, o.neck);
-        dockHalf(p, CGAffineTransformMake(-1, 0, 0, -1, w, h/2), o.rightWidth, o.radius, o.neck);
-        [values addObject:(__bridge_transfer id)p];
-    }
-    _clip.path = (__bridge CGPathRef)values.lastObject;
-    _rim.path = _clip.path;
-    _path = [CAKeyframeAnimation animationWithKeyPath:@"path"];
-    _path.values = values;
-    _path.duration = duration;
-    _path.calculationMode = kCAAnimationLinear;
-    _path.preferredFrameRateRange = SGMotionRate(self.window);
-    _searchPath = [CAKeyframeAnimation animationWithKeyPath:@"position"];
-    _searchPath.values = centers;
-    _searchPath.duration = duration;
-    _searchPath.preferredFrameRateRange = _path.preferredFrameRateRange;
-}
-
-- (void)playAt:(CFTimeInterval)start {
-    _path.beginTime = [self.layer convertTime:start fromLayer:nil];
-    [_clip addAnimation:_path forKey:@"dock.join"];
-    [_rim addAnimation:_path forKey:@"dock.join"];
-    _searchPath.beginTime = [_searchGlyph.layer convertTime:start fromLayer:nil];
-    [_searchGlyph.layer addAnimation:_searchPath forKey:@"dock.search"];
-    _searchPath = nil;
-    _path = nil;
-}
-@end
-
 @interface SGRDockTimeline : NSObject
 @property (nonatomic, readonly) SGRDockPose pose;
 @property (nonatomic, readonly) SGRDockPose velocity;
-@property (nonatomic, strong) SGRDockContour *optics;
+@property (nonatomic, weak) UIImageView *searchGlyph;
+@property (nonatomic) CGRect pill;
+@property (nonatomic) CGPoint searchSlot;
 - (void)startFrom:(SGRDockPose)pose velocity:(SGRDockPose)velocity compact:(BOOL)compact render:(SGRDockRenderer)render;
 - (void)stop;
 @end
@@ -445,15 +333,13 @@ static void dockHalf(CGMutablePathRef path, CGAffineTransform matrix,
 - (void)stop {
     [_link invalidate];
     _link = nil;
-    [_optics.searchGlyph.layer removeAnimationForKey:@"dock.search"];
-    [_optics removeFromSuperview];
-    _optics = nil;
+    [_searchGlyph.layer removeAnimationForKey:@"dock.search"];
     _render = nil;
 }
 
 - (void)tick:(CADisplayLink *)link {
     if (link != _link) return;
-    // Use the same media clock as the contour. A late tick must not leave
+    // Use the same media clock as the glyph. A late tick must not leave
     // the icons one frame behind the moving glass for the rest of the run.
     double dt = link.targetTimestamp - _previous;
     if (dt <= 0) return;
@@ -480,9 +366,30 @@ static void dockHalf(CGMutablePathRef path, CGAffineTransform matrix,
     _compact = compact;
     _render = [render copy];
     _duration = MAX(0.001, SGRDockDuration(pose, compact));
-    [_optics prepareFrom:pose velocity:velocity compact:compact duration:_duration];
+    // Retain the existing Search trajectory, independent of the material.
+    UIImageView *glyph = _searchGlyph;
+    CAKeyframeAnimation *path = nil;
+    if (glyph) {
+        NSUInteger count = MAX(2, (NSUInteger)ceil(_duration * 120));
+        NSMutableArray *centers = [NSMutableArray arrayWithCapacity:count + 1];
+        CGFloat right = CGRectGetMaxX(_pill), mid = CGRectGetMidY(_pill);
+        for (NSUInteger i = 0; i <= count; i++) {
+            double t = SGRDockSample(pose, velocity, compact, (double)i / count).tabs;
+            SGRDockOutline o = SGRDockOutlineAt(_pill.size.width, _pill.size.height, kDockSize, t);
+            CGPoint point = CGPointMake(SGRDockSearchX(o, right, _searchSlot.x),
+                                        mid + (_searchSlot.y - mid) * o.neck);
+            [centers addObject:[NSValue valueWithCGPoint:point]];
+        }
+        path = [CAKeyframeAnimation animationWithKeyPath:@"position"];
+        path.values = centers;
+        path.duration = _duration;
+        path.preferredFrameRateRange = SGMotionRate(glyph.window);
+    }
     _start = _previous = CACurrentMediaTime();
-    [_optics playAt:_start];
+    if (path) {
+        path.beginTime = [glyph.layer convertTime:_start fromLayer:nil];
+        [glyph.layer addAnimation:path forKey:@"dock.search"];
+    }
     _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
     _link.preferredFrameRateRange = SGMotionRate(sg_stockBar.window);
     [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
@@ -503,7 +410,7 @@ static SGRDockTimeline *sg_barAnimator;
     if (effect && [effect respondsToSelector:@selector(setSpacing:)]) {
         // Only the two navigation surfaces share this glass. Keep their neck
         // connected briefly after Search moves beyond the edge of the row.
-        ((void (*)(id, SEL, CGFloat))objc_msgSend)(effect, @selector(setSpacing:), (CGFloat)22);
+        ((void (*)(id, SEL, CGFloat))objc_msgSend)(effect, @selector(setSpacing:), (CGFloat)38);
     }
     if (!(self = [super initWithEffect:effect])) return nil;
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -673,7 +580,7 @@ static CGRect layoutDock(UIView *stockBar, UIView *host, UITabBar *bar, CGRect c
     CGFloat middle = CGRectGetMidY(pill);
     CGRect left = CGRectMake(CGRectGetMinX(pill), middle - kDockSize / 2, kDockSize, kDockSize);
     CGRect right = CGRectOffset(left, CGRectGetMaxX(pill) - CGRectGetMinX(pill) - kDockSize, 0);
-    // Resting frames only. SGRDockContour owns the moving material.
+    // The same native panes remain mounted throughout the transition.
     CGFloat dropletW = MIN(76, pill.size.width * 0.25), dropletH = MIN(56, pill.size.height);
     CGRect fullRight = CGRectMake(CGRectGetMaxX(pill) - dropletW, middle - dropletH / 2, dropletW, dropletH);
     CGRect fullPill = pill;
@@ -753,39 +660,6 @@ static CGRect dockRect(CGRect a, CGRect b, CGFloat t) {
     return (CGRect){dockPoint(a.origin, b.origin, t),
                     CGSizeMake(a.size.width + (b.size.width - a.size.width) * t,
                                a.size.height + (b.size.height - a.size.height) * t)};
-}
-
-// Only the secondary symbols and captions go out of focus. Make one small
-// premultiplied bitmap per transition, never a blurred snapshot of the music.
-static UIImage *softDockContents(NSArray<UIImageView *> *icons, NSArray<UILabel *> *labels, CGRect pill) {
-    if (CGRectIsEmpty(pill)) return nil;
-    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
-    format.scale = 1;
-    format.opaque = NO;
-    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:pill.size format:format];
-    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        CGContextRef cg = ctx.CGContext;
-        for (NSArray *group in @[icons, labels]) {
-            for (UIView *v in group) {
-                if (v.hidden || CGRectIsEmpty(v.bounds)) continue;
-                [v layoutIfNeeded];
-                CGContextSaveGState(cg);
-                CGContextTranslateCTM(cg, v.frame.origin.x - pill.origin.x, v.frame.origin.y - pill.origin.y);
-                [v.layer renderInContext:cg];
-                CGContextRestoreGState(cg);
-            }
-        }
-        if (CGBitmapContextGetBitsPerPixel(cg) != 32) return;
-        vImage_Buffer src = {CGBitmapContextGetData(cg), CGBitmapContextGetHeight(cg),
-                             CGBitmapContextGetWidth(cg), CGBitmapContextGetBytesPerRow(cg)};
-        if (!src.data || src.width < 5 || src.height < 5) return;
-        vImage_Buffer tmp = {0};
-        if (vImageBuffer_Init(&tmp, src.height, src.width, 32, kvImageNoFlags) != kvImageNoError) return;
-        if (vImageBoxConvolve_ARGB8888(&src, &tmp, NULL, 0, 0, 3, 5, NULL, kvImageEdgeExtend) == kvImageNoError)
-            vImageBoxConvolve_ARGB8888(&tmp, &src, NULL, 0, 0, 3, 3, NULL, kvImageEdgeExtend);
-        free(tmp.data);
-    }];
 }
 
 // Two free-moving glyph views hosted above both the system tab bar and the glass dock container so
@@ -1094,19 +968,13 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
 
     BOOL unified = willAnimate && hasRight && !CGRectIsEmpty(pillInHost) &&
         pillInHost.size.width >= 2 * MAX(kDockSize, pillInHost.size.height);
-    CGFloat pad = MAX(0, kDockSize - pillInHost.size.height) * 0.5;
-    SGRDockContour *contour = unified ? [[SGRDockContour alloc] initWithFrame:CGRectInset(pillInHost, 0, -pad)] : nil;
-    contour.expandedHeight = pillInHost.size.height;
-    contour.searchGlyph = travel[1];
-    contour.searchSlot = barCenter1;
     NSUInteger searchIndex = buttons[1].source ? [allSources indexOfObjectIdenticalTo:buttons[1].source] : NSNotFound;
     void (^prepare)(void) = ^{
         syncTravelImages();
         bar.alpha = 0;
         for (NSUInteger i = 0; i < 2; i++) {
             BOOL enabled = (i == 0 || hasRight);
-            buttons[i].hidden = !enabled || unified;
-            if (unified) place(buttons[i], i == 0 ? circle0 : circle1);
+            buttons[i].hidden = !enabled;
             buttons[i].useCustomGlyphX = NO;
             buttons[i].glyph.alpha = 0;
             travel[i].hidden = !enabled;
@@ -1125,44 +993,10 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             labelViews[i].transform = CGAffineTransformIdentity;
             labelViews[i].center = labelCenters[i].CGPointValue;
         }
-        if (contour) {
-            [host insertSubview:contour belowSubview:selPill];
-            sg_barAnimator.optics = contour;
-            // Keep both destinations tappable while the real glass panes
-            // are hidden. The temporary targets disappear with the contour.
-            if (minimized) {
-                contour.userInteractionEnabled = YES;
-                for (NSUInteger i = 0; i < 2; i++) {
-                    CGRect hit = i ? circle1InHost : circle0InHost;
-                    UIControl *target = [[UIControl alloc] initWithFrame:[contour convertRect:hit fromView:host]];
-                    [target addTarget:buttons[i] action:@selector(tapped) forControlEvents:UIControlEventTouchUpInside];
-                    [contour addSubview:target];
-                }
-            }
-            if (UIAccessibilityIsReduceTransparencyEnabled()) return;
-            // Reuse the blur made on collapse. Re-rasterizing all tab labels
-            // and running two convolutions at the start of expansion stalls it.
-            NSMutableArray *key = [NSMutableArray arrayWithObjects:
-                [NSValue valueWithCGRect:pillInHost], @(host.window.screen.scale), nil];
-            for (UIImageView *v in midViews) {
-                if (v.hidden) continue;
-                [key addObjectsFromArray:@[(id)v.image ?: NSNull.null, (id)v.tintColor ?: NSNull.null,
-                                           [NSValue valueWithCGRect:v.frame]]];
-            }
-            // The moving search label must not also appear in the fixed blur.
-            NSMutableArray<UILabel *> *blurLabels = [labelViews mutableCopy];
-            if (searchIndex < blurLabels.count) [blurLabels removeObjectAtIndex:searchIndex];
-            for (UILabel *v in blurLabels) {
-                if (v.hidden) continue;
-                [key addObjectsFromArray:@[v.text ?: @"", v.font, v.textColor,
-                                           [NSValue valueWithCGRect:v.frame]]];
-            }
-            SGRSystemTabBar *systemBar = (SGRSystemTabBar *)bar;
-            if (![systemBar.opticsKey isEqualToArray:key] || !systemBar.opticsImage) {
-                systemBar.opticsImage = softDockContents(midViews, blurLabels, pillInHost);
-                systemBar.opticsKey = key;
-            }
-            contour.blurred.image = systemBar.opticsImage;
+        if (unified) {
+            sg_barAnimator.searchGlyph = travel[1];
+            sg_barAnimator.pill = pillInHost;
+            sg_barAnimator.searchSlot = barCenter1;
         }
     };
 
@@ -1211,10 +1045,17 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             joined = outline.neck;
             search.x = SGRDockSearchX(outline, CGRectGetMaxX(pillInHost), barCenter1.x);
             search.y = dockCenter1.y + (barCenter1.y - dockCenter1.y) * joined;
-            leftInHost = pillInHost;
-            leftInHost.size.width = outline.leftWidth;
-            contour.blurred.transform = CGAffineTransformMakeTranslation(-6 * pressure, 0);
-            contour.blurred.alpha = 0.69 * (1 - fade) * (1 - SGRDockRamp(0.20, 0.76, t));
+            // Let UIGlassContainerEffect refract the real background on
+            // both sides of the join. Keep both outer edges stationary.
+            CGFloat h = 2 * outline.radius;
+            CGFloat y = CGRectGetMidY(shape0) - outline.radius;
+            CGFloat width = SGRDockPaneWidth(outline, shape0.size.width, t);
+            CGRect left = CGRectMake(CGRectGetMinX(shape0), y, width, h);
+            CGRect right = CGRectMake(CGRectGetMaxX(shape0) - outline.rightWidth, y, outline.rightWidth, h);
+            place(buttons[0], left);
+            place(buttons[1], right);
+            buttons[0].alpha = buttons[1].alpha = 1;
+            leftInHost = CGRectOffset(left, dx, dy);
         } else {
             CGRect left = dockRect(shape0, circle0, t);
             place(buttons[0], left);

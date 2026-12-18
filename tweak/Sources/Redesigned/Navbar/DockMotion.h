@@ -40,6 +40,19 @@ static inline double SGRDockSearchX(SGRDockOutline o, double right, double targe
     return center + (target - center) * o.neck;
 }
 
+// Begin overlapping before contact so that the shared glass never
+// pauses at tangency. Ease all the way to a single full-width capsule.
+static inline double SGRDockPaneWidth(SGRDockOutline o, double width, double tabs) {
+    double gap = fmax(0, width - o.rightWidth - o.leftWidth);
+    double span = fmax(1, width - o.rightWidth - 2 * o.radius);
+    double q = fmin(1, gap / span);
+    // Give the native glass several refreshes inside its merge distance.
+    // Avoid a second burst of width just as the two edges meet.
+    double approach = gap * (0.46 + 0.54 * q);
+    double overlap = 1 - SGRDockRamp(0.0, 0.153, tabs);
+    return width - approach - o.rightWidth * (1 - overlap);
+}
+
 static inline double SGRDockDuration(SGRDockPose from, bool compact) {
     double goal = compact ? 1.0 : 0.0;
     double distance = fmax(fabs(goal - from.tabs),
