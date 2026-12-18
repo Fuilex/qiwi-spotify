@@ -104,7 +104,7 @@ static void styleList(UICollectionView *list, UIView *root) {
 
 // Keep Spotify's own interactive drawer. The blur is a sibling *behind* its
 // panel, so neither the text nor the account artwork is ever blurred.
-static char kMotionKey, kSurfaceKey;
+static char kMotionKey, kSurfaceKey, kReturnKey;
 
 static UIViewController *ownerOf(UIView *view) {
     for (UIResponder *node = view; node; node = node.nextResponder)
@@ -144,10 +144,9 @@ static UIImage *drawerSource(UIViewController *owner, UIView *root, UIView *pane
     if (!isDrawerSource(screen, root)) screen = root.window.rootViewController.viewIfLoaded;
     if (!isDrawerSource(screen, root)) screen = drawerContentBehind(panel, root);
     if (!screen) return nil;
-    // A sub-point sample suffices for a defocused background. Avoid a full
-    // resolution image allocation and a forced layout during presentation.
+    // Retain a point-resolution frame for the handoff on dismissal.
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
-    format.scale = 0.5;
+    format.scale = 1;
     format.opaque = YES;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:screen.bounds.size format:format];
     __block BOOL drawn = NO;
@@ -161,7 +160,9 @@ static UIImage *drawerDefocus(UIImage *source, BOOL rtl) {
     static CIContext *context;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates:@NO}]; });
-    CIImage *input = [CIImage imageWithCGImage:source.CGImage];
+    CGFloat blurScale = source.scale * 0.5;
+    CIImage *input = [[CIImage imageWithCGImage:source.CGImage]
+        imageByApplyingTransform:CGAffineTransformMakeScale(0.5, 0.5)];
     CGRect rect = input.extent;
     CGFloat width = rect.size.width;
     // Wide blur under the leading text, finer detail near the exposed edge.
@@ -178,12 +179,12 @@ static UIImage *drawerDefocus(UIImage *source, BOOL rtl) {
     if (![blur.inputKeys containsObject:key]) return nil;
     [blur setValue:[input imageByClampingToExtent] forKey:kCIInputImageKey];
     [blur setValue:mask forKey:key];
-    [blur setValue:@(17 * source.scale) forKey:kCIInputRadiusKey];
+    [blur setValue:@(17 * blurScale) forKey:kCIInputRadiusKey];
     CIImage *output = blur.outputImage;
     if (!output) return nil;
     CGImageRef image = [context createCGImage:output fromRect:rect];
     if (!image) return nil;
-    UIImage *result = [UIImage imageWithCGImage:image scale:source.scale orientation:UIImageOrientationUp];
+    UIImage *result = [UIImage imageWithCGImage:image scale:blurScale orientation:UIImageOrientationUp];
     CGImageRelease(image);
     return result;
 }
@@ -228,6 +229,8 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
 @implementation SGDrawerMotion {
     UIVisualEffectView *_backdrop;
     UIImageView *_scene, *_still;
+    UIImageView *_returnFrame, *_returnBlur;
+    SGDrawerVeil *_returnVeil;
     SGDrawerVeil *_veil;
     SGDrawerSurface *_wash;
     UIViewPropertyAnimator *_blur;
@@ -289,8 +292,63 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
 
 - (void)dealloc {
     [_link invalidate];
+    [self finishReturn:NO];
     [_blur stopAnimation:YES];
     [_backdrop removeFromSuperview];
+}
+
+// Spotify translates the entire presentation container, including the
+// backdrop. Bridge its last few frames outside that moving hierarchy.
+- (void)prepareReturn {
+    UIWindow *window = _root.window;
+    if (_returnFrame || !window || !_still.image || UIAccessibilityIsReduceTransparencyEnabled() ||
+        UIAccessibilityIsReduceMotionEnabled()) return;
+    UIView *branch = _root;
+    while (branch.superview && branch.superview != window) branch = branch.superview;
+    if (branch.superview != window) return;
+    UIView *old = objc_getAssociatedObject(window, &kReturnKey);
+    [old removeFromSuperview];
+    _returnFrame = [[UIImageView alloc] initWithFrame:window.bounds];
+    _returnFrame.alpha = 0;
+    _returnFrame.image = _still.image;
+    _returnFrame.contentMode = UIViewContentModeScaleAspectFill;
+    _returnFrame.clipsToBounds = YES;
+    _returnFrame.userInteractionEnabled = NO;
+    _returnFrame.accessibilityElementsHidden = YES;
+    _returnBlur = [[UIImageView alloc] initWithFrame:_returnFrame.bounds];
+    _returnBlur.image = _scene.image;
+    _returnBlur.contentMode = UIViewContentModeScaleAspectFill;
+    _returnVeil = [[SGDrawerVeil alloc] initWithFrame:_returnFrame.bounds];
+    for (UIView *v in @[_returnFrame, _returnBlur, _returnVeil])
+        v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [_returnFrame addSubview:_returnBlur];
+    [_returnFrame addSubview:_returnVeil];
+    [window insertSubview:_returnFrame aboveSubview:branch];
+    objc_setAssociatedObject(window, &kReturnKey, _returnFrame, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+- (void)finishReturn:(BOOL)completed {
+    UIImageView *frame = _returnFrame;
+    if (!frame) return;
+    _returnFrame = nil;
+    _returnBlur = nil;
+    _returnVeil = nil;
+    __weak UIWindow *window = frame.window;
+    void (^remove)(void) = ^{
+        [frame removeFromSuperview];
+        UIWindow *host = window;
+        if (host && objc_getAssociatedObject(host, &kReturnKey) == frame)
+            objc_setAssociatedObject(host, &kReturnKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    };
+    if (!completed || frame.alpha < 0.01 || !window) {
+        remove();
+        return;
+    }
+    // Leave one commit for the presenter to draw after viewDidDisappear.
+    [UIView animateWithDuration:0.105 delay:0.018
+        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState |
+                UIViewAnimationOptionCurveEaseInOut
+        animations:^{ frame.alpha = 0; } completion:^(BOOL finished) { remove(); }];
 }
 
 - (void)paint {
@@ -302,7 +360,13 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     _wash.alpha = drawerRamp(0.06, 0.96, p);
     // With a captured source only blend two stationary layers. Scrubbing
     // live system blur over a scrolling library costs a second blur pass.
-    _still.alpha = (_opening && !_nativeDrag && !_hiding) ? 1 : drawerRamp(0, 0.18, p);
+    _still.alpha = (_returnFrame || (_opening && !_nativeDrag && !_hiding)) ? 1 : drawerRamp(0, 0.18, p);
+    if (_returnFrame && UIAccessibilityIsReduceTransparencyEnabled()) [self finishReturn:NO];
+    if (_returnFrame) {
+        _returnFrame.alpha = 1 - drawerRamp(0.34, 0.83, p);
+        _returnBlur.alpha = depth * drawerRamp(0, 1, _imageMix);
+        _returnVeil.alpha = _veil.alpha;
+    }
     _scene.alpha = depth * drawerRamp(0, 1, _imageMix);
     if (!_movingList || _composited) return;
     CGFloat text = drawerRamp(0.39, 0.96, p);
@@ -343,6 +407,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
 - (void)tick:(CADisplayLink *)link {
     if (link != _link) return;
     if (!_root.window || !_backdrop.superview) {
+        [self finishReturn:_hiding];
         [self stopClock];
         [self releaseList];
         return;
@@ -386,6 +451,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
         [self stopClock];
     }
     [CATransaction commit];
+    if (done) [self finishReturn:_hiding];
 }
 
 - (void)transition:(BOOL)open owner:(UIViewController *)owner {
@@ -406,6 +472,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
         }
         [self releaseList];
     }
+    if (!open && !owner.presentedViewController.isBeingPresented) [self prepareReturn];
     _opening = open;
     _hiding = !open;
     id<UIViewControllerTransitionCoordinator> driver = owner.transitionCoordinator;
@@ -424,6 +491,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
         }];
     }
     if (UIAccessibilityIsReduceMotionEnabled()) {
+        [self finishReturn:NO];
         [self stopClock];
         [self releaseList];
         _progress = open ? 1 : 0;
@@ -458,6 +526,11 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     UIView *stage = owner.transitionCoordinator.containerView;
     // The coordinator vanishes after presentation. Keep the existing host
     // while it is still an ancestor instead of sampling another backdrop.
+    if (!_backdrop) {
+        UIView *old = objc_getAssociatedObject(window, &kReturnKey);
+        [old removeFromSuperview];
+        objc_setAssociatedObject(window, &kReturnKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    }
     if (!stage && _backdrop.superview && [root isDescendantOfView:_backdrop.superview])
         stage = _backdrop.superview;
     BOOL inside = stage && stage != root && [root isDescendantOfView:stage];
@@ -468,6 +541,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     }
     if (!parent || parent == window || [parent isKindOfClass:UIScrollView.class] ||
         [parent isKindOfClass:UIVisualEffectView.class]) {
+        [self finishReturn:NO];
         [self stopClock];
         [self releaseList];
         [_blur stopAnimation:YES];
@@ -567,6 +641,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
 
 - (void)detach {
     ++_generation;
+    [self finishReturn:_hiding];
     [self stopClock];
     [self releaseList];
     [_blur stopAnimation:YES];
