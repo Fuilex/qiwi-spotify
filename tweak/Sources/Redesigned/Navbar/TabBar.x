@@ -1041,13 +1041,16 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         if (unified) {
             SGRDockOutline outline = SGRDockOutlineAt(pillInHost.size.width, pillInHost.size.height,
                 kDockSize, t, CGRectGetMaxX(pillInHost) - search.x);
-            // Let UIGlassContainerEffect refract the real background on
-            // both sides of the join. Keep both outer edges stationary.
+            // Keep the search glyph centered while its native glass
+            // reaches toward the row, then rounds back into the full pill.
             CGFloat h = 2 * outline.radius;
             CGFloat y = CGRectGetMidY(shape0) - outline.radius;
             CGFloat width = SGRDockPaneWidth(outline, shape0.size.width, t);
             CGRect left = CGRectMake(CGRectGetMinX(shape0), y, width, h);
             CGRect right = CGRectMake(CGRectGetMaxX(shape0) - outline.rightWidth, y, outline.rightWidth, h);
+            CGFloat stretch = SGRDockSearchStretch(t);
+            CGFloat inset = 0.5 * MAX(0, h - kDockSize) * stretch;
+            right = CGRectInset(right, -2.5 * stretch, inset);
             place(buttons[0], left);
             place(buttons[1], right);
             buttons[0].alpha = buttons[1].alpha = 1;

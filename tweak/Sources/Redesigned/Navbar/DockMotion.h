@@ -49,11 +49,19 @@ static inline double SGRDockPaneWidth(SGRDockOutline o, double width, double tab
     double gap = fmax(0, width - o.rightWidth - o.leftWidth);
     double span = fmax(1, width - o.rightWidth - 2 * o.radius);
     double q = fmin(1, gap / span);
-    // Give the native glass several refreshes inside its merge distance.
-    // Avoid a second burst of width just as the two edges meet.
+    // Cross the merge distance at a steady speed. Start the overlap
+    // while the approach still has velocity, then ease into the far edge.
     double approach = gap * (0.46 + 0.54 * q);
-    double overlap = 1 - SGRDockRamp(0.0, 0.153, tabs);
+    double t = fmax(0, tabs);
+    double overlap = 1 - SGRDockRamp(0, 0.76, t / (0.15 + t));
     return width - approach - o.rightWidth * (1 - overlap);
+}
+
+// Only the glass stretches. At contact Search is still nearly as tall
+// as its resting circle. Ease the shoulder out as the surfaces unite.
+// Use position rather than elapsed time so a reversal retraces the join.
+static inline double SGRDockSearchStretch(double tabs) {
+    return SGRDockRamp(0.01, 0.22, tabs) * (1 - SGRDockRamp(0.22, 0.60, tabs));
 }
 
 static inline double SGRDockDuration(SGRDockPose from, bool compact) {
