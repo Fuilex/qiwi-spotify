@@ -11,6 +11,14 @@ typedef struct {
 
 static const double kSGRDockFullDuration = 0.46;
 
+// Bound a delayed first tick and missed refreshes without stretching
+// ordinary 60/80/120 Hz timelines. Settle after app suspension.
+static inline double SGRDockFrameStep(double gap, double refresh) {
+    if (gap >= 0.25) return gap;
+    double frame = fmax(1.0 / 120, fmin(1.0 / 60, refresh));
+    return fmin(gap, 1.35 * frame);
+}
+
 static inline double SGRDockRamp(double begin, double end, double t) {
     double u = fmax(0, fmin(1, (t - begin) / (end - begin)));
     return u * u * (3 - 2 * u);

@@ -20,6 +20,10 @@ static CGFloat sg_room, sg_glassHeight;   // see "room for the glass bar"
 @property (nonatomic) BOOL holding;
 @property (nonatomic) NSUInteger iconRetries;
 @property (nonatomic) BOOL retryPending;
+@property (nonatomic, copy) NSArray<NSValue *> *measuredIconOffsets;
+@property (nonatomic) CGSize measuredPillSize;
+@property (nonatomic) BOOL measuredWithLabels;
+@property (nonatomic) UIUserInterfaceLayoutDirection measuredDirection;
 @end
 
 static void syncBar(UIView *stockBar);
@@ -335,11 +339,11 @@ typedef void (^SGRDockRenderer)(SGRDockPose pose, BOOL finished);
 
 - (void)tick:(CADisplayLink *)link {
     if (link != _link) return;
-    // Use one display clock for all panes and glyphs. A late tick must not leave
-    // the icons one frame behind the moving glass for the rest of the run.
-    double dt = link.targetTimestamp - _previous;
-    if (dt <= 0) return;
-    double t = MIN(1, (link.targetTimestamp - _start) / _duration);
+    double gap = link.targetTimestamp - _previous;
+    if (gap <= 0) return;
+    double dt = SGRDockFrameStep(gap, link.targetTimestamp - link.timestamp);
+    _start += gap - dt;
+    double t = gap >= 0.25 ? 1 : MIN(1, (link.targetTimestamp - _start) / _duration);
     SGRDockPose next = SGRDockSample(_from, _initialVelocity, _compact, t);
     if (dt > 0.001) {
         _velocity = (SGRDockPose){(next.tabs - _pose.tabs) / dt,
@@ -783,12 +787,11 @@ static CGRect barLabelRect(SGRSystemTabBar *bar, UIView *source, NSUInteger idx,
     return CGRectMake(iconCenter.x - w / 2, CGRectGetMaxY(pillInHost) - 18, w, 13);
 }
 
-// Finds the exact pixel center and size of tab `idx`'s real UIImageView inside the system UITabBar
-// by sorting UITabBar's actual rendered glyph image views left-to-right (immune to UIImage copies).
-static CGPoint barIconCenter(SGRSystemTabBar *bar, UIView *source, UIView *host, CGRect pillInHost) {
+// Read UIKit's real icon geometry only once per transition. The system
+// sometimes detaches the image views while its tab bar is transparent.
+static NSArray<NSValue *> *barIconOffsets(SGRSystemTabBar *bar, UIView *host, CGRect pill, BOOL labels) {
     NSArray<UIView *> *sources = bar.sources;
-    NSUInteger idx = source ? [sources indexOfObject:source] : NSNotFound;
-    if (idx != NSNotFound && sources.count > 0) {
+    if (sources.count) {
         NSMutableArray<UIImageView *> *icons = [NSMutableArray array];
         SGForEachView(bar, ^(UIView *v) {
             if (![v isKindOfClass:UIImageView.class]) return;
@@ -810,16 +813,28 @@ static CGPoint barIconCenter(SGRSystemTabBar *bar, UIView *source, UIView *host,
             CGFloat prevX = prev ? [bar convertPoint:CGPointMake(CGRectGetMidX(prev.bounds), 0) fromView:prev].x : -1000;
             if (fabs(x - prevX) > 12) [unique addObject:iv];
         }
-        if (unique.count == sources.count && idx < unique.count) {
-            UIImageView *match = unique[idx];
-            CGRect r = [host convertRect:match.bounds fromView:match];
-            return CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
+        if (unique.count == sources.count) {
+            NSMutableArray<NSValue *> *offsets = [NSMutableArray arrayWithCapacity:unique.count];
+            for (UIImageView *icon in unique) {
+                CGRect rect = [host convertRect:icon.bounds fromView:icon];
+                CGPoint center = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
+                if (!CGRectContainsPoint(pill, center)) break;
+                [offsets addObject:[NSValue valueWithCGPoint:CGPointMake(
+                    center.x - pill.origin.x, center.y - pill.origin.y)]];
+            }
+            if (offsets.count == sources.count) {
+                bar.measuredIconOffsets = offsets;
+                bar.measuredPillSize = pill.size;
+                bar.measuredWithLabels = labels;
+                bar.measuredDirection = bar.effectiveUserInterfaceLayoutDirection;
+            }
         }
     }
-    CGFloat slot = (idx != NSNotFound && sources.count > 0) ? ((CGFloat)idx + 0.5) / (CGFloat)sources.count : 0.5;
-    BOOL hideLabels = SGFlag(SGRKeyNavbarHideLabels, YES);
-    return CGPointMake(CGRectGetMinX(pillInHost) + CGRectGetWidth(pillInHost) * slot,
-                       CGRectGetMidY(pillInHost) - (hideLabels ? 0 : 8));
+    if (bar.measuredIconOffsets.count == sources.count &&
+        CGSizeEqualToSize(bar.measuredPillSize, pill.size) && bar.measuredWithLabels == labels &&
+        bar.measuredDirection == bar.effectiveUserInterfaceLayoutDirection)
+        return bar.measuredIconOffsets;
+    return nil;
 }
 
 // Minimizing gathers the bar into its two ends; expanding is the reverse, and both side icons physically
@@ -876,8 +891,24 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
 
     bar.transform = CGAffineTransformIdentity;
     CGRect pillInHost = pillIn(host, bar);
-    CGPoint barCenter0 = barIconCenter(bar, buttons[0].source, host, pillInHost);
-    CGPoint barCenter1 = hasRight ? barIconCenter(bar, buttons[1].source, host, pillInHost) : barCenter0;
+    NSArray<NSValue *> *offsets = barIconOffsets(bar, host, pillInHost, showLabels);
+    CGPoint (^iconCenter)(UIView *) = ^CGPoint(UIView *source) {
+        NSUInteger index = source ? [allSources indexOfObjectIdenticalTo:source] : NSNotFound;
+        if (index < offsets.count) {
+            CGPoint offset = offsets[index].CGPointValue;
+            return CGPointMake(pillInHost.origin.x + offset.x, pillInHost.origin.y + offset.y);
+        }
+        CGFloat slot = index < allSources.count ? (index + 0.5) / allSources.count : 0.5;
+        CGPoint center = CGPointMake(pillInHost.origin.x + pillInHost.size.width * slot,
+                                     CGRectGetMidY(pillInHost) - (showLabels ? 8 : 0));
+        if (showLabels && index < allSources.count) {
+            CGRect label = barLabelRect(bar, source, index, center, host, pillInHost, NULL, NULL);
+            if (CGRectContainsRect(pillInHost, label)) center.x = CGRectGetMidX(label);
+        }
+        return center;
+    };
+    CGPoint barCenter0 = iconCenter(buttons[0].source);
+    CGPoint barCenter1 = hasRight ? iconCenter(buttons[1].source) : barCenter0;
     CGRect circle0InHost = glassHost ? [host convertRect:circle0 fromView:glassHost] : circle0;
     CGRect circle1InHost = glassHost ? [host convertRect:circle1 fromView:glassHost] : circle1;
     CGPoint dockCenter0 = CGPointMake(CGRectGetMidX(circle0InHost), CGRectGetMidY(circle0InHost));
@@ -891,7 +922,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     CGRect selRect = barSelectionRect(bar, activeBarCenter, allSources.count, host, pillInHost);
     NSMutableArray<NSValue *> *midCenters = [NSMutableArray arrayWithCapacity:midSources.count];
     for (UIView *s in midSources) {
-        [midCenters addObject:[NSValue valueWithCGPoint:barIconCenter(bar, s, host, pillInHost)]];
+        [midCenters addObject:[NSValue valueWithCGPoint:iconCenter(s)]];
     }
 
     NSMutableArray<NSValue *> *labelCenters = [NSMutableArray arrayWithCapacity:allSources.count];
@@ -923,7 +954,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             UILabel *l = labelViews[i];
             if (showLabels && i < allSources.count) {
                 UIView *s = allSources[i];
-                CGPoint ic = barIconCenter(bar, s, host, pillInHost);
+                CGPoint ic = iconCenter(s);
                 UIFont *font = nil;
                 NSString *text = nil;
                 CGRect lr = barLabelRect(bar, s, i, ic, host, pillInHost, &font, &text);

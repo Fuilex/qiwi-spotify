@@ -233,7 +233,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     SGDrawerVeil *_returnVeil;
     SGDrawerSurface *_returnWash;
     UIView *_returnRows;
-    CGFloat _returnDirection;
+    CGFloat _returnDirection, _handoffStart;
     SGDrawerVeil *_veil;
     SGDrawerSurface *_wash;
     UIViewPropertyAnimator *_blur;
@@ -345,12 +345,14 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
 
 - (void)paint {
     CGFloat p = MIN(1, MAX(0, _progress));
-    CGFloat depth = drawerRamp(0, 0.69, p);
+    // Defocus the stationary presenter first. The list fades through the
+    // middle of the spring, with a short, fully opaque settling interval.
+    CGFloat depth = drawerRamp(0, 0.19, p);
     CGFloat blur = depth * drawerRamp(0, 1, _imageMix);
     CGFloat shade = drawerRamp(0, 0.95, p);
     CGFloat wash = drawerRamp(0.04, 0.98, p);
-    CGFloat text = drawerRamp(0.16, 0.94, p);
-    CGFloat travel = 28 * (1 - drawerRamp(0.08, 1, p));
+    CGFloat text = drawerRamp(0.51, 0.97, p);
+    CGFloat travel = 28 * (1 - drawerRamp(0.36, 0.985, p));
     // Keep the clean source opaque. Fading it over the translated library
     // produces two copies of the title at the start of an edge swipe.
     _still.alpha = 1;
@@ -363,6 +365,10 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
         _returnBlur.alpha = blur;
         _returnVeil.alpha = shade;
         _returnWash.alpha = wash;
+        // Only reveal the real presenter once UIKit has put it back.
+        // Match the exact spring position if UIKit dismisses late.
+        if (_detached && _handoffStart > 0)
+            _returnFrame.alpha = drawerRamp(0, _handoffStart, p);
         _returnRows.alpha = text;
         _returnRows.transform = CGAffineTransformMakeTranslation(_returnDirection * travel, 0);
         return;
@@ -421,7 +427,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     } else {
         // Filter coalesced pan events. The same integrator keeps its
         // velocity across release and cancellation, including fast swipes.
-        double omega = _tracking ? 48 : (_hiding ? 13.5 : 12);
+        double omega = _tracking ? 48 : (_hiding ? 10.4 : 10.8);
         double delta = _progress - goal, b = _velocity + omega * delta;
         double decay = exp(-omega * dt);
         _progress = goal + (delta + b * dt) * decay;
@@ -431,7 +437,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
             _velocity = 0;
         }
     }
-    if (_scene.image && !_hiding) _imageMix = reduced ? 1 : MIN(1, _imageMix + dt / 0.115);
+    if (_scene.image && !_hiding) _imageMix = reduced ? 1 : MIN(1, _imageMix + dt / 0.065);
     BOOL done = !_tracking && fabs(_progress - goal) < 0.002 && fabs(_velocity) < 0.04 &&
         (_hiding || !_scene.image || _imageMix >= 1);
     if (done) {
@@ -446,7 +452,10 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
         [self stopClock];
     }
     [CATransaction commit];
-    if (done || (_detached && _progress < 0.075)) [self finishReturn:_hiding];
+    // On cancellation hand control back to the live list as soon as the
+    // two layers coincide. Never leave a frozen copy over a scrolling list.
+    BOOL restored = !_tracking && !_hiding && _progress >= 0.985 && _velocity >= 0;
+    if (done || restored) [self finishReturn:_hiding];
 }
 
 - (void)transition:(BOOL)open owner:(UIViewController *)owner {
@@ -621,6 +630,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
 - (void)detach {
     ++_generation;
     _detached = YES;
+    _handoffStart = MIN(0.32, MAX(0, _progress));
     _tracking = NO;
     _driver = nil;
     // The native controller can disappear before our last visible frame.
