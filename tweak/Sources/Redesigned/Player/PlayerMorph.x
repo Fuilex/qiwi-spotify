@@ -628,7 +628,9 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     _coverRestRect = resolveCoverRestRect(overlay, container, &_coverExact);
 
     // Resolve album color & seed provisional color on cold first open so frame 0 is never black.
-    UIImage *artwork = SGRNowPlayingArtwork(NULL, NULL);
+    // The full-size cache can still be empty at first presentation. The
+    // mini player already has the current cover and validates the track URI.
+    UIImage *artwork = SGRNowPlayingTransitionArtwork();
     SGRArtworkField *field = SGRPlayerField();
     UIColor *domColor = dominantColorFromArtwork(artwork);
     UIColor *fieldColor = field.fieldColor;

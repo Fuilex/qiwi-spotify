@@ -28,7 +28,7 @@ static inline double SGRDockDuration(SGRDockPose from, bool compact) {
 static inline double SGRDockFocus(SGRDockPose pose) {
     double t = fmax(0, fmin(1, pose.tabs));
     double cover = SGRDockRamp(0, 1, pose.drop);
-    return pose.tabs + 4 * t * (1 - t) * (0.235 * cover - 0.026);
+    return pose.tabs + 4 * t * (1 - t) * (0.128 * cover - 0.052);
 }
 
 // Analytic damped spring. Evaluate by elapsed time, including on missed frames.
@@ -62,13 +62,12 @@ static inline SGRDockPose SGRDockSample(SGRDockPose from, SGRDockPose velocity, 
     // rest so reversing a swipe still inherits its actual velocity.
     double rowTime = time;
     if (!compact && fabs(velocity.tabs) < 0.01) {
-        double lead = 0.036;
-        rowTime -= 0.34 * lead * (1 - exp(-time / lead));
-        // Recover the lag over the slower tail, before the tab hand-off.
-        rowTime += 0.023 * SGRDockRamp(0.100, 0.235, time);
+        // A single continuous ramp avoids a second speed bump at the
+        // point where the glass shoulders join.
+        rowTime = time * (1 - 0.32 * exp(-time / 0.23));
     }
     double row = SGRDockAxis(from.tabs, velocity.tabs * rate, goal, rowTime, 0,
-                             compact ? 20.5 : 15.8, compact ? 0.82 : 0.87);
+                             compact ? 20.5 : 17.2, compact ? 0.82 : 0.83);
     double width = SGRDockAxis(from.squeeze, velocity.squeeze * rate, goal, time,
                                compact ? 0 : 0.070, compact ? 18 : 17.4, 0.86);
     double height = SGRDockAxis(from.drop, velocity.drop * rate, goal, time,

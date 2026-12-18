@@ -1,6 +1,7 @@
 #import "SGDrawerMotion.h"
 #import "Core/SGMotionRate.h"
 #import <QuartzCore/QuartzCore.h>
+#import <CoreImage/CoreImage.h>
 #import <objc/runtime.h>
 
 // White stops over opaque black preserve the low-contrast ramp on OLED themes
@@ -112,31 +113,102 @@ static UIViewController *ownerOf(UIView *view) {
     return nil;
 }
 
-// Blend the exposed material into the solid black edge of the drawer.
-// This view lives inside the backdrop, below the panel and its controls.
-@interface SGDrawerEdgeShade : UIView
-@end
-
-@implementation SGDrawerEdgeShade {
-    CGFloat _lastEdge;
-    BOOL _lastRTL;
+static BOOL isDrawerSource(UIView *view, UIView *root) {
+    UIWindow *window = root.window;
+    return window && view.window == window && view != window && view != root &&
+        !view.hidden && view.alpha > 0.01 &&
+        ![root isDescendantOfView:view] && ![view isDescendantOfView:root] &&
+        view.bounds.size.width >= window.bounds.size.width * 0.9 &&
+        view.bounds.size.height >= window.bounds.size.height * 0.85;
 }
-+ (Class)layerClass { return CAGradientLayer.class; }
 
-- (void)alignWithPanelWidth:(CGFloat)width rtl:(BOOL)rtl {
-    CGFloat total = self.bounds.size.width;
-    if (total <= 0 || width <= 0) return;
-    CGFloat edge = MAX(0.1, MIN(0.98, width / total));
-    if (edge == _lastEdge && rtl == _lastRTL) return;
-    _lastEdge = edge;
-    _lastRTL = rtl;
-    CAGradientLayer *ramp = (CAGradientLayer *)self.layer;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    ramp.startPoint = CGPointMake(rtl ? 1 : 0, 0.5);
-    ramp.endPoint = CGPointMake(rtl ? 0 : 1, 0.5);
-    ramp.locations = @[@0, @(MAX(0.01, edge - 0.10)), @(edge), @1];
-    [CATransaction commit];
+// An embedded drawer can share the root controller with the library.
+// Only sample a separate content branch behind it, never the whole window.
+static UIView *drawerContentBehind(UIView *panel, UIView *root) {
+    for (UIView *node = panel; node.superview; node = node.superview) {
+        NSArray<UIView *> *siblings = node.superview.subviews;
+        NSUInteger index = [siblings indexOfObjectIdenticalTo:node];
+        while (index != NSNotFound && index > 0) {
+            UIView *candidate = siblings[--index];
+            if (candidate.subviews.count && ![candidate isKindOfClass:UIControl.class] &&
+                ![candidate isKindOfClass:UIVisualEffectView.class] && isDrawerSource(candidate, root))
+                return candidate;
+        }
+    }
+    return nil;
+}
+
+static UIImage *drawerSource(UIViewController *owner, UIView *root, UIView *panel) {
+    UIView *screen = owner.presentingViewController.viewIfLoaded;
+    if (!isDrawerSource(screen, root))
+        screen = [owner.transitionCoordinator viewControllerForKey:UITransitionContextFromViewControllerKey].viewIfLoaded;
+    if (!isDrawerSource(screen, root)) screen = root.window.rootViewController.viewIfLoaded;
+    if (!isDrawerSource(screen, root)) screen = drawerContentBehind(panel, root);
+    if (!screen) return nil;
+    // A sub-point sample suffices for a defocused background. Avoid a full
+    // resolution image allocation and a forced layout during presentation.
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 0.5;
+    format.opaque = YES;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:screen.bounds.size format:format];
+    __block BOOL drawn = NO;
+    UIImage *result = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        drawn = [screen drawViewHierarchyInRect:(CGRect){CGPointZero,screen.bounds.size} afterScreenUpdates:NO];
+    }];
+    return drawn ? result : nil;
+}
+
+static UIImage *drawerDefocus(UIImage *source, BOOL rtl) {
+    static CIContext *context;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates:@NO}]; });
+    CIImage *input = [CIImage imageWithCGImage:source.CGImage];
+    CGRect rect = input.extent;
+    CGFloat width = rect.size.width;
+    // Wide blur under the leading text, finer detail near the exposed edge.
+    CIFilter *gradient = [CIFilter filterWithName:@"CILinearGradient" withInputParameters:@{
+        @"inputPoint0":[CIVector vectorWithX:width * (rtl ? 0.86 : 0.14) Y:0],
+        @"inputPoint1":[CIVector vectorWithX:width * (rtl ? 0.06 : 0.94) Y:0],
+        @"inputColor0":[CIColor colorWithRed:1 green:1 blue:1],
+        @"inputColor1":[CIColor colorWithRed:0.31 green:0.31 blue:0.31]
+    }];
+    CIImage *mask = [gradient.outputImage imageByCroppingToRect:rect];
+    if (!mask) return nil;
+    CIFilter *blur = [CIFilter filterWithName:@"CIMaskedVariableBlur"];
+    NSString *key = [blur.inputKeys containsObject:@"inputMask"] ? @"inputMask" : @"inputMaskImage";
+    if (![blur.inputKeys containsObject:key]) return nil;
+    [blur setValue:[input imageByClampingToExtent] forKey:kCIInputImageKey];
+    [blur setValue:mask forKey:key];
+    [blur setValue:@(17 * source.scale) forKey:kCIInputRadiusKey];
+    CIImage *output = blur.outputImage;
+    if (!output) return nil;
+    CGImageRef image = [context createCGImage:output fromRect:rect];
+    if (!image) return nil;
+    UIImage *result = [UIImage imageWithCGImage:image scale:source.scale orientation:UIImageOrientationUp];
+    CGImageRelease(image);
+    return result;
+}
+
+@interface SGDrawerVeil : UIView
+@end
+@implementation SGDrawerVeil
++ (Class)layerClass { return CAGradientLayer.class; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    CAGradientLayer *layer = (CAGradientLayer *)self.layer;
+    layer.colors = @[(__bridge id)[UIColor colorWithWhite:0 alpha:0.94].CGColor,
+                     (__bridge id)[UIColor colorWithWhite:0 alpha:0.89].CGColor,
+                     (__bridge id)[UIColor colorWithWhite:0 alpha:0.75].CGColor,
+                     (__bridge id)[UIColor colorWithWhite:0 alpha:0.83].CGColor];
+    layer.locations = @[@0, @0.38, @0.82, @1];
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    BOOL rtl = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    CAGradientLayer *layer = (CAGradientLayer *)self.layer;
+    layer.startPoint = CGPointMake(rtl ? 1 : 0, 0.5);
+    layer.endPoint = CGPointMake(rtl ? 0 : 1, 0.5);
 }
 @end
 
@@ -148,7 +220,9 @@ static UIViewController *ownerOf(UIView *view) {
 
 @implementation SGDrawerMotion {
     UIVisualEffectView *_backdrop;
-    SGDrawerEdgeShade *_edgeShade;
+    UIImageView *_scene;
+    SGDrawerVeil *_veil;
+    SGDrawerSurface *_wash;
     BOOL _entered;
     NSUInteger _generation;
 }
@@ -159,11 +233,11 @@ static UIViewController *ownerOf(UIView *view) {
 
 - (void)setDepth:(BOOL)open {
     BOOL blur = open && !UIAccessibilityIsReduceTransparencyEnabled();
-    _edgeShade.alpha = open ? 1 : 0;
+    _veil.alpha = open ? 1 : 0;
+    _wash.alpha = open ? 1 : 0;
+    _scene.alpha = blur && _scene.image ? 1 : 0;
     _backdrop.effect = blur ? [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark] : nil;
-    // Spotify already dims its presenter. Preserve enough detail for a
-    // continuous reveal when the drawer follows the finger back.
-    _backdrop.contentView.backgroundColor = [UIColor colorWithWhite:0 alpha:(open ? (blur ? 0.32 : 1) : 0)];
+    _backdrop.contentView.backgroundColor = open && !blur ? UIColor.blackColor : UIColor.clearColor;
 }
 
 - (void)transition:(BOOL)open owner:(UIViewController *)owner {
@@ -201,34 +275,63 @@ static UIViewController *ownerOf(UIView *view) {
         [_backdrop removeFromSuperview];
         return;
     }
-    CGFloat width = _list ? MIN(root.bounds.size.width, _list.bounds.size.width) : root.bounds.size.width;
-    BOOL rtl = root.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
     if (_backdrop.superview == parent) {
-        [_edgeShade alignWithPanelWidth:width rtl:rtl];
         NSArray *children = parent.subviews;
         if ([children indexOfObjectIdenticalTo:_backdrop] > [children indexOfObjectIdenticalTo:panel])
             [parent insertSubview:_backdrop belowSubview:panel];
         return;
     }
     [_backdrop removeFromSuperview];
+    UIViewController *owner = ownerOf(root);
+    BOOL opaque = UIAccessibilityIsReduceTransparencyEnabled();
+    UIImage *source = opaque ? nil : drawerSource(owner, root, panel);
     _backdrop = [[UIVisualEffectView alloc] initWithEffect:nil];
     _backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _backdrop.frame = parent.bounds;
     _backdrop.userInteractionEnabled = NO;
     _backdrop.accessibilityElementsHidden = YES;
-    _edgeShade = [[SGDrawerEdgeShade alloc] initWithFrame:_backdrop.bounds];
-    _edgeShade.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    _edgeShade.userInteractionEnabled = NO;
-    _edgeShade.opaque = NO;
-    _edgeShade.alpha = 0;
-    CAGradientLayer *ramp = (CAGradientLayer *)_edgeShade.layer;
-    id clear = (__bridge id)[UIColor colorWithWhite:0 alpha:0].CGColor;
-    ramp.colors = @[clear, clear, (__bridge id)UIColor.blackColor.CGColor,
-                    (__bridge id)[UIColor colorWithWhite:0 alpha:0.94].CGColor];
-    [_edgeShade alignWithPanelWidth:width rtl:rtl];
-    [_backdrop.contentView addSubview:_edgeShade];
+    _scene = [[UIImageView alloc] initWithFrame:_backdrop.bounds];
+    _scene.contentMode = UIViewContentModeScaleAspectFill;
+    _scene.clipsToBounds = YES;
+    _veil = [[SGDrawerVeil alloc] initWithFrame:_backdrop.bounds];
+    _wash = [[SGDrawerSurface alloc] initWithFrame:_backdrop.bounds];
+    _wash.backgroundColor = UIColor.clearColor;
+    for (UIView *layer in @[_scene, _veil, _wash]) {
+        layer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        layer.alpha = 0;
+        [_backdrop.contentView addSubview:layer];
+    }
     [parent insertSubview:_backdrop belowSubview:panel];
-    [self transition:YES owner:ownerOf(root)];
+    [self transition:YES owner:owner];
+    if (!source) return;
+    BOOL rtl = root.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    __weak typeof(self) weakSelf = self;
+    __weak UIImageView *destination = _scene;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            UIImage *processed = drawerDefocus(source, rtl);
+            if (!processed) return;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                SGDrawerMotion *motion = weakSelf;
+                UIImageView *scene = destination;
+                if (!motion || !scene || motion->_scene != scene || motion.hiding ||
+                    !motion.root.window || UIAccessibilityIsReduceTransparencyEnabled()) return;
+                scene.image = processed;
+                [UIView animateWithDuration:UIAccessibilityIsReduceMotionEnabled() ? 0 : 0.12
+                                 animations:^{ scene.alpha = 1; }];
+            });
+        }
+    });
+}
+
+- (BOOL)hasBackdrop {
+    UIView *host = _backdrop.superview;
+    if (!host) return NO;
+    // Keep the material behind the live list visible through Spotify's
+    // own drawer wrappers, without changing its presenting controller.
+    for (UIView *node = _root; node && node != host; node = node.superview)
+        clearPanel(node, _root.bounds.size.width * 0.65, 0);
+    return YES;
 }
 
 - (void)revealRows {
@@ -266,7 +369,9 @@ static UIViewController *ownerOf(UIView *view) {
     ++_generation;
     [_backdrop removeFromSuperview];
     _backdrop = nil;
-    _edgeShade = nil;
+    _scene = nil;
+    _veil = nil;
+    _wash = nil;
     for (UICollectionViewCell *cell in _list.visibleCells)
         [cell.layer removeAnimationForKey:SGEntrance];
 }
@@ -315,7 +420,10 @@ void SGDrawerAttach(UIView *root, UICollectionView *list) {
         ((UIScrollView *)root).showsVerticalScrollIndicator = NO;
     if (list) motion.list = list;
     [motion attachBackdrop];
-    installSurface(root, motion.list);
+    BOOL hasBackdrop = [motion hasBackdrop];
+    if (!hasBackdrop) installSurface(root, motion.list);
+    UIView *fallback = objc_getAssociatedObject(root, &kSurfaceKey);
+    fallback.hidden = hasBackdrop;
     if (list) {
         styleList(list, root);
         [motion revealRows];

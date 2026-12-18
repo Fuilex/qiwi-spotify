@@ -689,7 +689,7 @@ static UIImage *softDockContents(NSArray<UIImageView *> *icons, NSArray<UILabel 
 
 @implementation SGRDockLens {
     CAGradientLayer *_light;
-    CAShapeLayer *_edge;
+    CALayer *_edge;
 }
 
 - (instancetype)initFacingRight:(BOOL)right {
@@ -704,10 +704,11 @@ static UIImage *softDockContents(NSArray<UIImageView *> *icons, NSArray<UILabel 
     _light.endPoint = CGPointMake(right ? 1 : 0, 0.5);
     _light.colors = @[(id)UIColor.clearColor.CGColor, (id)UIColor.clearColor.CGColor, (id)UIColor.whiteColor.CGColor];
     _light.locations = @[@0, @0.55, @1];
-    _edge = [CAShapeLayer layer];
-    _edge.fillColor = nil;
-    _edge.strokeColor = UIColor.whiteColor.CGColor;
-    _edge.lineWidth = 1.0;
+    // Resize a retained border mask instead of rebuilding two paths per tick.
+    _edge = [CALayer layer];
+    _edge.borderColor = UIColor.whiteColor.CGColor;
+    _edge.borderWidth = 1.0;
+    _edge.cornerCurve = kCACornerCurveContinuous;
     _light.mask = _edge;
     [self.layer addSublayer:_light];
     return self;
@@ -721,8 +722,7 @@ static UIImage *softDockContents(NSArray<UIImageView *> *icons, NSArray<UILabel 
     if (intensity < 0.001) return;
     _light.frame = self.bounds;
     _edge.frame = self.bounds;
-    _edge.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 0.5, 0.5)
-                                             cornerRadius:MAX(0, radius - 0.5)].CGPath;
+    _edge.cornerRadius = radius;
 }
 @end
 

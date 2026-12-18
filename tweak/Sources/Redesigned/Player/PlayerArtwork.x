@@ -117,20 +117,32 @@ CGRect SGRPlayerArtworkAreaIn(UIView *host) {
 
 // The cover hidden for a stand-in, so the same one comes back if the list moved on meanwhile.
 static __weak UIView *sg_hiddenCover, *sg_hiddenPlate;
+static BOOL sg_holdCover;
+
+static void holdNativeCover(UIView *cover, UIView *plate) {
+    if (sg_hiddenCover != cover) {
+        sg_hiddenCover.alpha = SGRReduceMotion() && SGPlayerState().isPaused ? 0.75 : 1;
+        sg_hiddenCover = cover;
+    }
+    if (sg_hiddenPlate != plate) {
+        sg_hiddenPlate.alpha = 1;
+        sg_hiddenPlate = plate;
+    }
+    if (cover.alpha != 0) cover.alpha = 0;
+    if (plate.alpha != 0) plate.alpha = 0;
+}
 
 void SGRPlayerSetCoverHidden(BOOL hidden) {
-    sg_hiddenCover.alpha = SGRReduceMotion() && SGPlayerState().isPaused ? 0.75 : 1;
-    sg_hiddenPlate.alpha = 1;
-    sg_hiddenCover = sg_hiddenPlate = nil;
-    if (!hidden) return;
+    // Remember the request even if Spotify hasn't laid out its cover cell yet.
+    sg_holdCover = hidden;
+    if (!hidden) {
+        holdNativeCover(nil, nil);
+        return;
+    }
     UIView *tilt = showingTilt();
+    if (!tilt) return;
     UIView *cover = coverIn(tilt);
-    if (!cover) return;
-    UIView *plate = SGRShadowPlateIn(tilt, &kPlateKey);
-    cover.alpha = 0;
-    plate.alpha = 0;
-    sg_hiddenCover = cover;
-    sg_hiddenPlate = plate;
+    if (cover) holdNativeCover(cover, SGRShadowPlateIn(tilt, &kPlateKey));
 }
 
 #pragma mark - the paused shrink
@@ -251,6 +263,13 @@ static void watchHold(UIView *tilt) {
 }
 
 %hook _TtC35CreativeWorkCommons_CoverArtTiltKit16CoverArtTiltView
+- (void)didMoveToWindow {
+    %orig;
+    UIView *tilt = (UIView *)self;
+    if (sg_holdCover && tilt.window && [sg_tilts containsObject:tilt] && showingTilt() == tilt)
+        [UIView performWithoutAnimation:^{ SGRPlayerSetCoverHidden(YES); }];
+}
+
 - (void)layoutSubviews {
     UIView *tilt = (UIView *)self;
     BOOL player = inCoverCell(tilt);
@@ -280,6 +299,8 @@ static void watchHold(UIView *tilt) {
     plate.center = cover.center;
     // The same value an animation in flight is heading to, so a layout pass never cuts one short.
     scaleCover(tilt, currentScale());
+    if (sg_holdCover && tilt.window && showingTilt() == tilt)
+        [UIView performWithoutAnimation:^{ holdNativeCover(cover, plate); }];
 
     static dispatch_once_t once;
     dispatch_once(&once, ^{ SGLog(@"redesign player: cover %@ rounded %.0f with a shadow plate, scale %.2f", NSStringFromClass(cover.class), SGRRadiusArtwork, currentScale()); });

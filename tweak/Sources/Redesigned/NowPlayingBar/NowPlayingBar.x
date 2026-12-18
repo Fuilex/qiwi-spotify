@@ -54,8 +54,16 @@ CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) {
 
 CGRect SGRNowPlayingArtworkFrameIn(UIView *host) {
     UIView *artwork = sg_cardArtwork;
-    if (!artwork.window || !host) return CGRectNull;
-    return [host convertRect:artwork.bounds fromView:artwork];
+    if (!host) return CGRectNull;
+    if (artwork.window && !CGRectIsEmpty(artwork.bounds))
+        return [host convertRect:artwork.bounds fromView:artwork];
+    // On cold presentation Spotify can detach the thumbnail before it
+    // hands over the transition. Reuse the last measured card geometry.
+    CGRect card = SGRNowPlayingCardFrameIn(host, NULL);
+    if (CGRectIsNull(card) || CGRectIsEmpty(card)) return CGRectNull;
+    CGFloat side = MIN(sg_cardCoverSide, card.size.height);
+    CGFloat y = sg_cardCoverY < 0 ? (card.size.height - side) / 2 : sg_cardCoverY;
+    return CGRectMake(card.origin.x + sg_cardCoverX, card.origin.y + y, side, side);
 }
 
 static UIImage *sg_cachedBarContentSnap;
@@ -752,6 +760,8 @@ static SGRMiniPlayer *miniPlayer(void) {
 
 // The cover the card shows, which Spotify loads a moment after a new track: read off the card on each of its layout passes.
 static UIImage *cardCover(void) {
+    if ([sg_cardArtwork isKindOfClass:UIImageView.class] && ((UIImageView *)sg_cardArtwork).image)
+        return ((UIImageView *)sg_cardArtwork).image;
     __block UIImage *image = nil;
     SGForEachView(sg_cardArtwork, ^(UIView *v) {
         if (!image && [v isKindOfClass:UIImageView.class]) image = ((UIImageView *)v).image;
@@ -759,14 +769,24 @@ static UIImage *cardCover(void) {
     return image;
 }
 
-static UIImage *currentCover(void) {
+static NSString *sg_thumbnailURI;
+static UIImage *sg_thumbnail;
+
+UIImage *SGRNowPlayingTransitionArtwork(void) {
     SPTPlayerState *state = SGPlayerState();
     UIImage *custom = customCardCover();
     if (custom) return custom;
     NSString *artworkTrack = nil;
     UIImage *artwork = SGRNowPlayingArtwork(&artworkTrack, NULL);
-    if (artwork && [artworkTrack isEqualToString:SGURIString(state.track.URI)]) return artwork;
-    return cardCover();
+    NSString *uri = SGURIString(state.track.URI);
+    if (![uri isEqualToString:sg_thumbnailURI]) {
+        sg_thumbnail = nil;
+        sg_thumbnailURI = [uri copy];
+    }
+    if (artwork && [artworkTrack isEqualToString:uri]) return artwork;
+    UIImage *thumb = cardCover();
+    if (thumb && uri.length) sg_thumbnail = thumb;
+    return thumb ?: sg_thumbnail;
 }
 
 static BOOL hasTrack(void) {
@@ -815,7 +835,7 @@ static void refreshMini(void) {
         if ([edit[@"title"] isKindOfClass:NSString.class] && ((NSString *)edit[@"title"]).length) title = edit[@"title"];
         if ([edit[@"artist"] isKindOfClass:NSString.class] && ((NSString *)edit[@"artist"]).length) artist = edit[@"artist"];
     }
-    [mini showTitle:title artist:artist cover:currentCover() paused:state.isPaused];
+    [mini showTitle:title artist:artist cover:SGRNowPlayingTransitionArtwork() paused:state.isPaused];
 }
 
 static void togglePlayback(void) {
@@ -1250,7 +1270,8 @@ static SGRDockCardRenderer applyDock(BOOL animated) {
         x += 3.5 * pressure;
         CGFloat y = CGRectGetMidY(card) + (CGRectGetMidY(pill) - CGRectGetMidY(card)) * drop;
         placeMini(mini, CGRectMake(x - w * 0.5, y - h * 0.5, w, h));
-        [mini layoutIfNeeded];
+        // Bounds changes schedule layout before commit. Let UIKit coalesce it
+        // with the two live glass panes instead of flushing inside the tick.
         CGFloat alpha = MAX(0, MIN(1, 1.0 - squeeze * 1.7));
         alpha = alpha * alpha * (3 - 2 * alpha);
         CGFloat scale = 0.76 + 0.24 * alpha;
@@ -1298,8 +1319,9 @@ static void styleNowPlayingBar(UIViewController *container) {
     glass.frame = frame;
     SGShapeGlass(glass, radius, NO);
     // A new track can change the card's size and brings its cover; the pill follows them.
-    if (!sg_docked && !sg_dockAnimating) syncCardMetrics(glass, card ?: bar, NO);
-    if (sg_docked && !sg_dockAnimating) applyDock(NO);
+    if (sg_dockAnimating) return;
+    if (!sg_docked) syncCardMetrics(glass, card ?: bar, NO);
+    if (sg_docked) applyDock(NO);
     else refreshMini();
 
     static dispatch_once_t once;
