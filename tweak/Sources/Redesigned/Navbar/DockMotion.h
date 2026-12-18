@@ -16,28 +16,23 @@ static inline double SGRDockRamp(double begin, double end, double t) {
     return u * u * (3 - 2 * u);
 }
 
-// The right end remains anchored to Search. Shrink the gap to zero before
-// opening the shared neck. Both halves have the same radius and tangent.
+// Search travels with the full row spring. The glass waist closes later
+// and must never accelerate the glyph or its label.
 typedef struct {
-    double radius, leftWidth, rightWidth, neck;
+    double radius, leftWidth, rightWidth;
 } SGRDockOutline;
 
-static inline SGRDockOutline SGRDockOutlineAt(double width, double height, double compactHeight, double tabs) {
+static inline SGRDockOutline SGRDockOutlineAt(double width, double height, double compactHeight,
+                                               double tabs, double searchInset) {
     double t = fmax(0, fmin(1, tabs));
     t /= 0.58 + 0.42 * t;
     double join = 0.18;
     double h = fmin(width * 0.5, height + (compactHeight - height) * t - 5.0 * t * (1 - t));
-    double right = h + fmax(0, fmin(width * 0.25, 76) - height) * (1 - t);
+    double right = fmax(h, fmin(0.44 * width, 2 * searchInset));
     right = fmin(width - h, right);
     double q = fmax(0, (t - join) / (1 - join));
     double gap = (width - right - h) * q * sqrt(q) * (1.0 + 0.58 * (1 - q));
-    return (SGRDockOutline){h * 0.5, width - right - gap, right, 1 - SGRDockRamp(0, join, t)};
-}
-
-// Stay in the middle of the right capsule until the two panes touch.
-static inline double SGRDockSearchX(SGRDockOutline o, double right, double target) {
-    double center = right - o.rightWidth * 0.5;
-    return center + (target - center) * o.neck;
+    return (SGRDockOutline){h * 0.5, width - right - gap, right};
 }
 
 // Begin overlapping before contact so that the shared glass never

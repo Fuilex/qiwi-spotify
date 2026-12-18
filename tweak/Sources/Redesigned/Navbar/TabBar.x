@@ -315,9 +315,6 @@ typedef void (^SGRDockRenderer)(SGRDockPose pose, BOOL finished);
 @interface SGRDockTimeline : NSObject
 @property (nonatomic, readonly) SGRDockPose pose;
 @property (nonatomic, readonly) SGRDockPose velocity;
-@property (nonatomic, weak) UIImageView *searchGlyph;
-@property (nonatomic) CGRect pill;
-@property (nonatomic) CGPoint searchSlot;
 - (void)startFrom:(SGRDockPose)pose velocity:(SGRDockPose)velocity compact:(BOOL)compact render:(SGRDockRenderer)render;
 - (void)stop;
 @end
@@ -333,13 +330,12 @@ typedef void (^SGRDockRenderer)(SGRDockPose pose, BOOL finished);
 - (void)stop {
     [_link invalidate];
     _link = nil;
-    [_searchGlyph.layer removeAnimationForKey:@"dock.search"];
     _render = nil;
 }
 
 - (void)tick:(CADisplayLink *)link {
     if (link != _link) return;
-    // Use the same media clock as the glyph. A late tick must not leave
+    // Use one display clock for all panes and glyphs. A late tick must not leave
     // the icons one frame behind the moving glass for the rest of the run.
     double dt = link.targetTimestamp - _previous;
     if (dt <= 0) return;
@@ -366,30 +362,7 @@ typedef void (^SGRDockRenderer)(SGRDockPose pose, BOOL finished);
     _compact = compact;
     _render = [render copy];
     _duration = MAX(0.001, SGRDockDuration(pose, compact));
-    // Retain the existing Search trajectory, independent of the material.
-    UIImageView *glyph = _searchGlyph;
-    CAKeyframeAnimation *path = nil;
-    if (glyph) {
-        NSUInteger count = MAX(2, (NSUInteger)ceil(_duration * 120));
-        NSMutableArray *centers = [NSMutableArray arrayWithCapacity:count + 1];
-        CGFloat right = CGRectGetMaxX(_pill), mid = CGRectGetMidY(_pill);
-        for (NSUInteger i = 0; i <= count; i++) {
-            double t = SGRDockSample(pose, velocity, compact, (double)i / count).tabs;
-            SGRDockOutline o = SGRDockOutlineAt(_pill.size.width, _pill.size.height, kDockSize, t);
-            CGPoint point = CGPointMake(SGRDockSearchX(o, right, _searchSlot.x),
-                                        mid + (_searchSlot.y - mid) * o.neck);
-            [centers addObject:[NSValue valueWithCGPoint:point]];
-        }
-        path = [CAKeyframeAnimation animationWithKeyPath:@"position"];
-        path.values = centers;
-        path.duration = _duration;
-        path.preferredFrameRateRange = SGMotionRate(glyph.window);
-    }
     _start = _previous = CACurrentMediaTime();
-    if (path) {
-        path.beginTime = [glyph.layer convertTime:_start fromLayer:nil];
-        [glyph.layer addAnimation:path forKey:@"dock.search"];
-    }
     _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
     _link.preferredFrameRateRange = SGMotionRate(sg_stockBar.window);
     [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
@@ -993,11 +966,6 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             labelViews[i].transform = CGAffineTransformIdentity;
             labelViews[i].center = labelCenters[i].CGPointValue;
         }
-        if (unified) {
-            sg_barAnimator.searchGlyph = travel[1];
-            sg_barAnimator.pill = pillInHost;
-            sg_barAnimator.searchSlot = barCenter1;
-        }
     };
 
     void (^settle)(void) = ^{
@@ -1038,13 +1006,10 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         CGFloat dy = circle0InHost.origin.y - circle0.origin.y;
 
         CGRect leftInHost;
-        CGFloat joined = 1 - peel;
-        CGPoint search = dockPoint(barCenter1, dockCenter1, peel);
+        CGPoint search = dockPoint(barCenter1, dockCenter1, bounded);
         if (unified) {
-            SGRDockOutline outline = SGRDockOutlineAt(pillInHost.size.width, pillInHost.size.height, kDockSize, t);
-            joined = outline.neck;
-            search.x = SGRDockSearchX(outline, CGRectGetMaxX(pillInHost), barCenter1.x);
-            search.y = dockCenter1.y + (barCenter1.y - dockCenter1.y) * joined;
+            SGRDockOutline outline = SGRDockOutlineAt(pillInHost.size.width, pillInHost.size.height,
+                kDockSize, t, CGRectGetMaxX(pillInHost) - search.x);
             // Let UIGlassContainerEffect refract the real background on
             // both sides of the join. Keep both outer edges stationary.
             CGFloat h = 2 * outline.radius;
@@ -1068,17 +1033,17 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         }
         if (hasRight) {
             travel[1].center = search;
-            travel[1].transform = CGAffineTransformMakeScale(1 + 0.065 * pressure, 1 - 0.035 * pressure);
+            travel[1].transform = CGAffineTransformIdentity;
         }
         CGFloat follow = SGRDockFocus(pose);
         CGPoint active = dockPoint(barCenter0, dockCenter0, follow);
         active.x = MIN(active.x, CGRectGetMaxX(leftInHost) - MIN(20, leftInHost.size.width * 0.5));
         travel[0].center = active;
         travel[0].transform = CGAffineTransformMakeScale(1 + 0.055 * pressure, 1 + 0.025 * pressure);
-        CGRect selection = dockRect(selRect, activeCircleInHost, rightActive ? 1 - joined : follow);
+        CGRect selection = dockRect(selRect, activeCircleInHost, rightActive ? bounded : follow);
         place(selPill, selection);
         selPill.layer.cornerRadius = MIN(selection.size.width, selection.size.height) * 0.5;
-        selPill.alpha = rightActive && unified ? joined : 1 - SGRDockRamp(0, 0.48, t);
+        selPill.alpha = 1 - SGRDockRamp(0, 0.48, t);
         for (NSUInteger i = 0; i < midCenters.count; i++) {
             UIImageView *glyph = midViews[i];
             CGPoint center = midCenters[i].CGPointValue;
@@ -1090,7 +1055,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             CGPoint center = labelCenters[i].CGPointValue;
             BOOL isSearch = unified && i == searchIndex;
             label.center = CGPointMake(isSearch ? search.x : center.x - 6 * pressure, center.y);
-            label.alpha = isSearch ? joined : labelFade;
+            label.alpha = labelFade;
         }
         [host updateFadeForDrop:pose.drop];
         if (renderCard) renderCard(pose.squeeze, pose.drop, finished);

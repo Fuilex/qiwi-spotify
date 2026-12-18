@@ -231,6 +231,9 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     UIImageView *_scene, *_still;
     UIImageView *_returnFrame, *_returnBlur;
     SGDrawerVeil *_returnVeil;
+    SGDrawerSurface *_returnWash;
+    UIView *_returnRows;
+    CGFloat _returnDirection;
     SGDrawerVeil *_veil;
     SGDrawerSurface *_wash;
     UIViewPropertyAnimator *_blur;
@@ -239,44 +242,13 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     __weak UICollectionView *_movingList;
     CATransform3D _rest;
     float _opacity;
-    CGFloat _progress, _velocity, _imageMix;
-    CFTimeInterval _last, _exitEnd;
-    BOOL _opening, _tracking, _nativeDrag, _composited;
+    CGFloat _progress, _velocity, _imageMix, _dragStart;
+    CFTimeInterval _last;
+    BOOL _opening, _tracking, _detached;
     NSUInteger _generation;
 }
 
-// Render the short tap entrance on the compositor. Native scrolling and
-// artwork decoding must not stall the text while the backdrop is warming up.
-- (void)startEntrance {
-    if (!_opening || _nativeDrag || _progress > 0.25 || !_movingList) return;
-    CGFloat sign = _movingList.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ? 1 : -1;
-    CAKeyframeAnimation *shift = [CAKeyframeAnimation animationWithKeyPath:@"sublayerTransform"];
-    CAKeyframeAnimation *fade = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
-    NSMutableArray *positions = [NSMutableArray arrayWithCapacity:65];
-    NSMutableArray *levels = [NSMutableArray arrayWithCapacity:65];
-    for (NSUInteger i = 0; i <= 64; ++i) {
-        double seconds = i / 120.0;
-        // The text starts as soon as the background softens. Use one
-        // continuous curve rather than waiting for the blur to finish.
-        double z = 10.8 * seconds;
-        double p = 1 + ((_progress - 1) * (1 + z) + _velocity * seconds) * exp(-z);
-        CGFloat dx = sign * 27 * (1 - drawerRamp(0.06, 0.975, p));
-        [positions addObject:[NSValue valueWithCATransform3D:CATransform3DTranslate(_rest, dx, 0, 0)]];
-        [levels addObject:@(_opacity * drawerRamp(0.09, 0.95, p))];
-    }
-    shift.values = positions;
-    fade.values = levels;
-    CAAnimationGroup *entry = [CAAnimationGroup animation];
-    entry.duration = shift.duration = fade.duration = 64.0 / 120.0;
-    entry.animations = @[shift, fade];
-    entry.preferredFrameRateRange = SGMotionRate(_movingList.window);
-    [_movingList.layer addAnimation:entry forKey:@"qiwi.drawer.entrance"];
-    _composited = YES;
-}
-
 - (void)releaseList {
-    _composited = NO;
-    [_movingList.layer removeAnimationForKey:@"qiwi.drawer.entrance"];
     if (_movingList) {
         _movingList.layer.sublayerTransform = _rest;
         _movingList.layer.opacity = _opacity;
@@ -299,90 +271,57 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     [_backdrop removeFromSuperview];
 }
 
-// Spotify translates the entire presentation container, including the
-// backdrop. Bridge its last few frames outside that moving hierarchy.
+// The presenter translates a full screen on dismissal. Hold the current
+// list and background in one window coordinate system for taps and pans.
+// It never receives touches; the system still drives/cancels the gesture.
 - (void)prepareReturn {
     UIWindow *window = _root.window;
-    if (_returnFrame || !window || !_still.image || UIAccessibilityIsReduceTransparencyEnabled() ||
-        UIAccessibilityIsReduceMotionEnabled()) return;
+    UICollectionView *list = _list;
+    if (_returnFrame || !window || list.window != window || !_still.image ||
+        UIAccessibilityIsReduceTransparencyEnabled() || UIAccessibilityIsReduceMotionEnabled()) return;
     UIView *branch = _root;
     while (branch.superview && branch.superview != window) branch = branch.superview;
-    if (branch.superview != window) return;
+    if (branch.superview != window || CGRectIsEmpty(list.bounds)) return;
+    CGRect rect = [window convertRect:list.bounds fromView:list];
+    BOOL rtl = list.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    // The model layer may already be at its offscreen destination.
+    rect.origin.x = rtl ? window.bounds.size.width - rect.size.width : 0;
+    [self releaseList];
+    UIView *rows = [list snapshotViewAfterScreenUpdates:NO];
+    if (!rows) return;
+    _returnRows = rows;
+    _returnRows.frame = rect;
+    _returnDirection = rtl ? 1 : -1;
     UIView *old = objc_getAssociatedObject(window, &kReturnKey);
     [old removeFromSuperview];
     _returnFrame = [[UIImageView alloc] initWithFrame:window.bounds];
-    _returnFrame.alpha = 0;
     _returnFrame.image = _still.image;
     _returnFrame.contentMode = UIViewContentModeScaleAspectFill;
     _returnFrame.clipsToBounds = YES;
     _returnFrame.userInteractionEnabled = NO;
     _returnFrame.accessibilityElementsHidden = YES;
+    _returnFrame.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _returnBlur = [[UIImageView alloc] initWithFrame:_returnFrame.bounds];
     _returnBlur.image = _scene.image;
     _returnBlur.contentMode = UIViewContentModeScaleAspectFill;
     _returnVeil = [[SGDrawerVeil alloc] initWithFrame:_returnFrame.bounds];
-    for (UIView *v in @[_returnFrame, _returnBlur, _returnVeil])
-        v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [_returnFrame addSubview:_returnBlur];
-    [_returnFrame addSubview:_returnVeil];
+    _returnWash = [[SGDrawerSurface alloc] initWithFrame:_returnFrame.bounds];
+    _returnWash.backgroundColor = UIColor.clearColor;
+    for (UIView *v in @[_returnBlur, _returnVeil, _returnWash]) {
+        v.autoresizingMask = _returnFrame.autoresizingMask;
+        [_returnFrame addSubview:v];
+    }
+    [_returnFrame addSubview:rows];
     [window insertSubview:_returnFrame aboveSubview:branch];
     objc_setAssociatedObject(window, &kReturnKey, _returnFrame, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-// The native controller can leave the hierarchy in under 180 ms. For a
-// tap, keep its rendered list on the stationary backdrop until the fade
-// completes. Pans continue to use the live view and UIKit progress.
-- (void)animateTapExit {
-    UIImageView *frame = _returnFrame;
-    UICollectionView *list = _list;
-    if (!frame.window || !list.window || !_returnBlur.image || _progress < 0.94 ||
-        list.dragging || list.decelerating || list.window != frame.window) return;
-    // Embedded drawers may use a pan without a UIKit transition driver.
-    for (UIView *node = list; node; node = node.superview) {
-        for (UIGestureRecognizer *gesture in node.gestureRecognizers) {
-            if ([gesture isKindOfClass:UIPanGestureRecognizer.class] &&
-                (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged))
-                return;
-        }
-    }
-    CGRect rect = [frame convertRect:list.bounds fromView:list];
-    if (CGRectIsEmpty(rect) || CGRectGetWidth(CGRectIntersection(frame.bounds, rect)) < rect.size.width * 0.96) return;
-    UIView *rows = [list snapshotViewAfterScreenUpdates:NO];
-    if (!rows) return;
-    rows.frame = rect;
-    rows.userInteractionEnabled = NO;
-    SGDrawerSurface *wash = [[SGDrawerSurface alloc] initWithFrame:frame.bounds];
-    wash.backgroundColor = UIColor.clearColor;
-    [frame addSubview:wash];
-    [frame addSubview:rows];
-    frame.alpha = 1;
-    UIImageView *blur = _returnBlur;
-    SGDrawerVeil *veil = _returnVeil;
-    blur.alpha = _scene.alpha;
-    veil.alpha = _veil.alpha;
-    wash.alpha = _wash.alpha;
-    CGFloat distance = list.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ? 32 : -32;
-    _exitEnd = CACurrentMediaTime() + 0.34;
-    [UIView animateWithDuration:0.235 delay:0
-        options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
-        animations:^{
-            rows.transform = CGAffineTransformMakeTranslation(distance, 0);
-            rows.alpha = 0;
-        } completion:nil];
-    [UIView animateWithDuration:0.295 delay:0.045
-        options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
-        animations:^{
-            veil.alpha = 0;
-            wash.alpha = 0;
-            blur.alpha = 0;
-        } completion:nil];
+    [self paint];
 }
 
 - (void)finishReturn:(BOOL)completed {
     UIImageView *frame = _returnFrame;
     if (!frame) return;
-    NSTimeInterval remaining = MAX(0, _exitEnd - CACurrentMediaTime());
-    _exitEnd = 0;
+    _returnRows = nil;
+    _returnWash = nil;
     _returnFrame = nil;
     _returnBlur = nil;
     _returnVeil = nil;
@@ -398,7 +337,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
         return;
     }
     // Leave one commit for the presenter to draw after viewDidDisappear.
-    [UIView animateWithDuration:0.105 delay:MAX(0.018, remaining)
+    [UIView animateWithDuration:0.105 delay:0.018
         options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState |
                 UIViewAnimationOptionCurveEaseInOut
         animations:^{ frame.alpha = 0; } completion:^(BOOL finished) { remove(); }];
@@ -406,45 +345,37 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
 
 - (void)paint {
     CGFloat p = MIN(1, MAX(0, _progress));
-    CGFloat depth = drawerRamp(0, 0.62, p);
+    CGFloat depth = drawerRamp(0, 0.69, p);
+    CGFloat blur = depth * drawerRamp(0, 1, _imageMix);
+    CGFloat shade = drawerRamp(0, 0.95, p);
+    CGFloat wash = drawerRamp(0.04, 0.98, p);
+    CGFloat text = drawerRamp(0.16, 0.94, p);
+    CGFloat travel = 28 * (1 - drawerRamp(0.08, 1, p));
+    // Keep the clean source opaque. Fading it over the translated library
+    // produces two copies of the title at the start of an edge swipe.
+    _still.alpha = 1;
     if (_blur && fabs(_blur.fractionComplete - depth) > 0.00001)
         _blur.fractionComplete = depth;
-    _veil.alpha = drawerRamp(0, 0.91, p);
-    _wash.alpha = drawerRamp(0.06, 0.96, p);
-    // With a captured source only blend two stationary layers. Scrubbing
-    // live system blur over a scrolling library costs a second blur pass.
-    _still.alpha = (_returnFrame || (_opening && !_nativeDrag && !_hiding)) ? 1 : drawerRamp(0, 0.18, p);
-    if (_returnFrame && UIAccessibilityIsReduceTransparencyEnabled()) [self finishReturn:NO];
-    if (_returnFrame && !_exitEnd) {
-        _returnFrame.alpha = 1 - drawerRamp(0.34, 0.83, p);
-        _returnBlur.alpha = depth * drawerRamp(0, 1, _imageMix);
-        _returnVeil.alpha = _veil.alpha;
+    _scene.alpha = blur;
+    _veil.alpha = shade;
+    _wash.alpha = wash;
+    if (_returnFrame) {
+        _returnBlur.alpha = blur;
+        _returnVeil.alpha = shade;
+        _returnWash.alpha = wash;
+        _returnRows.alpha = text;
+        _returnRows.transform = CGAffineTransformMakeTranslation(_returnDirection * travel, 0);
+        return;
     }
-    _scene.alpha = depth * drawerRamp(0, 1, _imageMix);
-    if (!_movingList || _composited || _exitEnd) return;
-    CGFloat text = drawerRamp(0.39, 0.96, p);
-    CGFloat travel = drawerRamp(0.24, 1, p);
     UICollectionView *list = _movingList;
+    if (!list) return;
     BOOL rtl = list.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
-    CGFloat dx = (rtl ? 1 : -1) * 34 * (1 - travel);
-    // Cancel the long presentation slide without changing the scroll view's
-    // frame, content offset, gesture recognizers or Spotify's transition.
-    CALayer *layer = list.layer.presentationLayer;
-    CALayer *window = list.window.layer.presentationLayer;
-    if (layer && window && text > 0 && !_nativeDrag) {
-        CGFloat x = [layer convertPoint:layer.bounds.origin toLayer:window].x;
-        CGFloat base = rtl ? window.bounds.size.width - list.bounds.size.width : 0;
-        CGFloat shift = rtl ? MAX(0, x - base) : MIN(0, x - base);
-        // Fade compensation near rest to preserve Spotify's own inset.
-        if (isfinite(shift) && fabs(shift) < window.bounds.size.width)
-            dx -= shift * (1 - drawerRamp(0.83, 1, p));
-    }
-    list.layer.sublayerTransform = CATransform3DTranslate(_rest, dx, 0, 0);
+    list.layer.sublayerTransform = CATransform3DTranslate(_rest, rtl ? travel : -travel, 0, 0);
     list.layer.opacity = _opacity * text;
 }
 
 - (void)bindList {
-    if (_exitEnd || !_link || !_list.window || _movingList == _list || _list.dragging || _list.decelerating ||
+    if (_returnFrame || !_link || !_list.window || _movingList == _list || _list.dragging || _list.decelerating ||
         _list.layer.opacity < 0.01) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -452,14 +383,17 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     _movingList = _list;
     _rest = _list.layer.sublayerTransform;
     _opacity = _list.layer.opacity;
-    [self startEntrance];
     [self paint];
     [CATransaction commit];
 }
 
 - (void)tick:(CADisplayLink *)link {
     if (link != _link) return;
-    if (!_root.window || !_backdrop.superview) {
+    if (_returnFrame && !_returnFrame.window) {
+        // A new drawer took over this window before the old close finished.
+        [self finishReturn:NO];
+    }
+    if (!_returnFrame.window && (!_root.window || !_backdrop.superview)) {
         [self finishReturn:_hiding];
         [self stopClock];
         [self releaseList];
@@ -475,19 +409,27 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
         if (driver && driver.isCancelled) _hiding = _opening;
     }
     CGFloat goal = _hiding ? 0 : 1;
+    if (_tracking && !reduced) {
+        CGFloat drag = MIN(1, MAX(0, driver.percentComplete));
+        // A reversal can start part-way through the preceding spring.
+        // Never jump back to an endpoint on the first gesture sample.
+        goal = _dragStart + ((_opening ? 1 : 0) - _dragStart) * drag;
+    }
     if (reduced) {
         _progress = goal;
         _velocity = 0;
-    } else if (_tracking) {
-        CGFloat next = _opening ? driver.percentComplete : 1 - driver.percentComplete;
-        if (dt > 0.001) _velocity = MAX(-7, MIN(7, (next - _progress) / dt));
-        _progress = next;
     } else {
-        double omega = _hiding ? 19 : 12;
+        // Filter coalesced pan events. The same integrator keeps its
+        // velocity across release and cancellation, including fast swipes.
+        double omega = _tracking ? 48 : (_hiding ? 13.5 : 12);
         double delta = _progress - goal, b = _velocity + omega * delta;
         double decay = exp(-omega * dt);
         _progress = goal + (delta + b * dt) * decay;
         _velocity = (_velocity - omega * b * dt) * decay;
+        if (_progress < 0 || _progress > 1) {
+            _progress = MIN(1, MAX(0, _progress));
+            _velocity = 0;
+        }
     }
     if (_scene.image && !_hiding) _imageMix = reduced ? 1 : MIN(1, _imageMix + dt / 0.115);
     BOOL done = !_tracking && fabs(_progress - goal) < 0.002 && fabs(_velocity) < 0.04 &&
@@ -504,38 +446,20 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
         [self stopClock];
     }
     [CATransaction commit];
-    if (done) [self finishReturn:_hiding];
+    if (done || (_detached && _progress < 0.075)) [self finishReturn:_hiding];
 }
 
 - (void)transition:(BOOL)open owner:(UIViewController *)owner {
     if (!_backdrop.superview) return;
     NSUInteger generation = ++_generation;
-    if (_composited && !open) {
-        // Match the visible phase when the user reverses before settling.
-        float alpha = ((CALayer *)_movingList.layer.presentationLayer).opacity;
-        if (_movingList.layer.presentationLayer && _opacity > 0) {
-            double t = MIN(1, MAX(0, alpha / _opacity));
-            if (t <= 0) {
-                _progress = MIN(_progress, 0.39);
-                _velocity = 0;
-            } else {
-                // Invert the opacity ramp used by the interactive path.
-                _progress = t >= 1 ? 1 : 0.39 + 0.57 * (0.5 - sin(asin(1 - 2*t)/3));
-            }
-        }
-        [self releaseList];
-    }
-    if (!open && !owner.presentedViewController.isBeingPresented) [self prepareReturn];
+    if (!open && !owner.presentedViewController.isBeingPresented)
+        [UIView performWithoutAnimation:^{ [self prepareReturn]; }];
     _opening = open;
     _hiding = !open;
     id<UIViewControllerTransitionCoordinator> driver = owner.transitionCoordinator;
     _driver = driver;
+    _dragStart = _progress;
     _tracking = driver.isInteractive;
-    // Once a pan starts, preserve the native horizontal travel through the
-    // release and any cancellation. Re-enabling compensation mid-pan jumps.
-    if (owner || !_link) _nativeDrag = _tracking;
-    if (open && _exitEnd) [self finishReturn:NO];
-    if (!open && !_tracking && !driver.initiallyInteractive) [self animateTapExit];
     if (_tracking) {
         __weak SGDrawerMotion *weakSelf = self;
         [driver notifyWhenInteractionChangesUsingBlock:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
@@ -669,12 +593,12 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
                     return;
                 }
                 scene.image = processed;
-                // The main spring blends the result. Only a late completion
-                // after settling needs an independent crossfade.
+                motion->_returnBlur.image = processed;
+                // Late defocus results follow the same clock, so a close
+                // can interrupt the blend without a second opacity animation.
                 if (motion.hiding || motion->_link) return;
-                motion->_imageMix = 1;
-                [UIView animateWithDuration:UIAccessibilityIsReduceMotionEnabled() ? 0 : 0.115
-                                 animations:^{ scene.alpha = 1; }];
+                if (UIAccessibilityIsReduceMotionEnabled()) motion->_imageMix = 1;
+                [motion transition:YES owner:nil];
             });
         }
     });
@@ -696,8 +620,15 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
 
 - (void)detach {
     ++_generation;
-    [self finishReturn:_hiding];
-    [self stopClock];
+    _detached = YES;
+    _tracking = NO;
+    _driver = nil;
+    // The native controller can disappear before our last visible frame.
+    // Finish the same spring over the presenter instead of cutting it off.
+    if (!_hiding || !_link || !_returnFrame.window) {
+        [self finishReturn:_hiding];
+        [self stopClock];
+    }
     [self releaseList];
     [_blur stopAnimation:YES];
     _blur = nil;
