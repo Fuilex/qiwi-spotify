@@ -34,6 +34,12 @@ static inline SGRDockOutline SGRDockOutlineAt(double width, double height, doubl
     return (SGRDockOutline){h * 0.5, width - right - gap, right, 1 - SGRDockRamp(0, join, t)};
 }
 
+// Stay in the middle of the right capsule until the two panes touch.
+static inline double SGRDockSearchX(SGRDockOutline o, double right, double target) {
+    double center = right - o.rightWidth * 0.5;
+    return center + (target - center) * o.neck;
+}
+
 static inline double SGRDockDuration(SGRDockPose from, bool compact) {
     double goal = compact ? 1.0 : 0.0;
     double distance = fmax(fabs(goal - from.tabs),
@@ -85,7 +91,7 @@ static inline SGRDockPose SGRDockSample(SGRDockPose from, SGRDockPose velocity, 
         rowTime = time * (1 - 0.32 * exp(-time / 0.23));
     }
     double row = SGRDockAxis(from.tabs, velocity.tabs * rate, goal, rowTime, 0,
-                             compact ? 20.5 : 17.2, compact ? 0.82 : 0.83);
+                             compact ? 20.5 : 14.6, compact ? 0.82 : 0.87);
     double width = SGRDockAxis(from.squeeze, velocity.squeeze * rate, goal, time,
                                compact ? 0 : 0.070, compact ? 18 : 17.4, 0.86);
     double height = SGRDockAxis(from.drop, velocity.drop * rate, goal, time,

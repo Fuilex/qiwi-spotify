@@ -341,6 +341,8 @@ static void dockHalf(CGMutablePathRef path, CGAffineTransform matrix,
 // interpolates the outline independently of layout and scrolling callbacks.
 @interface SGRDockContour : UIView
 @property (nonatomic) CGFloat expandedHeight;
+@property (nonatomic, weak) UIImageView *searchGlyph;
+@property (nonatomic) CGPoint searchSlot;
 @property (nonatomic, readonly) UIImageView *blurred;
 - (void)prepareFrom:(SGRDockPose)pose velocity:(SGRDockPose)velocity compact:(BOOL)compact duration:(double)duration;
 - (void)playAt:(CFTimeInterval)start;
@@ -348,7 +350,7 @@ static void dockHalf(CGMutablePathRef path, CGAffineTransform matrix,
 
 @implementation SGRDockContour {
     CAShapeLayer *_clip, *_rim;
-    CAKeyframeAnimation *_path;
+    CAKeyframeAnimation *_path, *_searchPath;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -387,9 +389,14 @@ static void dockHalf(CGMutablePathRef path, CGAffineTransform matrix,
     NSUInteger count = MAX(2, (NSUInteger)ceil(duration * 120));
     NSMutableArray *values = [NSMutableArray arrayWithCapacity:count + 1];
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    NSMutableArray *centers = [NSMutableArray arrayWithCapacity:count + 1];
+    CGFloat right = CGRectGetMaxX(self.frame), mid = CGRectGetMidY(self.frame);
     for (NSUInteger i = 0; i <= count; i++) {
         double tabs = SGRDockSample(pose, velocity, compact, (double)i / count).tabs;
         SGRDockOutline o = SGRDockOutlineAt(w, self.expandedHeight, kDockSize, tabs);
+        CGPoint center = CGPointMake(SGRDockSearchX(o, right, _searchSlot.x),
+                                     mid + (_searchSlot.y - mid) * o.neck);
+        [centers addObject:[NSValue valueWithCGPoint:center]];
         CGMutablePathRef p = CGPathCreateMutable();
         dockHalf(p, CGAffineTransformMakeTranslation(0, h/2), o.leftWidth, o.radius, o.neck);
         dockHalf(p, CGAffineTransformMake(-1, 0, 0, -1, w, h/2), o.rightWidth, o.radius, o.neck);
@@ -402,12 +409,19 @@ static void dockHalf(CGMutablePathRef path, CGAffineTransform matrix,
     _path.duration = duration;
     _path.calculationMode = kCAAnimationLinear;
     _path.preferredFrameRateRange = SGMotionRate(self.window);
+    _searchPath = [CAKeyframeAnimation animationWithKeyPath:@"position"];
+    _searchPath.values = centers;
+    _searchPath.duration = duration;
+    _searchPath.preferredFrameRateRange = _path.preferredFrameRateRange;
 }
 
 - (void)playAt:(CFTimeInterval)start {
     _path.beginTime = [self.layer convertTime:start fromLayer:nil];
     [_clip addAnimation:_path forKey:@"dock.join"];
     [_rim addAnimation:_path forKey:@"dock.join"];
+    _searchPath.beginTime = [_searchGlyph.layer convertTime:start fromLayer:nil];
+    [_searchGlyph.layer addAnimation:_searchPath forKey:@"dock.search"];
+    _searchPath = nil;
     _path = nil;
 }
 @end
@@ -431,6 +445,7 @@ static void dockHalf(CGMutablePathRef path, CGAffineTransform matrix,
 - (void)stop {
     [_link invalidate];
     _link = nil;
+    [_optics.searchGlyph.layer removeAnimationForKey:@"dock.search"];
     [_optics removeFromSuperview];
     _optics = nil;
     _render = nil;
@@ -1082,6 +1097,9 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     CGFloat pad = MAX(0, kDockSize - pillInHost.size.height) * 0.5;
     SGRDockContour *contour = unified ? [[SGRDockContour alloc] initWithFrame:CGRectInset(pillInHost, 0, -pad)] : nil;
     contour.expandedHeight = pillInHost.size.height;
+    contour.searchGlyph = travel[1];
+    contour.searchSlot = barCenter1;
+    NSUInteger searchIndex = buttons[1].source ? [allSources indexOfObjectIdenticalTo:buttons[1].source] : NSNotFound;
     void (^prepare)(void) = ^{
         syncTravelImages();
         bar.alpha = 0;
@@ -1131,14 +1149,17 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
                 [key addObjectsFromArray:@[(id)v.image ?: NSNull.null, (id)v.tintColor ?: NSNull.null,
                                            [NSValue valueWithCGRect:v.frame]]];
             }
-            for (UILabel *v in labelViews) {
+            // The moving search label must not also appear in the fixed blur.
+            NSMutableArray<UILabel *> *blurLabels = [labelViews mutableCopy];
+            if (searchIndex < blurLabels.count) [blurLabels removeObjectAtIndex:searchIndex];
+            for (UILabel *v in blurLabels) {
                 if (v.hidden) continue;
                 [key addObjectsFromArray:@[v.text ?: @"", v.font, v.textColor,
                                            [NSValue valueWithCGRect:v.frame]]];
             }
             SGRSystemTabBar *systemBar = (SGRSystemTabBar *)bar;
             if (![systemBar.opticsKey isEqualToArray:key] || !systemBar.opticsImage) {
-                systemBar.opticsImage = softDockContents(midViews, labelViews, pillInHost);
+                systemBar.opticsImage = softDockContents(midViews, blurLabels, pillInHost);
                 systemBar.opticsKey = key;
             }
             contour.blurred.image = systemBar.opticsImage;
@@ -1183,8 +1204,13 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         CGFloat dy = circle0InHost.origin.y - circle0.origin.y;
 
         CGRect leftInHost;
+        CGFloat joined = 1 - peel;
+        CGPoint search = dockPoint(barCenter1, dockCenter1, peel);
         if (unified) {
             SGRDockOutline outline = SGRDockOutlineAt(pillInHost.size.width, pillInHost.size.height, kDockSize, t);
+            joined = outline.neck;
+            search.x = SGRDockSearchX(outline, CGRectGetMaxX(pillInHost), barCenter1.x);
+            search.y = dockCenter1.y + (barCenter1.y - dockCenter1.y) * joined;
             leftInHost = pillInHost;
             leftInHost.size.width = outline.leftWidth;
             contour.blurred.transform = CGAffineTransformMakeTranslation(-6 * pressure, 0);
@@ -1200,8 +1226,6 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             }
         }
         if (hasRight) {
-            CGPoint search = dockPoint(barCenter1, dockCenter1, peel);
-            search.x -= 9 * pressure;
             travel[1].center = search;
             travel[1].transform = CGAffineTransformMakeScale(1 + 0.065 * pressure, 1 - 0.035 * pressure);
         }
@@ -1210,10 +1234,10 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         active.x = MIN(active.x, CGRectGetMaxX(leftInHost) - MIN(20, leftInHost.size.width * 0.5));
         travel[0].center = active;
         travel[0].transform = CGAffineTransformMakeScale(1 + 0.055 * pressure, 1 + 0.025 * pressure);
-        CGRect selection = dockRect(selRect, activeCircleInHost, rightActive ? peel : follow);
+        CGRect selection = dockRect(selRect, activeCircleInHost, rightActive ? 1 - joined : follow);
         place(selPill, selection);
         selPill.layer.cornerRadius = MIN(selection.size.width, selection.size.height) * 0.5;
-        selPill.alpha = 1 - SGRDockRamp(0, 0.48, t);
+        selPill.alpha = rightActive && unified ? joined : 1 - SGRDockRamp(0, 0.48, t);
         for (NSUInteger i = 0; i < midCenters.count; i++) {
             UIImageView *glyph = midViews[i];
             CGPoint center = midCenters[i].CGPointValue;
@@ -1223,8 +1247,9 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         for (NSUInteger i = 0; i < labelCenters.count; i++) {
             UILabel *label = labelViews[i];
             CGPoint center = labelCenters[i].CGPointValue;
-            label.center = CGPointMake(center.x - 6 * pressure, center.y);
-            label.alpha = labelFade;
+            BOOL isSearch = unified && i == searchIndex;
+            label.center = CGPointMake(isSearch ? search.x : center.x - 6 * pressure, center.y);
+            label.alpha = isSearch ? joined : labelFade;
         }
         [host updateFadeForDrop:pose.drop];
         if (renderCard) renderCard(pose.squeeze, pose.drop, finished);

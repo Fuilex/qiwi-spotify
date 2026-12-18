@@ -227,7 +227,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
 
 @implementation SGDrawerMotion {
     UIVisualEffectView *_backdrop;
-    UIImageView *_scene;
+    UIImageView *_scene, *_still;
     SGDrawerVeil *_veil;
     SGDrawerSurface *_wash;
     UIViewPropertyAnimator *_blur;
@@ -238,11 +238,40 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     float _opacity;
     CGFloat _progress, _velocity, _imageMix;
     CFTimeInterval _last;
-    BOOL _opening, _tracking, _nativeDrag;
+    BOOL _opening, _tracking, _nativeDrag, _composited;
     NSUInteger _generation;
 }
 
+// Render the short tap entrance on the compositor. Native scrolling and
+// artwork decoding must not stall the text while the backdrop is warming up.
+- (void)startEntrance {
+    if (!_opening || _nativeDrag || _progress > 0.25 || !_movingList) return;
+    CGFloat sign = _movingList.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ? 1 : -1;
+    CAKeyframeAnimation *shift = [CAKeyframeAnimation animationWithKeyPath:@"sublayerTransform"];
+    CAKeyframeAnimation *fade = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+    NSMutableArray *positions = [NSMutableArray arrayWithCapacity:65];
+    NSMutableArray *levels = [NSMutableArray arrayWithCapacity:65];
+    for (NSUInteger i = 0; i <= 64; ++i) {
+        double seconds = i / 120.0;
+        double z = 12.0 * seconds;
+        double p = 1 + ((_progress - 1) * (1 + z) + _velocity * seconds) * exp(-z);
+        CGFloat dx = sign * 31 * (1 - drawerRamp(0.20, 0.98, p));
+        [positions addObject:[NSValue valueWithCATransform3D:CATransform3DTranslate(_rest, dx, 0, 0)]];
+        [levels addObject:@(_opacity * drawerRamp(0.28, 0.965, p))];
+    }
+    shift.values = positions;
+    fade.values = levels;
+    CAAnimationGroup *entry = [CAAnimationGroup animation];
+    entry.duration = shift.duration = fade.duration = 64.0 / 120.0;
+    entry.animations = @[shift, fade];
+    entry.preferredFrameRateRange = SGMotionRate(_movingList.window);
+    [_movingList.layer addAnimation:entry forKey:@"qiwi.drawer.entrance"];
+    _composited = YES;
+}
+
 - (void)releaseList {
+    _composited = NO;
+    [_movingList.layer removeAnimationForKey:@"qiwi.drawer.entrance"];
     if (_movingList) {
         _movingList.layer.sublayerTransform = _rest;
         _movingList.layer.opacity = _opacity;
@@ -271,8 +300,11 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
         _blur.fractionComplete = depth;
     _veil.alpha = drawerRamp(0, 0.91, p);
     _wash.alpha = drawerRamp(0.06, 0.96, p);
+    // With a captured source only blend two stationary layers. Scrubbing
+    // live system blur over a scrolling library costs a second blur pass.
+    _still.alpha = (_opening && !_nativeDrag && !_hiding) ? 1 : drawerRamp(0, 0.18, p);
     _scene.alpha = depth * drawerRamp(0, 1, _imageMix);
-    if (!_movingList) return;
+    if (!_movingList || _composited) return;
     CGFloat text = drawerRamp(0.39, 0.96, p);
     CGFloat travel = drawerRamp(0.24, 1, p);
     UICollectionView *list = _movingList;
@@ -303,6 +335,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     _movingList = _list;
     _rest = _list.layer.sublayerTransform;
     _opacity = _list.layer.opacity;
+    [self startEntrance];
     [self paint];
     [CATransaction commit];
 }
@@ -314,7 +347,8 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
         [self releaseList];
         return;
     }
-    double dt = MIN(0.1, MAX(0, link.targetTimestamp - _last));
+    double frame = MAX(1.0 / 120, link.targetTimestamp - link.timestamp);
+    double dt = MIN(1.5 * frame, MAX(0, link.targetTimestamp - _last));
     _last = link.targetTimestamp;
     id<UIViewControllerTransitionCoordinator> driver = _driver;
     BOOL reduced = UIAccessibilityIsReduceMotionEnabled();
@@ -331,7 +365,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
         if (dt > 0.001) _velocity = MAX(-7, MIN(7, (next - _progress) / dt));
         _progress = next;
     } else {
-        double omega = _hiding ? 22 : 14;
+        double omega = _hiding ? 19 : 12;
         double delta = _progress - goal, b = _velocity + omega * delta;
         double decay = exp(-omega * dt);
         _progress = goal + (delta + b * dt) * decay;
@@ -357,6 +391,21 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
 - (void)transition:(BOOL)open owner:(UIViewController *)owner {
     if (!_backdrop.superview) return;
     NSUInteger generation = ++_generation;
+    if (_composited && !open) {
+        // Match the visible phase when the user reverses before settling.
+        float alpha = ((CALayer *)_movingList.layer.presentationLayer).opacity;
+        if (_movingList.layer.presentationLayer && _opacity > 0) {
+            double t = MIN(1, MAX(0, alpha / _opacity));
+            if (t <= 0) {
+                _progress = MIN(_progress, 0.39);
+                _velocity = 0;
+            } else {
+                // Invert the opacity ramp used by the interactive path.
+                _progress = t >= 1 ? 1 : 0.39 + 0.57 * (0.5 - sin(asin(1 - 2*t)/3));
+            }
+        }
+        [self releaseList];
+    }
     _opening = open;
     _hiding = !open;
     id<UIViewControllerTransitionCoordinator> driver = owner.transitionCoordinator;
@@ -389,6 +438,16 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
         [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
     [self bindList];
+}
+
+- (void)installLiveBlur {
+    UIVisualEffectView *surface = _backdrop;
+    _blur = [[UIViewPropertyAnimator alloc] initWithDuration:1 curve:UIViewAnimationCurveLinear animations:^{
+        surface.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+    }];
+    _blur.pausesOnCompletion = YES;
+    _blur.scrubsLinearly = YES;
+    _blur.fractionComplete = 0;
 }
 
 - (void)attachBackdrop {
@@ -434,6 +493,15 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     _backdrop.frame = parent.bounds;
     _backdrop.userInteractionEnabled = NO;
     _backdrop.accessibilityElementsHidden = YES;
+    _still = nil;
+    if (source) {
+        _still = [[UIImageView alloc] initWithFrame:_backdrop.bounds];
+        _still.image = source;
+        _still.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _still.contentMode = UIViewContentModeScaleAspectFill;
+        _still.clipsToBounds = YES;
+        [_backdrop.contentView addSubview:_still];
+    }
     _scene = [[UIImageView alloc] initWithFrame:_backdrop.bounds];
     _scene.contentMode = UIViewContentModeScaleAspectFill;
     _scene.clipsToBounds = YES;
@@ -448,14 +516,8 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     [parent insertSubview:_backdrop belowSubview:panel];
     if (opaque) {
         _backdrop.contentView.backgroundColor = UIColor.blackColor;
-    } else {
-        UIVisualEffectView *surface = _backdrop;
-        _blur = [[UIViewPropertyAnimator alloc] initWithDuration:1 curve:UIViewAnimationCurveLinear animations:^{
-            surface.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
-        }];
-        _blur.pausesOnCompletion = YES;
-        _blur.scrubsLinearly = YES;
-        _blur.fractionComplete = 0;
+    } else if (!source) {
+        [self installLiveBlur];
     }
     [self transition:YES owner:owner];
     if (!source) return;
@@ -465,12 +527,18 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
             UIImage *processed = drawerDefocus(source, rtl);
-            if (!processed) return;
             dispatch_async(dispatch_get_main_queue(), ^{
                 SGDrawerMotion *motion = weakSelf;
                 UIImageView *scene = destination;
                 if (!motion || !scene || motion->_scene != scene || !scene.window ||
                     !motion.root.window || UIAccessibilityIsReduceTransparencyEnabled()) return;
+                if (!processed) {
+                    [motion->_still removeFromSuperview];
+                    motion->_still = nil;
+                    [motion installLiveBlur];
+                    [motion paint];
+                    return;
+                }
                 scene.image = processed;
                 // The main spring blends the result. Only a late completion
                 // after settling needs an independent crossfade.
@@ -505,6 +573,7 @@ static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
     _blur = nil;
     [_backdrop removeFromSuperview];
     _backdrop = nil;
+    _still = nil;
     _scene = nil;
     _veil = nil;
     _wash = nil;
