@@ -105,7 +105,6 @@ static void styleList(UICollectionView *list, UIView *root) {
 // Keep Spotify's own interactive drawer. The blur is a sibling *behind* its
 // panel, so neither the text nor the account artwork is ever blurred.
 static char kMotionKey, kSurfaceKey;
-static NSString *const SGEntrance = @"qiwi.drawer.row";
 
 static UIViewController *ownerOf(UIView *view) {
     for (UIResponder *node = view; node; node = node.nextResponder)
@@ -218,61 +217,204 @@ static UIImage *drawerDefocus(UIImage *source, BOOL rtl) {
 @property (nonatomic) BOOL hiding;
 @end
 
+// The menu is a single plane. A critically damped spring drives the
+// backdrop first, then a short reveal of the live collection. UIKit keeps
+// ownership of navigation, hit testing and the interactive edge pan.
+static CGFloat drawerRamp(CGFloat a, CGFloat b, CGFloat p) {
+    CGFloat t = MIN(1, MAX(0, (p-a)/(b-a)));
+    return t*t*(3-2*t);
+}
+
 @implementation SGDrawerMotion {
     UIVisualEffectView *_backdrop;
     UIImageView *_scene;
     SGDrawerVeil *_veil;
     SGDrawerSurface *_wash;
-    BOOL _entered;
+    UIViewPropertyAnimator *_blur;
+    CADisplayLink *_link;
+    __weak id<UIViewControllerTransitionCoordinator> _driver;
+    __weak UICollectionView *_movingList;
+    CATransform3D _rest;
+    float _opacity;
+    CGFloat _progress, _velocity, _imageMix;
+    CFTimeInterval _last;
+    BOOL _opening, _tracking, _nativeDrag;
     NSUInteger _generation;
 }
 
+- (void)releaseList {
+    if (_movingList) {
+        _movingList.layer.sublayerTransform = _rest;
+        _movingList.layer.opacity = _opacity;
+        _movingList = nil;
+    }
+}
+
+- (void)stopClock {
+    [_link invalidate];
+    _link = nil;
+    _last = 0;
+    _driver = nil;
+    _tracking = NO;
+}
+
 - (void)dealloc {
+    [_link invalidate];
+    [_blur stopAnimation:YES];
     [_backdrop removeFromSuperview];
 }
 
-- (void)setDepth:(BOOL)open {
-    BOOL blur = open && !UIAccessibilityIsReduceTransparencyEnabled();
-    _veil.alpha = open ? 1 : 0;
-    _wash.alpha = open ? 1 : 0;
-    _scene.alpha = blur && _scene.image ? 1 : 0;
-    _backdrop.effect = blur ? [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark] : nil;
-    _backdrop.contentView.backgroundColor = open && !blur ? UIColor.blackColor : UIColor.clearColor;
+- (void)paint {
+    CGFloat p = MIN(1, MAX(0, _progress));
+    CGFloat depth = drawerRamp(0, 0.62, p);
+    if (_blur && fabs(_blur.fractionComplete - depth) > 0.00001)
+        _blur.fractionComplete = depth;
+    _veil.alpha = drawerRamp(0, 0.91, p);
+    _wash.alpha = drawerRamp(0.06, 0.96, p);
+    _scene.alpha = depth * drawerRamp(0, 1, _imageMix);
+    if (!_movingList) return;
+    CGFloat text = drawerRamp(0.39, 0.96, p);
+    CGFloat travel = drawerRamp(0.24, 1, p);
+    UICollectionView *list = _movingList;
+    BOOL rtl = list.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    CGFloat dx = (rtl ? 1 : -1) * 34 * (1 - travel);
+    // Cancel the long presentation slide without changing the scroll view's
+    // frame, content offset, gesture recognizers or Spotify's transition.
+    CALayer *layer = list.layer.presentationLayer;
+    CALayer *window = list.window.layer.presentationLayer;
+    if (layer && window && text > 0 && !_nativeDrag) {
+        CGFloat x = [layer convertPoint:layer.bounds.origin toLayer:window].x;
+        CGFloat base = rtl ? window.bounds.size.width - list.bounds.size.width : 0;
+        CGFloat shift = rtl ? MAX(0, x - base) : MIN(0, x - base);
+        // Fade compensation near rest to preserve Spotify's own inset.
+        if (isfinite(shift) && fabs(shift) < window.bounds.size.width)
+            dx -= shift * (1 - drawerRamp(0.83, 1, p));
+    }
+    list.layer.sublayerTransform = CATransform3DTranslate(_rest, dx, 0, 0);
+    list.layer.opacity = _opacity * text;
+}
+
+- (void)bindList {
+    if (!_link || !_list.window || _movingList == _list || _list.dragging || _list.decelerating ||
+        _list.layer.opacity < 0.01) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [self releaseList];
+    _movingList = _list;
+    _rest = _list.layer.sublayerTransform;
+    _opacity = _list.layer.opacity;
+    [self paint];
+    [CATransaction commit];
+}
+
+- (void)tick:(CADisplayLink *)link {
+    if (link != _link) return;
+    if (!_root.window || !_backdrop.superview) {
+        [self stopClock];
+        [self releaseList];
+        return;
+    }
+    double dt = MIN(0.1, MAX(0, link.targetTimestamp - _last));
+    _last = link.targetTimestamp;
+    id<UIViewControllerTransitionCoordinator> driver = _driver;
+    BOOL reduced = UIAccessibilityIsReduceMotionEnabled();
+    if (_tracking && !driver.isInteractive) {
+        _tracking = NO;
+        if (driver && driver.isCancelled) _hiding = _opening;
+    }
+    CGFloat goal = _hiding ? 0 : 1;
+    if (reduced) {
+        _progress = goal;
+        _velocity = 0;
+    } else if (_tracking) {
+        CGFloat next = _opening ? driver.percentComplete : 1 - driver.percentComplete;
+        if (dt > 0.001) _velocity = MAX(-7, MIN(7, (next - _progress) / dt));
+        _progress = next;
+    } else {
+        double omega = _hiding ? 22 : 14;
+        double delta = _progress - goal, b = _velocity + omega * delta;
+        double decay = exp(-omega * dt);
+        _progress = goal + (delta + b * dt) * decay;
+        _velocity = (_velocity - omega * b * dt) * decay;
+    }
+    if (_scene.image && !_hiding) _imageMix = reduced ? 1 : MIN(1, _imageMix + dt / 0.115);
+    BOOL done = !_tracking && fabs(_progress - goal) < 0.002 && fabs(_velocity) < 0.04 &&
+        (_hiding || !_scene.image || _imageMix >= 1);
+    if (done) {
+        _progress = goal;
+        _velocity = 0;
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [self paint];
+    if (done) {
+        if (!_hiding) [self releaseList];
+        [self stopClock];
+    }
+    [CATransaction commit];
 }
 
 - (void)transition:(BOOL)open owner:(UIViewController *)owner {
     if (!_backdrop.superview) return;
     NSUInteger generation = ++_generation;
+    _opening = open;
+    _hiding = !open;
     id<UIViewControllerTransitionCoordinator> driver = owner.transitionCoordinator;
+    _driver = driver;
+    _tracking = driver.isInteractive;
+    // Once a pan starts, preserve the native horizontal travel through the
+    // release and any cancellation. Re-enabling compensation mid-pan jumps.
+    if (owner || !_link) _nativeDrag = _tracking;
+    if (_tracking) {
+        __weak SGDrawerMotion *weakSelf = self;
+        [driver notifyWhenInteractionChangesUsingBlock:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+            SGDrawerMotion *motion = weakSelf;
+            if (!motion || motion->_generation != generation) return;
+            motion->_tracking = NO;
+            motion.hiding = ctx.isCancelled ? open : !open;
+        }];
+    }
     if (UIAccessibilityIsReduceMotionEnabled()) {
-        [self setDepth:open];
+        [self stopClock];
+        [self releaseList];
+        _progress = open ? 1 : 0;
+        _velocity = 0;
+        [self paint];
         return;
     }
-    // UIKit controls progress and rolls back both properties on cancellation.
-    if (driver && [driver animateAlongsideTransitionInView:_backdrop animation:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
-        if (self->_generation == generation) [self setDepth:open];
-    } completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
-        if (self->_generation != generation) return;
-        BOOL visible = ctx.isCancelled ? !open : open;
-        self.hiding = !visible;
-        [self setDepth:visible];
-    }]) return;
-    [UIView animateWithDuration:open ? 0.19 : 0.14 delay:0
-        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState |
-                UIViewAnimationOptionCurveEaseInOut animations:^{ [self setDepth:open]; } completion:nil];
+    if (!_link) {
+        _last = CACurrentMediaTime();
+        _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
+        _link.preferredFrameRateRange = SGMotionRate(_root.window);
+        [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+    [self bindList];
 }
 
 - (void)attachBackdrop {
     UIView *root = _root;
     UIWindow *window = root.window;
     UIView *panel = root, *parent = panel.superview;
-    while (parent && parent != window && parent.bounds.size.width < window.bounds.size.width - 1) {
+    UIViewController *owner = ownerOf(root);
+    UIView *stage = owner.transitionCoordinator.containerView;
+    // The coordinator vanishes after presentation. Keep the existing host
+    // while it is still an ancestor instead of sampling another backdrop.
+    if (!stage && _backdrop.superview && [root isDescendantOfView:_backdrop.superview])
+        stage = _backdrop.superview;
+    BOOL inside = stage && stage != root && [root isDescendantOfView:stage];
+    while (parent && parent != window && (inside ? parent != stage :
+            parent.bounds.size.width < window.bounds.size.width - 1)) {
         panel = parent;
         parent = panel.superview;
     }
     if (!parent || parent == window || [parent isKindOfClass:UIScrollView.class] ||
         [parent isKindOfClass:UIVisualEffectView.class]) {
+        [self stopClock];
+        [self releaseList];
+        [_blur stopAnimation:YES];
+        _blur = nil;
         [_backdrop removeFromSuperview];
+        _backdrop = nil;
         return;
     }
     if (_backdrop.superview == parent) {
@@ -282,7 +424,9 @@ static UIImage *drawerDefocus(UIImage *source, BOOL rtl) {
         return;
     }
     [_backdrop removeFromSuperview];
-    UIViewController *owner = ownerOf(root);
+    [_blur stopAnimation:YES];
+    _blur = nil;
+    _imageMix = 0;
     BOOL opaque = UIAccessibilityIsReduceTransparencyEnabled();
     UIImage *source = opaque ? nil : drawerSource(owner, root, panel);
     _backdrop = [[UIVisualEffectView alloc] initWithEffect:nil];
@@ -302,6 +446,17 @@ static UIImage *drawerDefocus(UIImage *source, BOOL rtl) {
         [_backdrop.contentView addSubview:layer];
     }
     [parent insertSubview:_backdrop belowSubview:panel];
+    if (opaque) {
+        _backdrop.contentView.backgroundColor = UIColor.blackColor;
+    } else {
+        UIVisualEffectView *surface = _backdrop;
+        _blur = [[UIViewPropertyAnimator alloc] initWithDuration:1 curve:UIViewAnimationCurveLinear animations:^{
+            surface.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+        }];
+        _blur.pausesOnCompletion = YES;
+        _blur.scrubsLinearly = YES;
+        _blur.fractionComplete = 0;
+    }
     [self transition:YES owner:owner];
     if (!source) return;
     BOOL rtl = root.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
@@ -316,11 +471,12 @@ static UIImage *drawerDefocus(UIImage *source, BOOL rtl) {
                 UIImageView *scene = destination;
                 if (!motion || !scene || motion->_scene != scene || !scene.window ||
                     !motion.root.window || UIAccessibilityIsReduceTransparencyEnabled()) return;
-                // A close can still be cancelled. Save the result for setDepth:
-                // without fading it back in over an outgoing gesture.
                 scene.image = processed;
-                if (motion.hiding) return;
-                [UIView animateWithDuration:UIAccessibilityIsReduceMotionEnabled() ? 0 : 0.12
+                // The main spring blends the result. Only a late completion
+                // after settling needs an independent crossfade.
+                if (motion.hiding || motion->_link) return;
+                motion->_imageMix = 1;
+                [UIView animateWithDuration:UIAccessibilityIsReduceMotionEnabled() ? 0 : 0.115
                                  animations:^{ scene.alpha = 1; }];
             });
         }
@@ -337,51 +493,21 @@ static UIImage *drawerDefocus(UIImage *source, BOOL rtl) {
     return YES;
 }
 
-- (void)revealRows {
-    UICollectionView *list = _list;
-    if (_entered || !list.window || !list.visibleCells.count) return;
-    _entered = YES;
-    if (UIAccessibilityIsReduceMotionEnabled() || ownerOf(_root).transitionCoordinator.isInteractive ||
-        list.dragging || list.decelerating) return;
-    CAFrameRateRange rate = SGMotionRate(list.window);
-    CGFloat direction = list.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ? 1 : -1;
-    for (UICollectionViewCell *cell in list.visibleCells) {
-        CGFloat depth = MIN(1, MAX(0, (cell.center.y - list.bounds.origin.y) / MAX(1, list.bounds.size.height)));
-        CAKeyframeAnimation *shift = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
-        CGFloat dx = direction * (16 + 13 * depth);
-        shift.additive = YES;
-        shift.values = @[@(dx), @(0.62 * dx), @(0.14 * dx), @(0.015 * dx), @0];
-        shift.keyTimes = @[@0, @0.26, @0.54, @0.8, @1];
-        shift.calculationMode = kCAAnimationCubic;
-        shift.duration = 0.33 + 0.065 * depth;
-        // Only the live rows fade in. The gradient stays opaque throughout.
-        CAAnimationGroup *entry = [CAAnimationGroup animation];
-        entry.duration = shift.duration;
-        entry.preferredFrameRateRange = rate;
-        CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        fade.fromValue = @0.45;
-        fade.toValue = @1;
-        fade.duration = 0.16 + 0.035 * depth;
-        fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-        entry.animations = cell.layer.opacity >= 0.99 ? @[shift, fade] : @[shift];
-        [cell.layer addAnimation:entry forKey:SGEntrance];
-    }
-}
-
 - (void)restoreDepth {
-    ++_generation;
-    [self setDepth:YES];
+    [self transition:YES owner:nil];
 }
 
 - (void)detach {
     ++_generation;
+    [self stopClock];
+    [self releaseList];
+    [_blur stopAnimation:YES];
+    _blur = nil;
     [_backdrop removeFromSuperview];
     _backdrop = nil;
     _scene = nil;
     _veil = nil;
     _wash = nil;
-    for (UICollectionViewCell *cell in _list.visibleCells)
-        [cell.layer removeAnimationForKey:SGEntrance];
 }
 @end
 
@@ -434,7 +560,7 @@ void SGDrawerAttach(UIView *root, UICollectionView *list) {
     fallback.hidden = hasBackdrop;
     if (list) {
         styleList(list, root);
-        [motion revealRows];
+        [motion bindList];
     }
 }
 
