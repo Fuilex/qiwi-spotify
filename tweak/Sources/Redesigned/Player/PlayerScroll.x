@@ -52,13 +52,15 @@ static void holdAtTop(UIScrollView *list) {
     holdAtTop(list);
     %orig;
 }
+// End-of-scroll callbacks can overlap UIKit's snap-back. Repair missing glass
+// here, but leave a forced refresh to the actual transition completion.
 - (void)scrollViewDidEndDragging:(UIScrollView *)list willDecelerate:(BOOL)decelerate {
     %orig;
-    if ([list.accessibilityIdentifier isEqualToString:kListIdentifier]) SGRPlayerHeaderRefreshGlass(YES);
+    if ([list.accessibilityIdentifier isEqualToString:kListIdentifier]) SGRPlayerHeaderRefreshGlass(NO);
 }
 - (void)scrollViewDidEndDecelerating:(UIScrollView *)list {
     %orig;
-    if ([list.accessibilityIdentifier isEqualToString:kListIdentifier]) SGRPlayerHeaderRefreshGlass(YES);
+    if ([list.accessibilityIdentifier isEqualToString:kListIdentifier]) SGRPlayerHeaderRefreshGlass(NO);
 }
 %end
 
