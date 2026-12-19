@@ -74,7 +74,6 @@ typedef struct {
     CGFloat controlsMaxLiftY;
     CGFloat artworkShadowStart;
     CGFloat artworkShadowEnd;
-    float artworkShadowMax;
     CGFloat screenRadiusFallback;
 } SGRMorphConfig;
 
@@ -114,9 +113,8 @@ static const SGRMorphConfig kMorphConfig = {
     .controlsRevealEnd = 0.90,
     .controlsStaggerSpan = 0.052,
     .controlsMaxLiftY = 16.0,
-    .artworkShadowStart = 0.40,
-    .artworkShadowEnd = 1.00,
-    .artworkShadowMax = 0.28f,
+    .artworkShadowStart = 0.30,
+    .artworkShadowEnd = 0.91,
     .screenRadiusFallback = 55.0,
 };
 
@@ -470,6 +468,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     CGFloat _cardRadius;
     CGFloat _endRadius;
     CGFloat _fullArtRadius;
+    float _restingShadowOpacity;
 
     BOOL _follows;
     BOOL _holdsPosition;
@@ -660,12 +659,13 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     // mini player already has the current cover and validates the track URI.
     UIImage *artwork = SGRNowPlayingTransitionArtwork();
     SGRArtworkField *field = SGRPlayerField();
-    UIColor *domColor = dominantColorFromArtwork(artwork);
     UIColor *fieldColor = field.fieldColor;
     BOOL isNeutral = (!fieldColor || CGColorEqualToColor(fieldColor.CGColor, SGRNeutralField().CGColor));
-    UIColor *fillColor = isNeutral ? domColor : fieldColor;
+    // Avoid decoding the album image on the main thread if the field
+    // has already supplied its color.
+    UIColor *fillColor = isNeutral ? dominantColorFromArtwork(artwork) : fieldColor;
     if (field && isNeutral && artwork) {
-        [field setProvisionalColor:domColor];
+        [field setProvisionalColor:fillColor];
     }
 
     UIView *bgCandidate = field.superview ?: field;
@@ -760,14 +760,17 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             self->_coverClip.layer.cornerRadius = initialRadius;
             [container insertSubview:self->_coverClip aboveSubview:overlay];
 
-            self->_coverWrap = [[UIView alloc] initWithFrame:(CGRect){CGPointZero, self->_coverRestRect.size}];
-            self->_coverWrap.userInteractionEnabled = NO;
-            self->_coverWrap.layer.shadowColor = UIColor.blackColor.CGColor;
-            self->_coverWrap.layer.shadowOffset = CGSizeMake(0, 14);
-            self->_coverWrap.layer.shadowRadius = 20.0;
-            self->_coverWrap.layer.shadowOpacity = opening ? 0.0f : kMorphConfig.artworkShadowMax;
-            self->_coverWrap.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self->_coverWrap.bounds
-                                                                           cornerRadius:self->_fullArtRadius].CGPath;
+            // Share the actual player's shadow plate. Its path is built
+            // once at resting size, then the whole surface moves together.
+            SGRShadowPlate *plate = [[SGRShadowPlate alloc] initWithFrame:(CGRect){CGPointZero, self->_coverRestRect.size}];
+            self->_coverWrap = plate;
+            plate.cornerRadius = self->_fullArtRadius;
+            CGFloat coverScale = SGRPlayerCoverScale();
+            plate.layer.shadowRadius *= coverScale;
+            CGSize offset = plate.layer.shadowOffset;
+            plate.layer.shadowOffset = CGSizeMake(offset.width * coverScale, offset.height * coverScale);
+            self->_restingShadowOpacity = plate.layer.shadowOpacity;
+            if (opening) plate.layer.shadowOpacity = 0;
 
             self->_cover = [[UIImageView alloc] initWithImage:artwork];
             [self watchTransitionArtwork];
@@ -1055,7 +1058,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             self->_cover.layer.cornerRadius = visibleRadius / MAX(0.01, MIN(sx, sy));
 
             CGFloat shadowT = smoothstep(kMorphConfig.artworkShadowStart, kMorphConfig.artworkShadowEnd, p);
-            self->_coverWrap.layer.shadowOpacity = (float)(kMorphConfig.artworkShadowMax * shadowT);
+            self->_coverWrap.layer.shadowOpacity = (float)(self->_restingShadowOpacity * shadowT);
             // Smooth handoff into animated artwork (Canvas / Motion) if active on full player.
             self->_coverWrap.alpha = SGRPlayerMotionShowing() ? (1.0 - smoothstep(0.65, 0.96, p)) : 1.0;
         }
@@ -1575,9 +1578,8 @@ static SGRMorphCoordinator *sg_activeCoordinator;
         case SGRMorphPhaseOpening:
         case SGRMorphPhaseClosingMorph: {
             // Avoid skipping the middle of the morph after a slow layout.
-            double frame = MAX(1.0 / 120.0, link.targetTimestamp - link.timestamp);
-            SGRSpringStep(&_spring, MIN(dt, 2 * frame));
-            [_morph renderMorphAtProgress:_spring.position];
+            double frame = MAX(1.0 / 120.0, MIN(1.0 / 30.0, link.targetTimestamp - link.timestamp));
+            SGRSpringStep(&_spring, MIN(dt, 1.35 * frame));
             if (SGRSpringIsSettled(_spring, kMorphConfig.settlePosEps, kMorphConfig.settleVelEps)) {
                 BOOL isOpen = (_phase == SGRMorphPhaseOpening);
                 [_morph renderMorphAtProgress:_spring.target];
@@ -1585,6 +1587,8 @@ static SGRMorphCoordinator *sg_activeCoordinator;
                 _phase = SGRMorphPhaseFinishing;
                 _finishingSince = now;
                 [self accelerateSpotifyCompletion];
+            } else {
+                [_morph renderMorphAtProgress:_spring.position];
             }
             break;
         }

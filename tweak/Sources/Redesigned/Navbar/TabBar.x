@@ -1049,8 +1049,9 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             CGRect left = CGRectMake(CGRectGetMinX(shape0), y, width, h);
             CGRect right = CGRectMake(CGRectGetMaxX(shape0) - outline.rightWidth, y, outline.rightWidth, h);
             CGFloat stretch = SGRDockSearchStretch(t);
-            CGFloat inset = 0.5 * MAX(0, h - kDockSize) * stretch;
-            right = CGRectInset(right, -2.5 * stretch, inset);
+            // A common height keeps the top and bottom tangents aligned
+            // through contact. The search pane only stretches horizontally.
+            right = CGRectInset(right, -2.5 * stretch, 0);
             place(buttons[0], left);
             place(buttons[1], right);
             buttons[0].alpha = buttons[1].alpha = 1;

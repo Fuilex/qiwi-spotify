@@ -16,11 +16,11 @@
 UIView *SGRFindByIdentifier(UIView *root, NSString *identifier, const void *cacheKey);
 
 static const CGFloat kCardRadius = 24;
-static char kGlassKey, kProgressViewKey, kProgressAlphaKey, kNowPlayingBarTitleKey, kNowPlayingBarArtistKey;
+static char kGlassKey, kProgressViewKey, kNowPlayingBarTitleKey, kNowPlayingBarArtistKey;
 static __weak UIVisualEffectView *sg_cardGlass;
 static __weak UIView *sg_cardArtwork;
 static __weak UIView *sg_cardContent;
-static __weak UIView *sg_progressLine;
+static NSMapTable<CALayer *, NSNumber *> *sg_nativeProgress;
 static __weak UIView *sg_miniProgressView;
 static __weak UIViewController *sg_container;
 static BOOL sg_docked;
@@ -83,17 +83,16 @@ UIImage *SGRNowPlayingBarContentSnapshot(void) {
     if (cardRect.size.width < 40 || cardRect.size.height < 24) return sg_cachedBarContentSnap;
 
     UIView *artwork = sg_cardArtwork;
-    UIView *progress = sg_miniProgressView, *stock = sg_progressLine;
+    UIView *progress = sg_miniProgressView;
     __block UIImage *img = nil;
     [UIView performWithoutAnimation:^{
         BOOL barHidden = bar.hidden;
         CGFloat barAlpha = bar.alpha;
         BOOL glassHidden = glass.hidden;
         BOOL artHidden = artwork.hidden;
-        BOOL progressHidden = progress.hidden, stockHidden = stock.hidden;
+        BOOL progressHidden = progress.hidden;
         // The moving track is rendered live, never baked into the text snapshot.
         progress.hidden = YES;
-        stock.hidden = YES;
 
         bar.hidden = NO;
         bar.alpha = 1.0;
@@ -104,12 +103,14 @@ UIImage *SGRNowPlayingBarContentSnapshot(void) {
         fmt.opaque = NO;
         UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:cardRect.size format:fmt];
         img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            // Some Spotify versions draw the native progress directly into
+            // a layer. Keep the entire bottom track out of the text image.
+            CGContextClipToRect(ctx.CGContext, CGRectMake(0, 0, cardRect.size.width, cardRect.size.height - 6));
             CGContextTranslateCTM(ctx.CGContext, -cardRect.origin.x, -cardRect.origin.y);
             [bar.layer renderInContext:ctx.CGContext];
         }];
 
         progress.hidden = progressHidden;
-        stock.hidden = stockHidden;
         if (artwork) artwork.hidden = artHidden;
         glass.hidden = glassHidden;
         bar.alpha = barAlpha;
@@ -160,8 +161,8 @@ static CGFloat progressThickness(void) {
 @end
 
 @implementation SGRMiniProgressView {
-    UIView *_track;
-    UIView *_fill;
+    CALayer *_track;
+    CALayer *_fill;
     CGFloat _progress;
     CGFloat _thickness;
 }
@@ -171,12 +172,13 @@ static CGFloat progressThickness(void) {
     self.userInteractionEnabled = NO;
     self.isAccessibilityElement = NO;
     self.clipsToBounds = YES;
-    _track = [UIView new];
-    _track.backgroundColor = [UIColor colorWithWhite:1 alpha:0.24];
-    _fill = [UIView new];
-    _fill.backgroundColor = UIColor.whiteColor;
-    [self addSubview:_track];
-    [self addSubview:_fill];
+    // Dedicated layers are not subject to the card's subview restyling.
+    _track = [CALayer layer];
+    _track.backgroundColor = [UIColor colorWithWhite:1 alpha:0.24].CGColor;
+    _fill = [CALayer layer];
+    _fill.backgroundColor = UIColor.whiteColor.CGColor;
+    [self.layer addSublayer:_track];
+    [self.layer addSublayer:_fill];
     return self;
 }
 
@@ -185,18 +187,25 @@ static CGFloat progressThickness(void) {
     CGFloat width = MAX(0, self.bounds.size.width - horizontalInset * 2);
     if (width <= 0 || self.bounds.size.height <= 0) return;
     CGFloat fillY = self.bounds.size.height - 3 - _thickness / 2;
-    _track.frame = CGRectMake(horizontalInset, fillY, width, _thickness);
-    _fill.frame = CGRectMake(horizontalInset, fillY, width * _progress, _thickness);
-    _track.layer.cornerRadius = _thickness / 2;
-    _fill.layer.cornerRadius = _thickness / 2;
+    CGRect rail = CGRectMake(horizontalInset, fillY, width, _thickness);
+    CGRect fill = CGRectMake(horizontalInset, fillY, width * _progress, _thickness);
+    if (CGRectEqualToRect(_track.frame, rail) && CGRectEqualToRect(_fill.frame, fill)) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!CGRectEqualToRect(_track.frame, rail)) {
+        _track.frame = rail;
+        _track.cornerRadius = _thickness / 2;
+    }
+    _fill.frame = fill;
+    _fill.cornerRadius = MIN(_thickness, fill.size.width) / 2;
+    [CATransaction commit];
 }
 
 - (void)setProgress:(CGFloat)progress thickness:(CGFloat)thickness {
     _progress = MIN(1, MAX(0, progress));
     _thickness = MIN(5, MAX(0, thickness));
-    self.hidden = _thickness <= 0;
+    if (self.hidden != (_thickness <= 0)) self.hidden = _thickness <= 0;
     [self layoutProgress];
-    [self setNeedsLayout];
 }
 
 - (void)layoutSubviews {
@@ -205,69 +214,96 @@ static CGFloat progressThickness(void) {
 }
 @end
 
-static BOOL isProgressLine(UIView *view, UIView *card) {
-    if (view == card || !view.superview) return NO;
-    // The custom track and its fill have the same size as Spotify's line.
-    if ([view isKindOfClass:SGRMiniProgressView.class] ||
-        [view.superview isKindOfClass:SGRMiniProgressView.class]) return NO;
-    CGSize size = view.bounds.size;
-    if (size.height <= 0 || size.height > 10 || size.width < MAX(200, card.bounds.size.width * 0.7)) return NO;
-    CGRect frame = [view convertRect:view.bounds toView:card];
-    return CGRectGetMaxY(frame) >= card.bounds.size.height - 14;
+// The rail and fill can be siblings, including standalone CALayers. A
+// partially filled track does not pass a full-width-only size test.
+static BOOL isProgressSegment(CGRect rect, CGSize card) {
+    CGFloat h = rect.size.height, w = rect.size.width;
+    if (card.width < 100 || card.height < 30 || h <= 0 || h > 10 || w <= 0) return NO;
+    CGFloat bottom = card.height - CGRectGetMaxY(rect);
+    if (bottom < -1 || bottom > 14) return NO;
+    if (w >= card.width * 0.70) return YES;
+    CGFloat leading = MIN(CGRectGetMinX(rect), card.width - CGRectGetMaxX(rect));
+    return h <= 5 && bottom <= 6 && leading >= -1 && leading <= 18;
 }
 
-static NSString *sg_progTrackURI;
-static double sg_progReportedPos = -1;
-static CFTimeInterval sg_progReportedAt;
-
-static CGFloat livePlaybackProgress(void) {
-    id player = SGKaraokePlayer();
-    SPTPlayerState *live = [player respondsToSelector:@selector(state)] ? [(id<SPTPlayer>)player state] : nil;
-    SPTPlayerState *state = live ?: SGPlayerState();
-    if (!state) return 0;
-    double duration = state.duration;
-    if (duration <= 0) duration = SGPlayerState().duration;
-    if (duration <= 0) return 0;
-
-    NSInteger karaokeMs = SGKaraokePositionMs();
-    double reported = karaokeMs >= 0 ? (karaokeMs / 1000.0) : (state.isPaused ? state.positionAsOfTimestamp : state.position);
-    if (!isfinite(reported) || reported < 0) reported = 0;
-
-    NSString *uri = SGURIString(state.track.URI) ?: @"";
-    CFTimeInterval now = CACurrentMediaTime();
-    BOOL trackChanged = ![uri isEqualToString:sg_progTrackURI];
-    if (trackChanged || fabs(reported - sg_progReportedPos) > 0.02 || state.isPaused) {
-        sg_progTrackURI = [uri copy];
-        sg_progReportedPos = reported;
-        sg_progReportedAt = now;
-    } else if (!state.isPaused && sg_progReportedAt > 0) {
-        // Fallback smooth clock in case SPTPlayerState.position stays static between stateDidChange callbacks.
-        double speed = [state respondsToSelector:@selector(playbackSpeed)] ? state.playbackSpeed : 1.0;
-        if (!isfinite(speed) || speed <= 0) speed = 1.0;
-        reported = sg_progReportedPos + (now - sg_progReportedAt) * speed;
+static void suppressStockProgress(UIView *card) {
+    if (!sg_nativeProgress) sg_nativeProgress = [NSMapTable weakToStrongObjectsMapTable];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (CALayer *old in sg_nativeProgress.keyEnumerator.allObjects) {
+        CALayer *host = old.superlayer;
+        while (host && host != card.layer) host = host.superlayer;
+        BOOL stillTrack = NO;
+        if (host) {
+            CGRect frame = [host convertRect:old.bounds fromLayer:old];
+            stillTrack = isProgressSegment(CGRectOffset(frame, -card.bounds.origin.x, -card.bounds.origin.y), card.bounds.size);
+        }
+        if (!stillTrack) {
+            old.opacity = [sg_nativeProgress objectForKey:old].floatValue;
+            [sg_nativeProgress removeObjectForKey:old];
+        }
     }
-    return (CGFloat)MIN(1.0, MAX(0.0, reported / duration));
+    void (^suppress)(CALayer *) = ^(CALayer *layer) {
+        CGFloat height = layer.bounds.size.height;
+        if (height <= 0 || height > 10 || ([sg_nativeProgress objectForKey:layer] && layer.opacity == 0)) return;
+        CGRect rect = [card.layer convertRect:layer.bounds fromLayer:layer];
+        rect = CGRectOffset(rect, -card.bounds.origin.x, -card.bounds.origin.y);
+        if (!isProgressSegment(rect, card.bounds.size)) return;
+        if (![sg_nativeProgress objectForKey:layer])
+            [sg_nativeProgress setObject:@(layer.opacity) forKey:layer];
+        if (layer.opacity != 0) layer.opacity = 0;
+    };
+    SGForEachView(card, ^(UIView *view) {
+        if ([view isKindOfClass:SGRMiniProgressView.class] || [view isKindOfClass:UILabel.class] ||
+            [view isKindOfClass:UIImageView.class] || [view isKindOfClass:UIControl.class] ||
+            [view isKindOfClass:UIVisualEffectView.class]) return;
+        if (view != card) suppress(view.layer);
+        if (view.bounds.size.width < card.bounds.size.width * 0.7) return;
+        for (CALayer *layer in view.layer.sublayers) {
+            if (![layer.delegate isKindOfClass:UIView.class]) suppress(layer);
+        }
+    });
+    [CATransaction commit];
+}
+
+// Read position, playback flags and duration from ONE Spotify state.
+// The platform observer is updated on position reports even when the
+// track metadata hasn't changed. The lyrics player may be a different
+// session (for example after reconnecting a playback device).
+static CGFloat livePlaybackProgress(void) {
+    SPTPlayerState *state = SGPlayerState();
+    if (!state) {
+        id player = SGKaraokePlayer();
+        if ([player respondsToSelector:@selector(state)]) state = [(id<SPTPlayer>)player state];
+    }
+    if (!state.track) return 0;
+    double duration = state.duration;
+    if (!isfinite(duration) || duration <= 0) return 0;
+    BOOL frozen = state.isPaused || !state.isPlaying ||
+        ([state respondsToSelector:@selector(isLoading)] && state.isLoading);
+    // position already extrapolates the timestamp, including playback speed.
+    double seconds = frozen ? state.positionAsOfTimestamp : state.position;
+    if (!isfinite(seconds) || seconds < 0) seconds = state.positionAsOfTimestamp;
+    if (!isfinite(seconds) || seconds <= 0) return 0;
+    return (CGFloat)MIN(1.0, seconds / duration);
 }
 
 static void updateMiniProgressBarOnPill(CGFloat progress, CGFloat thickness);
 static __weak SGRMiniProgressView *sg_transitionProgress;
 
 static void updateMiniProgress(void) {
-    UIView *line = sg_progressLine;
     UIView *custom = sg_miniProgressView;
     CGFloat thickness = progressThickness();
     CGFloat progress = livePlaybackProgress();
     updateMiniProgressBarOnPill(progress, thickness);
     [sg_transitionProgress setProgress:progress thickness:thickness];
-    if (!custom) return;
-    // Spotify can reparent the whole card during a transition. Keep our track
-    // while it belongs to that card, regardless of the controller's timing.
-    UIView *card = custom.superview;
-    if (line) {
-        NSNumber *originalAlpha = objc_getAssociatedObject(line, &kProgressAlphaKey);
-        BOOL replaced = card && [line isDescendantOfView:card];
-        CGFloat alpha = replaced ? 0 : originalAlpha.doubleValue;
-        if (originalAlpha && line.alpha != alpha) line.alpha = alpha;
+    // A native layout callback can restore a track's opacity mid-flight.
+    for (CALayer *layer in sg_nativeProgress) {
+        if (layer.opacity == 0) continue;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        layer.opacity = 0;
+        [CATransaction commit];
     }
     [(SGRMiniProgressView *)custom setProgress:progress thickness:thickness];
 }
@@ -288,28 +324,19 @@ UIView *SGRNowPlayingTransitionProgress(void) {
 }
 
 static void ensureMiniProgress(UIView *card) {
-    __block UIView *line = nil;
-    SGForEachView(card, ^(UIView *view) {
-        if (!line && isProgressLine(view, card)) line = view;
-    });
-
-    if (sg_progressLine && sg_progressLine != line) {
-        NSNumber *oldAlpha = objc_getAssociatedObject(sg_progressLine, &kProgressAlphaKey);
-        if (oldAlpha) sg_progressLine.alpha = oldAlpha.doubleValue;
-    }
-    sg_progressLine = line;
-    if (line && !objc_getAssociatedObject(line, &kProgressAlphaKey)) {
-        objc_setAssociatedObject(line, &kProgressAlphaKey, @(line.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-
+    suppressStockProgress(card);
+    // The fallback bar and a later detected colored card can be nested.
+    // Leaving the old progress attached would freeze its last fill on top.
+    UIView *previous = sg_miniProgressView;
+    if (previous && previous.superview != card) [previous removeFromSuperview];
     SGRMiniProgressView *progress = objc_getAssociatedObject(card, &kProgressViewKey);
     if (!progress) {
         progress = [[SGRMiniProgressView alloc] initWithFrame:CGRectZero];
         objc_setAssociatedObject(card, &kProgressViewKey, progress, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (progress.superview != card) [card addSubview:progress];
-    [card bringSubviewToFront:progress];
-    progress.frame = card.bounds;
+    if (card.subviews.lastObject != progress) [card bringSubviewToFront:progress];
+    if (!CGRectEqualToRect(progress.frame, card.bounds)) progress.frame = card.bounds;
     progress.layer.cornerRadius = MIN(kCardRadius, card.bounds.size.height / 2);
     sg_miniProgressView = progress;
     updateMiniProgress();

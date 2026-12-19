@@ -57,9 +57,8 @@ static inline double SGRDockPaneWidth(SGRDockOutline o, double width, double tab
     return width - approach - o.rightWidth * (1 - overlap);
 }
 
-// Only the glass stretches. At contact Search is still nearly as tall
-// as its resting circle. Ease the shoulder out as the surfaces unite.
-// Use position rather than elapsed time so a reversal retraces the join.
+// Only the horizontal reach changes around contact. The common height
+// follows the row spring in both directions, including on reversal.
 static inline double SGRDockSearchStretch(double tabs) {
     return SGRDockRamp(0.01, 0.22, tabs) * (1 - SGRDockRamp(0.22, 0.60, tabs));
 }
