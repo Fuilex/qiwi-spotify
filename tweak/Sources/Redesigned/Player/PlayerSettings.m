@@ -472,6 +472,8 @@ UIViewController *SGRPlayerSettingsPage(NSArray *more) {
                     @"Canvas and lyrics sliders reduce blur strength directly; at 0% the blur is fully transparent."),
         SGNotedSection(@"Controls", @[
                        headerGlass,
+                       SGSwitchRow(@"Darken player menu", @"Add a dark tint behind the items in the More menu",
+                                   SGRKeyPlayerMenuDarkFilm),
                        SGSwitchRow(@"Allow auto-lock while player is open", @"When off, keep the screen awake while the player is open",
                                    SGRKeyPlayerAllowAutoLock),
                        SGSwitchRow(@"Auto-hide portrait controls", @"Bring them back with a tap after a few seconds",

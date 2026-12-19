@@ -1,6 +1,7 @@
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "SGRPlayerMenu.h"
+#import "Player.h"
 #import "Core/SGMotionRate.h"
 #import <objc/message.h>
 #import <math.h>
@@ -8,6 +9,7 @@
 const CGFloat SGRPlayerMenuWidth = 272;
 
 static const CGFloat kCorner = 26;
+static const CGFloat kSourceHandoff = 0.015;
 static const CGFloat kLead = 18, kGlyphBox = 22, kTextX = 54, kTrail = 18, kChevronBox = 20;
 static const CGFloat kRowPadding = 9, kRowMin = 40, kSectionPadding = 6;
 static const CGFloat kTileTop = 14, kTileGlyph = 24, kTileGap = 6, kTileBottom = 12, kTileSide = 6;
@@ -316,6 +318,9 @@ static CGFloat menuStep(CGFloat x, CGFloat *velocity, CGFloat target, CGFloat ra
     NSMutableSet<NSString *> *_expanded;
     UIActivityIndicatorView *_spinner;
     CGPoint _anchor;
+    __weak UIView *_sourceButton;
+    CALayer *_buttonMask, *_previousMask;
+    BOOL _glassButtons;
     UIView *_viewport;
     CADisplayLink *_motion;
     CFTimeInterval _lastFrame;
@@ -339,10 +344,17 @@ static CGFloat menuStep(CGFloat x, CGFloat *velocity, CGFloat target, CGFloat ra
         _backdrop.layer.cornerCurve = kCACornerCurveContinuous;
     } else {
         UIVisualEffect *effect = SGGlassEffect();
+        UIColor *film = SGFlag(SGRKeyPlayerMenuDarkFilm, YES) ? [UIColor colorWithWhite:0 alpha:0.28] : nil;
+        if (film && [effect respondsToSelector:@selector(setTintColor:)]) {
+            [(id)effect setTintColor:film];
+            film = nil;
+        }
         SEL interactive = NSSelectorFromString(@"setInteractive:");
         if ([effect respondsToSelector:interactive])
             ((void (*)(id, SEL, BOOL))objc_msgSend)(effect, interactive, YES);
         UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:effect];
+        // Older blur effects have no tint setter. Keep the tint below the labels.
+        if (film) glass.contentView.backgroundColor = film;
         _backdrop = glass;
     }
     [self addSubview:_backdrop];
@@ -600,18 +612,48 @@ static CGFloat menuStep(CGFloat x, CGFloat *velocity, CGFloat target, CGFloat ra
 
 #pragma mark coming and going
 
+// The source stays in Spotify's layout and keeps its target/action. Suppress only
+// its pixels while the glass would otherwise sample a second ellipsis underneath.
+- (void)coverSource:(BOOL)covered {
+    CALayer *layer = _sourceButton.layer;
+    if (covered) {
+        if (!layer || _buttonMask) return;
+        _buttonMask = [CALayer layer];
+        _previousMask = layer.mask;
+        layer.mask = _buttonMask;
+    } else if (_buttonMask) {
+        if (layer.mask == _buttonMask) layer.mask = _previousMask;
+        _buttonMask = _previousMask = nil;
+    }
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    // Also release the source if Spotify tears down the presentation early.
+    if (_sourceButton) [self coverSource:self.window && _progress > kSourceHandoff];
+}
+
 // Move the material boundary, not a scaled image of the finished menu. The scroll
 // view stays at its final width, so labels never stretch or reflow during reveal.
 - (void)paintMenu {
     CGFloat p = _progress;
+    // With plain header icons the menu reveals down from a flat edge. There is
+    // no circular glass endpoint, even for one frame on a cancelled opening.
     CGFloat side = SGRGlassCircleSize;
-    CGRect box = CGRectMake((_anchor.x - side / 2) * (1 - p),
-                            (_anchor.y - side / 2) * (1 - p),
-                            side + (self.bounds.size.width - side) * p,
-                            side + (_menuHeight - side) * p);
+    CGFloat startWidth = _glassButtons ? side : MIN(88, self.bounds.size.width);
+    CGFloat startHeight = _glassButtons ? side : 0;
+    CGRect box = CGRectMake((_anchor.x + side / 2 - startWidth) * (1 - p),
+                            (_anchor.y - startHeight / 2) * (1 - p),
+                            startWidth + (self.bounds.size.width - startWidth) * p,
+                            startHeight + (_menuHeight - startHeight) * p);
     CGFloat fade = MIN(1, MAX(0, (p - 0.12) / 0.64));
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    // Swap the source and material on the same display frame. The final slow
+    // spring tail must not hold an empty glass button over the real control.
+    BOOL visible = p > kSourceHandoff;
+    [self coverSource:visible && self.window != nil];
+    _backdrop.hidden = !visible;
     _backdrop.frame = box;
     _viewport.bounds = box;
     _viewport.center = CGPointMake(box.size.width / 2, box.size.height / 2);
@@ -642,7 +684,7 @@ static CGFloat menuStep(CGFloat x, CGFloat *velocity, CGFloat target, CGFloat ra
     CGFloat target = _onClosed ? 0 : 1;
     _progress = menuStep(_progress, &_velocity, target, _onClosed ? 34 : 24, dt);
     _menuHeight = menuStep(_menuHeight, &_heightVelocity, self.bounds.size.height, 32, dt);
-    if (fabs(_progress - target) < 0.0005 &&
+    if (fabs(_progress - target) < (_onClosed ? kSourceHandoff : 0.0005) &&
         (_onClosed || fabs(_menuHeight - self.bounds.size.height) < 0.25)) {
         [self finishMenuMotion];
     } else {
@@ -667,7 +709,9 @@ static CGFloat menuStep(CGFloat x, CGFloat *velocity, CGFloat target, CGFloat ra
     return _motion != nil && !_onClosed;
 }
 
-- (void)growFrom:(CGPoint)anchor {
+- (void)growFrom:(CGPoint)anchor button:(UIView *)button {
+    _sourceButton = button;
+    _glassButtons = SGRPlayerHeaderGlassEnabled();
     _anchor = anchor;
     _progress = 0;
     _menuHeight = self.bounds.size.height;
@@ -676,6 +720,7 @@ static CGFloat menuStep(CGFloat x, CGFloat *velocity, CGFloat target, CGFloat ra
 
 - (void)shrinkAway:(void (^)(void))completion {
     self.userInteractionEnabled = NO;
+    _glassButtons = SGRPlayerHeaderGlassEnabled();
     _onClosed = [completion copy];
     if (!_motion) _menuHeight = self.bounds.size.height;
     [self startMenuMotion];

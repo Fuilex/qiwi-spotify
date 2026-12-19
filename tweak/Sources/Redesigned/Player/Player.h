@@ -35,6 +35,7 @@ void SGRPlayerApplyBackgroundToField(SGRArtworkField *field, SGRPlayerBackground
 
 #define SGRKeyPlayerHeaderGlass @"spotifyglass.redesign.player.headerGlass"
 BOOL SGRPlayerHeaderGlassEnabled(void);
+#define SGRKeyPlayerMenuDarkFilm @"spotifyglass.redesign.player.menuDarkFilm"
 void SGRPlayerMenuWatchMoreButton(UIView *button);
 void SGRPlayerHeaderRefreshGlass(BOOL resetEffect);
 void SGRPlayerMixPillRefreshGlass(void);

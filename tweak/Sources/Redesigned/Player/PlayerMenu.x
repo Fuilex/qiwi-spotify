@@ -757,7 +757,7 @@ static void openPlayerCard(SGRPlayerMenuTakeover *t, UIView *container) {
     placeCard(t, container);
     [t.card layoutIfNeeded];
     [UIView animateWithDuration:0.2 animations:^{ t.catcher.alpha = 1; }];
-    [t.card growFrom:anchorInCard(t)];
+    [t.card growFrom:anchorInCard(t) button:t.button];
 }
 
 // Start at touch-up. The sheet adopts this same card, including its running

@@ -44,6 +44,6 @@ extern const CGFloat SGRPlayerMenuWidth;
 - (CGFloat)preferredHeight;
 
 - (BOOL)isOpening;
-- (void)growFrom:(CGPoint)anchor;
+- (void)growFrom:(CGPoint)anchor button:(UIView *)button;
 - (void)shrinkAway:(void (^)(void))completion;
 @end

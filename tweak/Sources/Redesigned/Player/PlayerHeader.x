@@ -25,9 +25,10 @@ static void keepGlass(UIView *button) {
     if (!button) return;
     if (!SGRPlayerHeaderGlassEnabled()) {
         UIView *existing = objc_getAssociatedObject(button, &kGlassKey);
+        // A hidden effect can resurface when UIKit snapshots the header for a drag.
         if (existing) {
-            existing.hidden = YES;
-            existing.alpha = 0;
+            objc_setAssociatedObject(button, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [existing removeFromSuperview];
         }
         return;
     }
@@ -54,7 +55,7 @@ static void rebindGlassPortal(UIView *button, NSUInteger gen) {
         __weak UIView *weakButton = button;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             UIView *b = weakButton;
-            if (!b || !b.window || gen != sg_refreshGen) return;
+            if (!b || !b.window || gen != sg_refreshGen || !SGRPlayerHeaderGlassEnabled()) return;
             UIView *s = SGRGlassInside(b, &kGlassKey, SGRGlassCircleSize);
             if ([s isKindOfClass:UIVisualEffectView.class]) {
                 UIVisualEffectView *v = (UIVisualEffectView *)s;
@@ -109,6 +110,7 @@ static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers
 }
 
 void SGRPlayerHeaderRefreshGlass(BOOL resetEffect) {
+    if (!SGRPlayerHeaderGlassEnabled()) ++sg_refreshGen;
     UIViewController *unit = sg_headerUnit;
     if (!unit) return;
     UIView *host = unit.viewIfLoaded;
