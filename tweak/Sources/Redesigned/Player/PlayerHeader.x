@@ -39,12 +39,10 @@ static void keepGlass(UIView *host, UIView *button, const void *key, BOOL renew)
         objc_setAssociatedObject(host, key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
-    UIView *branch = button;
-    while (branch && branch != host && branch.superview != host) {
-        if (branch.hidden || branch.alpha <= 0.01) break;
-        branch = branch.superview;
-    }
-    if (!branch || branch.superview != host || branch.hidden || branch.alpha <= 0.01 ||
+    // Visibility on the row can change after the transition completion, without
+    // another layout. Inherit it from the same parent instead of caching it.
+    UIView *row = button.superview;
+    if (!row || button.hidden || button.alpha <= 0.01 ||
         button == sg_coveredButton || CGRectIsEmpty(button.bounds)) {
         if (disc && !disc.hidden) disc.hidden = YES;
         return;
@@ -62,11 +60,11 @@ static void keepGlass(UIView *host, UIView *button, const void *key, BOOL renew)
         disc.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.12].CGColor;
         objc_setAssociatedObject(host, key, disc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (disc.superview != host || [host.subviews indexOfObjectIdenticalTo:disc] >
-                                  [host.subviews indexOfObjectIdenticalTo:branch])
-        [host insertSubview:disc belowSubview:branch];
+    if (disc.superview != row || [row.subviews indexOfObjectIdenticalTo:disc] >
+                                 [row.subviews indexOfObjectIdenticalTo:button])
+        [row insertSubview:disc belowSubview:button];
     CGPoint center = [button convertPoint:CGPointMake(CGRectGetMidX(button.bounds), CGRectGetMidY(button.bounds))
-                                   toView:host];
+                                   toView:row];
     if (!CGPointEqualToPoint(disc.center, center)) disc.center = center;
     if (disc.hidden) disc.hidden = NO;
 
@@ -125,7 +123,9 @@ static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers
     }
 }
 
-void SGRPlayerHeaderRefreshGlass(BOOL resetEffect) {
+static NSUInteger sg_refreshTicket;
+
+static void refreshHeader(BOOL resetEffect, NSUInteger retries, NSUInteger ticket) {
     UIViewController *unit = sg_headerUnit;
     if (!unit) return;
     UIView *host = unit.viewIfLoaded;
@@ -134,6 +134,22 @@ void SGRPlayerHeaderRefreshGlass(BOOL resetEffect) {
     static const void *keys[] = {&kCloseKey, &kMoreKey};
     NSArray<NSString *> *ids = @[@"now-playing-minimize-button", @"Context menu"];
     glassInside(unit, ids, keys, resetEffect && !unit.transitionCoordinator.isInteractive);
+
+    // A replacement control can still be hidden or have empty bounds at completion.
+    // Recheck only missing decorations. Never remove a working effect while waiting.
+    if (!retries || sg_coveredButton || !SGRPlayerHeaderGlassEnabled()) return;
+    UIView *close = objc_getAssociatedObject(host, &kCloseDiscKey);
+    UIView *more = objc_getAssociatedObject(host, &kMoreDiscKey);
+    if (close && !close.hidden && more && !more.hidden) return;
+    __weak UIViewController *expected = unit;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 60), dispatch_get_main_queue(), ^{
+        if (ticket == sg_refreshTicket && expected && expected == sg_headerUnit)
+            refreshHeader(NO, retries - 1, ticket);
+    });
+}
+
+void SGRPlayerHeaderRefreshGlass(BOOL resetEffect) {
+    refreshHeader(resetEffect, 12, ++sg_refreshTicket);
 }
 
 %hook _TtC20NowPlaying_ModesImpl18HeaderElementsUnit
