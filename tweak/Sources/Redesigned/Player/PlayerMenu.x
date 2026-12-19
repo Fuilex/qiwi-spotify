@@ -13,7 +13,7 @@
 static const NSTimeInterval kMenuAfterTap = 3;
 static const NSTimeInterval kRowsWait = 4;
 // The black behind the card; Spotify's dimming is 0.7, which is a sheet's and not a menu's.
-static const CGFloat kDimming = 0.2;
+static const CGFloat kDimming = 0.10;
 // A sheet hidden as its presentation begins and still without a menu taken over by then is shown again.
 static const NSTimeInterval kClaimWait = 1;
 // How often the table is looked at while the card waits for Spotify's rows.
@@ -67,14 +67,22 @@ static UIImage *symbol(NSString *name) {
 
 #pragma mark - the player's ⋯
 
+static void previewPlayerMenu(UIView *button);
+
 @interface SGRPlayerMoreTapWatcher : NSObject <UIGestureRecognizerDelegate>
 @end
 
 @implementation SGRPlayerMoreTapWatcher
 - (void)tapped:(id)sender {
     UIView *button = [sender isKindOfClass:UIGestureRecognizer.class] ? ((UIGestureRecognizer *)sender).view : sender;
+    // The control action and simultaneous recognizer can report the same tap.
+    static CFTimeInterval lastTap;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!button.window || (button == sgr_moreButton && now - lastTap < 0.15)) return;
+    lastTap = now;
     sgr_moreButton = button;
-    sgr_moreTappedAt = CACurrentMediaTime();
+    sgr_moreTappedAt = now;
+    previewPlayerMenu(button);
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
     return YES;
@@ -404,7 +412,7 @@ static void hideSheet(SGRPlayerMenuTakeover *t, UIView *container) {
 }
 
 static void placeCard(SGRPlayerMenuTakeover *t, UIView *container) {
-    if (!t.revealed) hideSheet(t, container);
+    if (!t.revealed && t.sheet) hideSheet(t, container);
     UIView *button = t.button;
     CGRect anchor = button.window && button.window == container.window ? [button convertRect:button.bounds toView:container] : CGRectNull;
     CGFloat width = SGRPlayerMenuWidth, right, top;
@@ -419,7 +427,6 @@ static void placeCard(SGRPlayerMenuTakeover *t, UIView *container) {
     CGFloat bottom = container.bounds.size.height - MAX(container.safeAreaInsets.bottom, SGRSideMargin) - SGRGrid;
     t.card.maxHeight = MAX(120, bottom - top);
     CGFloat height = MIN(t.card.preferredHeight, t.card.maxHeight);
-    // Bounds and centre, not the frame: the card may be mid-growth, under a transform.
     t.card.bounds = CGRectMake(0, 0, width, height);
     t.card.center = CGPointMake(x + width / 2, top + height / 2);
     t.catcher.frame = container.bounds;
@@ -710,14 +717,9 @@ static void fire(SGRPlayerMenuTakeover *t, SGRPlayerMenuSpotifyRow *row) {
 
 #pragma mark the pass
 
-static void pass(SGRPlayerMenuTakeover *t) {
-    if (t.revealed || t.closing) return;
-    UIViewController *menu = t.menu;
-    if (!t.sheet) t.sheet = presentedSheet(menu);
-    UIView *container = t.sheet.presentationController.containerView;
-    if (!container) return;
-    hideSheet(t, container);
+static SGRPlayerMenuTakeover *pendingPreview;
 
+static void mountPlayerCard(SGRPlayerMenuTakeover *t, UIView *container) {
     if (!t.card) {
         t.catcher = [UIControl new];
         t.catcher.backgroundColor = [UIColor colorWithWhite:0 alpha:kDimming];
@@ -738,7 +740,8 @@ static void pass(SGRPlayerMenuTakeover *t) {
             t.signature = signatureOf(last);
             [t.card showSections:sectionsFor(t, last)];
         } else {
-            [t.card showLoading];
+            // These controls are local. Start with real rows even on a cold launch.
+            [t.card showSections:sectionsFor(t, @[])];
         }
     }
     if (t.catcher.superview != container) [container addSubview:t.catcher];
@@ -747,6 +750,64 @@ static void pass(SGRPlayerMenuTakeover *t) {
         [container bringSubviewToFront:t.catcher];
         [container bringSubviewToFront:t.card];
     }
+}
+
+static void openPlayerCard(SGRPlayerMenuTakeover *t, UIView *container) {
+    t.grown = YES;
+    placeCard(t, container);
+    [t.card layoutIfNeeded];
+    [UIView animateWithDuration:0.2 animations:^{ t.catcher.alpha = 1; }];
+    [t.card growFrom:anchorInCard(t)];
+}
+
+// Start at touch-up. The sheet adopts this same card, including its running
+// spring. Only a mounted Spotify menu may handle selections or dismissal.
+static void previewPlayerMenu(UIView *button) {
+    UIWindow *window = button.window;
+    if (!window || !sgr_menuOn || pendingPreview) return;
+    SGRPlayerMenuTakeover *t = [SGRPlayerMenuTakeover new];
+    pendingPreview = t;
+    t.button = button;
+    t.tappedAt = sgr_moreTappedAt;
+    mountPlayerCard(t, window);
+    t.card.userInteractionEnabled = NO;
+    t.catcher.userInteractionEnabled = NO;
+    t.card.accessibilityViewIsModal = NO;
+    t.card.accessibilityElementsHidden = YES;
+    openPlayerCard(t, window);
+
+    __weak SGRPlayerMenuTakeover *weak = t;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kClaimWait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SGRPlayerMenuTakeover *preview = weak;
+        if (!preview || pendingPreview != preview) return;
+        pendingPreview = nil;
+        if (!preview.menu) {
+            closeCard(preview);
+        } else {
+            // The controller was created but never received a presentation host.
+            [preview.catcher removeFromSuperview];
+            [preview.card removeFromSuperview];
+            preview.catcher = nil;
+            preview.card = nil;
+            preview.grown = NO;
+        }
+    });
+}
+
+static void pass(SGRPlayerMenuTakeover *t) {
+    if (t.revealed || t.closing) return;
+    UIViewController *menu = t.menu;
+    if (!t.sheet) t.sheet = presentedSheet(menu);
+    UIView *container = t.sheet.presentationController.containerView;
+    if (!container) return;
+    hideSheet(t, container);
+
+    if (pendingPreview == t) pendingPreview = nil;
+    mountPlayerCard(t, container);
+    t.card.accessibilityViewIsModal = YES;
+    t.card.accessibilityElementsHidden = NO;
+    t.catcher.userInteractionEnabled = YES;
+    t.card.userInteractionEnabled = YES;
 
     UITableView *table = tableIn(menu.viewIfLoaded, 0);
     BOOL complete = NO;
@@ -785,11 +846,13 @@ static void pass(SGRPlayerMenuTakeover *t) {
     }
 
     if (!t.grown) {
-        t.grown = YES;
-        placeCard(t, container);
-        [t.card layoutIfNeeded];
-        [UIView animateWithDuration:0.2 animations:^{ t.catcher.alpha = 1; }];
-        [t.card growFrom:anchorInCard(t)];
+        openPlayerCard(t, container);
+    } else if (changed && t.card.isOpening) {
+        // The reveal already tracks a changing target height. Don't start a second spring.
+        [UIView performWithoutAnimation:^{
+            placeCard(t, container);
+            [t.card layoutIfNeeded];
+        }];
     } else if (changed) {
         [t.card layoutIfNeeded];
         SGRAnimate(SGRMotionLayout, ^{
@@ -823,7 +886,10 @@ static SGRPlayerMenuTakeover *takeoverFor(UIViewController *menu) {
         objc_setAssociatedObject(menu, &kTakeoverKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return nil;
     }
-    SGRPlayerMenuTakeover *t = [SGRPlayerMenuTakeover new];
+    SGRPlayerMenuTakeover *t = pendingPreview;
+    if (!t || t.menu || t.closing || t.button != sgr_moreButton ||
+        (menu.viewIfLoaded.window && menu.viewIfLoaded.window != t.card.window))
+        t = [SGRPlayerMenuTakeover new];
     t.tappedAt = sgr_moreTappedAt ?: CACurrentMediaTime();
     sgr_moreTappedAt = 0;
     t.menu = menu;
@@ -858,56 +924,10 @@ static SGRPlayerMenuTakeover *takeoverFor(UIViewController *menu) {
             return;
         }
         SGLog(@"redesign player menu: no rows of Spotify's %.0f s after the tap, still waiting with %@", kRowsWait,
-              strong.provisional ? @"the last menu's rows" : @"a spinner");
+              strong.provisional ? @"the last menu's rows" : @"local controls");
     });
     SGLog(@"redesign player menu: the ⋯'s sheet taken over");
     return t;
-}
-
-#pragma mark - what darkens the screen as the menu opens
-
-static NSString *darkness(UIColor *color) {
-    CGFloat white = 1, alpha = 0;
-    if (!color || ![color getWhite:&white alpha:&alpha]) {
-        CGFloat r, g, b;
-        if (![color getRed:&r green:&g blue:&b alpha:&alpha]) return nil;
-        white = (r + g + b) / 3;
-    }
-    return alpha >= 0.3 && white < 0.15 ? [NSString stringWithFormat:@"%.2f@%.2f", white, alpha] : nil;
-}
-
-static void findDark(UIView *view, UIView *window, CGFloat alpha, int depth, NSMutableArray<NSString *> *out) {
-    if (view.hidden || view.alpha < 0.01 || depth > 40 || out.count > 20) return;
-    alpha *= view.alpha;
-    CGRect frame = [view convertRect:view.bounds toView:window];
-    CGRect screen = CGRectIntersection(frame, window.bounds);
-    BOOL covers = !CGRectIsNull(screen) && screen.size.width * screen.size.height > 0.6 * window.bounds.size.width * window.bounds.size.height;
-    if (!covers) return;
-    NSString *dark = darkness(view.backgroundColor) ?: (view.layer.backgroundColor ? darkness([UIColor colorWithCGColor:view.layer.backgroundColor]) : nil);
-    if (dark && alpha > 0.05) {
-        [out addObject:[NSString stringWithFormat:@"%@%@ bg %@ alpha %.2f", NSStringFromClass(view.class),
-                        view.accessibilityIdentifier.length ? [@" id=" stringByAppendingString:view.accessibilityIdentifier] : @"", dark, alpha]];
-    }
-    for (UIView *child in view.subviews) findDark(child, window, alpha, depth + 1, out);
-}
-
-static void logDarkness(UIView *anyView) {
-    static int menus;
-    if (menus++ >= 2) return;
-    for (NSNumber *after in @[@0, @0.02, @0.05, @0.1, @0.2, @0.4]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(after.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            UIWindowScene *scene = anyView.window.windowScene;
-            NSMutableArray<NSString *> *lines = [NSMutableArray array];
-            for (UIWindow *window in scene.windows) {
-                if (window.hidden) continue;
-                NSMutableArray<NSString *> *dark = [NSMutableArray array];
-                findDark(window, window, 1, 0, dark);
-                [lines addObject:[NSString stringWithFormat:@"%@ level %.0f: %@", NSStringFromClass(window.class), window.windowLevel,
-                                  dark.count ? [dark componentsJoinedByString:@"; "] : @"nothing dark over it"]];
-            }
-            SGLog(@"redesign player menu: %.2f s after the sheet began: %@", after.doubleValue, [lines componentsJoinedByString:@" | "]);
-        });
-    }
 }
 
 %hook _TtC22NavigationUI_SheetImpl27SheetPresentationController
@@ -919,7 +939,6 @@ static void logDarkness(UIView *anyView) {
     if (!moreTappedRecently() || !holdsContextMenu(sheet, 0)) return;
     objc_setAssociatedObject(sheet, &kClaimKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     hidePresentation(presentation.presentedView, presentation.containerView);
-    logDarkness(presentation.containerView ?: presentation.presentingViewController.view);
     // A claimed sheet whose menu is never taken over would stay out of sight with nothing in its place.
     __weak UIPresentationController *weak = presentation;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kClaimWait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{

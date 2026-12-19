@@ -1,5 +1,8 @@
 #import <UIKit/UIKit.h>
 
+// Both compact transition hooks must leave gesture-driven presentations to Spotify.
+FOUNDATION_EXPORT BOOL SGRNativePlayerOpening(id<UIViewControllerContextTransitioning> context);
+
 @class SGRArtworkField;
 @class SGModSection;
 

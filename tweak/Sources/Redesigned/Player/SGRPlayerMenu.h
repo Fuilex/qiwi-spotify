@@ -43,6 +43,7 @@ extern const CGFloat SGRPlayerMenuWidth;
 // The content's height at SGRPlayerMenuWidth, uncapped.
 - (CGFloat)preferredHeight;
 
+- (BOOL)isOpening;
 - (void)growFrom:(CGPoint)anchor;
 - (void)shrinkAway:(void (^)(void))completion;
 @end

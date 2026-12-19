@@ -1,6 +1,8 @@
 #import "Core/SGCore.h"
+#import "Redesigned/Player/Player.h"
 
 @interface SPTBarOverlayPresentationTransition : NSObject
+- (id<UIViewControllerContextTransitioning>)transitioningContext;
 - (UIView *)bottomBarView;
 - (UIView *)tabBarView;
 @end
@@ -76,11 +78,13 @@ static void backWithGlass(UIView *snapshot, UIView *source, NSString *what) {
 
 %hook SPTBarOverlayPresentationTransition
 - (void)setBarSnapshotView:(UIView *)view {
-    backWithGlass(view, [self bottomBarView], @"bar");
+    if (![self respondsToSelector:@selector(transitioningContext)] || !SGRNativePlayerOpening([self transitioningContext]))
+        backWithGlass(view, [self bottomBarView], @"bar");
     %orig;
 }
 - (void)setTabBarSnapshotView:(UIView *)view {
-    backWithGlass(view, [self tabBarView], @"tab bar");
+    if (![self respondsToSelector:@selector(transitioningContext)] || !SGRNativePlayerOpening([self transitioningContext]))
+        backWithGlass(view, [self tabBarView], @"tab bar");
     %orig;
 }
 %end
@@ -92,7 +96,9 @@ static id ivarNamed(id object, const char *name) {
 
 %hook _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition
 - (void)animateTransition:(id)context {
+    BOOL native = SGRNativePlayerOpening(context);
     %orig;
+    if (native || SGRNativePlayerOpening(context)) return;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ SGLog(@"player transition: CompactOverlayTransition animates, snapshots %@ / %@",
                                   [ivarNamed(self, "npbSnapshotView") class], [ivarNamed(self, "tabBarSnapshotView") class]); });

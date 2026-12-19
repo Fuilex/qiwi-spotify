@@ -1,6 +1,9 @@
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "SGRPlayerMenu.h"
+#import "Core/SGMotionRate.h"
+#import <objc/message.h>
+#import <math.h>
 
 const CGFloat SGRPlayerMenuWidth = 272;
 
@@ -297,6 +300,15 @@ static void placeGlyph(UIImageView *glyph, CGRect box) {
 
 #pragma mark - the card
 
+// Exact critically damped step. Keep velocity when the tap is reversed or rows arrive.
+static CGFloat menuStep(CGFloat x, CGFloat *velocity, CGFloat target, CGFloat rate, CGFloat dt) {
+    CGFloat delta = x - target;
+    CGFloat slope = *velocity + rate * delta;
+    CGFloat decay = exp(-rate * dt);
+    *velocity = (*velocity - rate * slope * dt) * decay;
+    return target + (delta + slope * dt) * decay;
+}
+
 @implementation SGRPlayerMenuCard {
     UIView *_backdrop;
     UIScrollView *_scroll;
@@ -304,6 +316,11 @@ static void placeGlyph(UIImageView *glyph, CGRect box) {
     NSMutableSet<NSString *> *_expanded;
     UIActivityIndicatorView *_spinner;
     CGPoint _anchor;
+    UIView *_viewport;
+    CADisplayLink *_motion;
+    CFTimeInterval _lastFrame;
+    CGFloat _progress, _velocity, _menuHeight, _heightVelocity;
+    void (^_onClosed)(void);
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -322,23 +339,31 @@ static void placeGlyph(UIImageView *glyph, CGRect box) {
         _backdrop.layer.cornerCurve = kCACornerCurveContinuous;
     } else {
         UIVisualEffect *effect = SGGlassEffect();
-        // A dark film in the glass, so white words read over the brightest cover behind it.
-        if ([effect respondsToSelector:@selector(setTintColor:)]) [(id)effect setTintColor:[UIColor colorWithWhite:0 alpha:0.28]];
+        SEL interactive = NSSelectorFromString(@"setInteractive:");
+        if ([effect respondsToSelector:interactive])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(effect, interactive, YES);
         UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:effect];
         _backdrop = glass;
     }
-    _backdrop.userInteractionEnabled = NO;
     [self addSubview:_backdrop];
+    UIView *content = _backdrop;
+    if ([_backdrop isKindOfClass:UIVisualEffectView.class]) {
+        SGShapeGlass(_backdrop, kCorner, NO);
+        content = ((UIVisualEffectView *)_backdrop).contentView;
+    }
+    _viewport = [UIView new];
+    _viewport.clipsToBounds = YES;
+    _viewport.layer.cornerRadius = kCorner;
+    _viewport.layer.cornerCurve = kCACornerCurveContinuous;
+    [content addSubview:_viewport];
+    _progress = 1;
 
     _scroll = [UIScrollView new];
     _scroll.backgroundColor = UIColor.clearColor;
     _scroll.showsHorizontalScrollIndicator = NO;
     _scroll.alwaysBounceVertical = NO;
     _scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
-    _scroll.layer.cornerRadius = kCorner;
-    _scroll.layer.cornerCurve = kCACornerCurveContinuous;
-    _scroll.clipsToBounds = YES;
-    [self addSubview:_scroll];
+    [_viewport addSubview:_scroll];
     return self;
 }
 
@@ -561,8 +586,11 @@ static void placeGlyph(UIImageView *glyph, CGRect box) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect bounds = self.bounds;
-    _backdrop.frame = bounds;
-    if ([_backdrop isKindOfClass:UIVisualEffectView.class]) SGShapeGlass(_backdrop, kCorner, NO);
+    if (!_motion) {
+        _backdrop.frame = bounds;
+        _viewport.bounds = bounds;
+        _viewport.center = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+    }
     _scroll.frame = bounds;
     CGFloat height = [self pass:YES width:bounds.size.width];
     _scroll.contentSize = CGSizeMake(bounds.size.width, height);
@@ -572,39 +600,84 @@ static void placeGlyph(UIImageView *glyph, CGRect box) {
 
 #pragma mark coming and going
 
-// A scale of `scale` about `anchor`, a point in the card's own coordinates.
-- (CGAffineTransform)scale:(CGFloat)scale about:(CGPoint)anchor {
-    CGSize size = self.bounds.size;
-    CGFloat dx = anchor.x - size.width / 2, dy = anchor.y - size.height / 2;
-    return CGAffineTransformTranslate(CGAffineTransformScale(CGAffineTransformMakeTranslation(dx, dy), scale, scale), -dx, -dy);
+// Move the material boundary, not a scaled image of the finished menu. The scroll
+// view stays at its final width, so labels never stretch or reflow during reveal.
+- (void)paintMenu {
+    CGFloat p = _progress;
+    CGFloat side = SGRGlassCircleSize;
+    CGRect box = CGRectMake((_anchor.x - side / 2) * (1 - p),
+                            (_anchor.y - side / 2) * (1 - p),
+                            side + (self.bounds.size.width - side) * p,
+                            side + (_menuHeight - side) * p);
+    CGFloat fade = MIN(1, MAX(0, (p - 0.12) / 0.64));
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _backdrop.frame = box;
+    _viewport.bounds = box;
+    _viewport.center = CGPointMake(box.size.width / 2, box.size.height / 2);
+    _scroll.alpha = fade * fade * (3 - 2 * fade);
+    [CATransaction commit];
+}
+
+- (void)finishMenuMotion {
+    [_motion invalidate];
+    _motion = nil;
+    _progress = _onClosed ? 0 : 1;
+    _velocity = _heightVelocity = 0;
+    _menuHeight = self.bounds.size.height;
+    [self paintMenu];
+    void (^completion)(void) = _onClosed;
+    _onClosed = nil;
+    if (completion) completion();
+}
+
+- (void)advanceMenu:(CADisplayLink *)link {
+    if (!self.window) {
+        [self finishMenuMotion];
+        return;
+    }
+    // A slow first Spotify layout must not consume the entire opening.
+    CGFloat dt = MIN(1.0 / 30, MAX(0, link.targetTimestamp - _lastFrame));
+    _lastFrame = link.targetTimestamp;
+    CGFloat target = _onClosed ? 0 : 1;
+    _progress = menuStep(_progress, &_velocity, target, _onClosed ? 34 : 24, dt);
+    _menuHeight = menuStep(_menuHeight, &_heightVelocity, self.bounds.size.height, 32, dt);
+    if (fabs(_progress - target) < 0.0005 &&
+        (_onClosed || fabs(_menuHeight - self.bounds.size.height) < 0.25)) {
+        [self finishMenuMotion];
+    } else {
+        [self paintMenu];
+    }
+}
+
+- (void)startMenuMotion {
+    if (!self.window || SGRReduceMotion()) {
+        [self finishMenuMotion];
+        return;
+    }
+    [self paintMenu];
+    if (_motion) return;
+    _lastFrame = CACurrentMediaTime();
+    _motion = [CADisplayLink displayLinkWithTarget:self selector:@selector(advanceMenu:)];
+    if (@available(iOS 15.0, *)) _motion.preferredFrameRateRange = SGMotionRate(self.window);
+    [_motion addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+
+- (BOOL)isOpening {
+    return _motion != nil && !_onClosed;
 }
 
 - (void)growFrom:(CGPoint)anchor {
     _anchor = anchor;
-    self.alpha = 0;
-    if (SGRReduceMotion()) {
-        [UIView animateWithDuration:0.2 animations:^{ self.alpha = 1; }];
-        return;
-    }
-    self.transform = [self scale:0.35 about:anchor];
-    [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0
-                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                     animations:^{
-        self.transform = CGAffineTransformIdentity;
-    } completion:nil];
-    [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut
-                     animations:^{ self.alpha = 1; } completion:nil];
+    _progress = 0;
+    _menuHeight = self.bounds.size.height;
+    [self startMenuMotion];
 }
 
 - (void)shrinkAway:(void (^)(void))completion {
     self.userInteractionEnabled = NO;
-    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn
-                     animations:^{
-        self.alpha = 0;
-        if (!SGRReduceMotion()) self.transform = [self scale:0.6 about:self->_anchor];
-    } completion:^(BOOL finished) {
-        if (completion) completion();
-    }];
+    _onClosed = [completion copy];
+    if (!_motion) _menuHeight = self.bounds.size.height;
+    [self startMenuMotion];
 }
-
 @end

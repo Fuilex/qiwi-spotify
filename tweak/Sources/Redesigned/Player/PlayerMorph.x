@@ -1203,7 +1203,7 @@ static SGRPlayerMorph *legacyMorphFor(SPTBarOverlayPresentationTransition *trans
     SGRPlayerMorph *morph = objc_getAssociatedObject(transition, &kLegacyMorphKey);
     if (!create) return morph;
     id<UIViewControllerContextTransitioning> context = [transition transitioningContext];
-    if (!context || context.isInteractive || context.transitionWasCancelled) {
+    if (!context || SGRNativePlayerOpening(context) || context.isInteractive || context.transitionWasCancelled) {
         if (morph) {
             [morph tearDownWithGlassReset:NO];
             objc_setAssociatedObject(transition, &kLegacyMorphKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1523,6 +1523,11 @@ static SGRMorphCoordinator *sg_activeCoordinator;
 
 - (void)tick:(CADisplayLink *)link {
     if (_phase == SGRMorphPhaseDisposed) return;
+    if (_phase == SGRMorphPhaseOpening && (_context.isInteractive || _context.transitionWasCancelled)) {
+        if (_context.isInteractive) SGRNativePlayerOpening(_context);
+        [self finishWithGlassReset:YES];
+        return;
+    }
 
     UIView *container = _container, *overlay = _overlay;
     BOOL observing = _phase == SGRMorphPhaseInteractivePulling;
@@ -1665,8 +1670,28 @@ static id ivarOf(id object, const char *name) {
 
 static char kCoordinatorKey, kTransitionSessionKey, kStartingInteractionKey;
 
+// A nested animateTransition: can run before UIKit reports isInteractive.
+// Latch on the context, so releasing the finger cannot start a second animation.
+static char kNativePlayerOpeningKey;
+static BOOL nativeOpening(id<UIViewControllerContextTransitioning> context, BOOL gesture) {
+    if (!context) return NO;
+    if (objc_getAssociatedObject(context, &kNativePlayerOpeningKey)) return YES;
+    UIViewController *to = [context viewControllerForKey:UITransitionContextToViewControllerKey];
+    UIViewController *from = [context viewControllerForKey:UITransitionContextFromViewControllerKey];
+    if (!to.isBeingPresented && (from.isBeingDismissed || !from || to.presentingViewController != from)) return NO;
+    if (!gesture && !context.isInteractive &&
+        !to.transitionCoordinator.initiallyInteractive && !from.transitionCoordinator.initiallyInteractive &&
+        !to.transitionCoordinator.isInteractive && !from.transitionCoordinator.isInteractive) return NO;
+    objc_setAssociatedObject(context, &kNativePlayerOpeningKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return YES;
+}
+
+BOOL SGRNativePlayerOpening(id<UIViewControllerContextTransitioning> context) {
+    return nativeOpening(context, NO);
+}
+
 static void startCompactTransition(id transition, id<UIViewControllerContextTransitioning> context, BOOL gesture) {
-    if (SGRReduceMotion() || !context) return;
+    if (SGRReduceMotion() || !context || nativeOpening(context, gesture)) return;
     UIView *container = context.containerView;
     if (!container || container.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassRegular) return;
 
@@ -1734,6 +1759,12 @@ static void startCompactTransition(id transition, id<UIViewControllerContextTran
 }
 
 - (void)startInteractiveTransition:(id<UIViewControllerContextTransitioning>)context {
+    // Restore any interrupted tap's hidden views before Spotify takes its snapshots.
+    if (nativeOpening(context, YES)) {
+        SGRMorphCoordinator *prior = sg_activeCoordinator;
+        if (prior.context == context || prior.container == context.containerView)
+            [prior finishWithGlassReset:YES];
+    }
     // Spotify can call animateTransition: from inside this method.
     objc_setAssociatedObject(self, &kStartingInteractionKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
