@@ -20,37 +20,62 @@ BOOL SGRPlayerHeaderGlassEnabled(void) {
     return SGFlag(SGRKeyPlayerHeaderGlass, YES);
 }
 
-static void keepGlass(UIView *button, BOOL renew) {
-    if (!button) return;
-    UIView *old = objc_getAssociatedObject(button, &kGlassKey);
+// Own the material at header level. Spotify can rebuild or composite its
+// controls independently during an interactive dismissal.
+static char kCloseDiscKey, kMoreDiscKey;
+static __weak UIView *sg_coveredButton;
+
+void SGRPlayerHeaderCoverButton(UIView *button, BOOL covered) {
+    if (!button || (!covered && sg_coveredButton != button)) return;
+    sg_coveredButton = covered ? button : nil;
+    SGRPlayerHeaderRefreshGlass(NO);
+}
+
+static void keepGlass(UIView *host, UIView *button, const void *key, BOOL renew) {
+    if (!host) return;
+    UIView *disc = objc_getAssociatedObject(host, key);
     if (!SGRPlayerHeaderGlassEnabled()) {
-        if (old) {
-            objc_setAssociatedObject(button, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [old removeFromSuperview];
-        }
+        [disc removeFromSuperview];
+        objc_setAssociatedObject(host, key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    UIView *branch = button;
+    while (branch && branch != host && branch.superview != host) {
+        if (branch.hidden || branch.alpha <= 0.01) break;
+        branch = branch.superview;
+    }
+    if (!branch || branch.superview != host || branch.hidden || branch.alpha <= 0.01 ||
+        button == sg_coveredButton || CGRectIsEmpty(button.bounds)) {
+        if (disc && !disc.hidden) disc.hidden = YES;
         return;
     }
 
-    // UIKit can leave a live button with an empty effect after a cancelled pull.
-    // Install a fully configured replacement before removing the old backdrop.
-    // Only the decoration changes, never the button, gesture targets or menu mask.
-    BOOL effectView = [old isKindOfClass:UIVisualEffectView.class];
-    BOOL missing = effectView && !((UIVisualEffectView *)old).effect;
-    if (missing || (renew && effectView && button.window)) {
-        [UIView performWithoutAnimation:^{
-            objc_setAssociatedObject(button, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            UIView *fresh = SGRGlassInside(button, &kGlassKey, SGRGlassCircleSize);
-            if (fresh && fresh != old) {
-                [old removeFromSuperview];
-            } else if (!fresh) {
-                objc_setAssociatedObject(button, &kGlassKey, old, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-        }];
-        return;
+    CGFloat side = SGRGlassCircleSize;
+    if (!disc) {
+        disc = [[UIView alloc] initWithFrame:CGRectMake(0, 0, side, side)];
+        disc.userInteractionEnabled = NO;
+        disc.accessibilityElementsHidden = YES;
+        // A faint base keeps the circle readable while UIKit rebinds the backdrop.
+        disc.layer.cornerRadius = side / 2;
+        disc.backgroundColor = [UIColor colorWithWhite:1 alpha:0.075];
+        disc.layer.borderWidth = 1.0 / MAX(1, host.traitCollection.displayScale);
+        disc.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.12].CGColor;
+        objc_setAssociatedObject(host, key, disc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    UIView *shape = SGRGlassInside(button, &kGlassKey, SGRGlassCircleSize);
-    if (shape.hidden) shape.hidden = NO;
-    if (shape.alpha < 1) shape.alpha = 1;
+    if (disc.superview != host || [host.subviews indexOfObjectIdenticalTo:disc] >
+                                  [host.subviews indexOfObjectIdenticalTo:branch])
+        [host insertSubview:disc belowSubview:branch];
+    CGPoint center = [button convertPoint:CGPointMake(CGRectGetMidX(button.bounds), CGRectGetMidY(button.bounds))
+                                   toView:host];
+    if (!CGPointEqualToPoint(disc.center, center)) disc.center = center;
+    if (disc.hidden) disc.hidden = NO;
+
+    UIView *old = objc_getAssociatedObject(disc, &kGlassKey);
+    BOOL replace = [old isKindOfClass:UIVisualEffectView.class] &&
+                   (renew || !((UIVisualEffectView *)old).effect);
+    if (replace) objc_setAssociatedObject(disc, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UIView *glass = SGRGlassInside(disc, &kGlassKey, side);
+    if (replace && glass != old) [old removeFromSuperview];
 }
 
 static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers, const void **findKeys, BOOL renew) {
@@ -59,7 +84,9 @@ static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers
     NSUInteger found = 0;
     for (NSUInteger i = 0; i < identifiers.count; i++) {
         UIView *button = SGRFindByIdentifier(host, identifiers[i], findKeys[i]);
+        const void *discKey = findKeys[i] == &kCloseKey ? &kCloseDiscKey : &kMoreDiscKey;
         if (!button) {
+            keepGlass(host, nil, discKey, NO);
             static NSMutableSet<NSString *> *missing;
             if (!missing) missing = [NSMutableSet set];
             if (![missing containsObject:identifiers[i]]) {
@@ -68,11 +95,18 @@ static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers
             }
             continue;
         }
-        keepGlass(button, renew);
+        [UIView performWithoutAnimation:^{
+            keepGlass(host, button, discKey, renew);
+        }];
         if (!objc_getAssociatedObject(button, &kWatchKey)) {
             objc_setAssociatedObject(button, &kWatchKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            __weak UIView *weakHost = host;
+            const void *lookupKey = findKeys[i];
+            NSString *identifier = identifiers[i];
             SGRObserveLayout(button, ^(UIView *v) {
-                keepGlass(v, NO);
+                UIView *root = weakHost;
+                if (root && SGRFindByIdentifier(root, identifier, lookupKey) == v)
+                    keepGlass(root, v, discKey, NO);
             });
         }
         if ([identifiers[i] isEqualToString:@"Context menu"]) {
@@ -87,7 +121,7 @@ static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers
     NSString *unitName = NSStringFromClass(unit.class);
     if (![logged containsObject:unitName]) {
         [logged addObject:unitName];
-        SGLog(@"redesign player: glass inside %lu of %lu buttons in %@", (unsigned long)found, (unsigned long)identifiers.count, unitName);
+        SGLog(@"redesign player: glass behind %lu of %lu buttons in %@", (unsigned long)found, (unsigned long)identifiers.count, unitName);
     }
 }
 
@@ -109,6 +143,22 @@ void SGRPlayerHeaderRefreshGlass(BOOL resetEffect) {
     static const void *keys[] = {&kCloseKey, &kMoreKey};
     glassInside((UIViewController *)self, @[@"now-playing-minimize-button", @"Context menu"], keys, NO);
 }
+- (void)viewWillDisappear:(BOOL)animated {
+    %orig;
+    UIViewController *unit = (UIViewController *)self;
+    id<UIViewControllerTransitionCoordinator> driver = unit.transitionCoordinator;
+    if (!driver.initiallyInteractive && !driver.isInteractive) return;
+    // The gesture can end long before the player settles back into place.
+    // Re-resolve both anchors on the returning header after UIKit finishes.
+    __weak UIViewController *weakUnit = unit;
+    [driver animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> result) {
+        UIViewController *returning = weakUnit;
+        if (!result.isCancelled || !returning.viewIfLoaded.window) return;
+        sg_headerUnit = returning;
+        SGRPlayerHeaderRefreshGlass(NO);
+    }];
+}
+
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     sg_headerUnit = (UIViewController *)self;

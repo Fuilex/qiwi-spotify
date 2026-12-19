@@ -621,9 +621,11 @@ static CGFloat menuStep(CGFloat x, CGFloat *velocity, CGFloat target, CGFloat ra
         _buttonMask = [CALayer layer];
         _previousMask = layer.mask;
         layer.mask = _buttonMask;
+        SGRPlayerHeaderCoverButton(_sourceButton, YES);
     } else if (_buttonMask) {
         if (layer.mask == _buttonMask) layer.mask = _previousMask;
         _buttonMask = _previousMask = nil;
+        SGRPlayerHeaderCoverButton(_sourceButton, NO);
     }
 }
 

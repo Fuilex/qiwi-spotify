@@ -38,6 +38,7 @@ BOOL SGRPlayerHeaderGlassEnabled(void);
 #define SGRKeyPlayerMenuDarkFilm @"spotifyglass.redesign.player.menuDarkFilm"
 void SGRPlayerMenuWatchMoreButton(UIView *button);
 void SGRPlayerHeaderRefreshGlass(BOOL resetEffect);
+void SGRPlayerHeaderCoverButton(UIView *button, BOOL covered);
 void SGRPlayerMixPillRefreshGlass(void);
 
 // The field behind the player, nil until the player has laid out once (PlayerField.x).
