@@ -37,6 +37,35 @@ static CFTimeInterval sg_tappedUntil;
 static CFTimeInterval sg_lastTapEvent;
 static BOOL sg_tappedPaused;
 static __weak UIView *sg_controlsHost;
+static __weak SGRGlyphView *sg_pressedGlyph;
+static BOOL sg_pressedTargetPaused;
+
+// The glyph follows the finger. Spotify still owns playback, hit testing,
+// accessibility and any haptics attached to the control.
+static void pressGlyph(SGRGlyphView *glyph, BOOL down) {
+    if (!glyph) return;
+    if (down && sg_pressedGlyph && sg_pressedGlyph != glyph) pressGlyph(sg_pressedGlyph, NO);
+    if (!down && sg_pressedGlyph != glyph) return;
+    // A synchronous Spotify callback can change the icon before touch-up.
+    // Keep the intent from the visible state at touch-down.
+    if (down && sg_pressedGlyph != glyph)
+        sg_pressedTargetPaused = ![glyph.symbol isEqualToString:@"play.fill"];
+    sg_pressedGlyph = down ? glyph : nil;
+    SGRAnimatePlaybackPress(glyph, down);
+}
+
+void SGRAnimatePlaybackPress(UIView *glyph, BOOL down) {
+    if (!glyph) return;
+    if (SGRReduceMotion() || !glyph.window) {
+        glyph.transform = CGAffineTransformIdentity;
+        return;
+    }
+    CGAffineTransform target = down ? CGAffineTransformMakeScale(0.90, 0.90) : CGAffineTransformIdentity;
+    [UIView animateWithDuration:down ? 0.115 : 0.30 delay:0
+         usingSpringWithDamping:down ? 1 : 0.76 initialSpringVelocity:0
+                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{ glyph.transform = target; } completion:nil];
+}
 
 void SGRPlayerVanish(UIView *view) {
     if (!view) return;
@@ -133,7 +162,8 @@ static void refreshPlayGlyph(BOOL animated) {
         UIButton *button = playButtonIn(play);
         if (!glyph) continue;
         glyph.alpha = (button && spinnerShowing(button)) ? 0 : 1;
-        [glyph setSymbol:targetSymbol animated:animated];
+        if (!glyph.alpha || !button.window) pressGlyph(glyph, NO);
+        [glyph setSymbol:targetSymbol animated:animated && glyph != sg_pressedGlyph];
         if (button) keepOnTop(glyph, button);
     }
 }
@@ -154,18 +184,34 @@ static void playTappedFor(UIView *play) {
     }
     if (!glyph || glyph.alpha == 0) return;
     sg_lastTapEvent = now;
-    sg_tappedPaused = ![glyph.symbol isEqualToString:@"play.fill"];
+    sg_tappedPaused = glyph == sg_pressedGlyph ? sg_pressedTargetPaused
+                                                : ![glyph.symbol isEqualToString:@"play.fill"];
     sg_tappedUntil = now + kTapTrust;
     NSString *target = symbolFor(sg_tappedPaused);
     for (UIView *p in livePlayViews()) {
         SGRGlyphView *g = objc_getAssociatedObject(p, &kGlyphKey);
-        if (g) [g setSymbol:target animated:YES];
+        if (g && g == sg_pressedGlyph) {
+            // Already compressed by touch-down. Crossfade the glyph without
+            // the extra scale impulse used for external playback changes.
+            if (!SGRReduceMotion() && g.window) {
+                CATransition *fade = [CATransition animation];
+                fade.type = kCATransitionFade;
+                fade.duration = 0.13;
+                [g.layer addAnimation:fade forKey:@"sg.play.symbol"];
+            }
+            [g setSymbol:target animated:NO];
+        } else if (g) {
+            [g setSymbol:target animated:YES];
+        }
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kTapTrust * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ refreshPlayGlyph(YES); });
 }
 
 @interface SGRPlayerControlsWatcher : NSObject <SGPlayerStateObserver>
 - (void)playButtonPressed:(UIButton *)sender;
+- (void)playTouchBegan:(UIButton *)sender;
+- (void)playTouchEntered:(UIButton *)sender;
+- (void)playTouchCancelled:(UIButton *)sender;
 @end
 
 static SGRPlayerControlsWatcher *sg_controlsWatcher;
@@ -206,6 +252,10 @@ static void playGlyph(UIView *host) {
     keepOnTop(glyph, button);
     if (!objc_getAssociatedObject(button, &kTargetBoundKey) && sg_controlsWatcher) {
         objc_setAssociatedObject(button, &kTargetBoundKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [button addTarget:sg_controlsWatcher action:@selector(playTouchBegan:) forControlEvents:UIControlEventTouchDown];
+        [button addTarget:sg_controlsWatcher action:@selector(playTouchEntered:) forControlEvents:UIControlEventTouchDragEnter];
+        [button addTarget:sg_controlsWatcher action:@selector(playTouchCancelled:)
+          forControlEvents:UIControlEventTouchDragExit | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
         [button addTarget:sg_controlsWatcher action:@selector(playButtonPressed:) forControlEvents:UIControlEventTouchUpInside];
     }
     if (!sg_playViews) sg_playViews = [NSHashTable weakObjectsHashTable];
@@ -228,12 +278,34 @@ static void playGlyph(UIView *host) {
     skipGlyph(host, @"SPTNowPlayingNextTrackButton", &kNextKey, @"forward.fill");
     playGlyph(host);
 }
+
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    if ([sg_pressedGlyph isDescendantOfView:((UIViewController *)self).viewIfLoaded])
+        pressGlyph(sg_pressedGlyph, NO);
+}
 %end
 
 @implementation SGRPlayerControlsWatcher
 
+- (void)playTouchBegan:(UIButton *)sender {
+    // A second real touch may arrive inside the duplicate-callback window.
+    sg_lastTapEvent = 0;
+    [self playTouchEntered:sender];
+}
+
+- (void)playTouchEntered:(UIButton *)sender {
+    SGRGlyphView *glyph = objc_getAssociatedObject(sender.superview, &kGlyphKey);
+    if (glyph.alpha > 0 && !spinnerShowing(sender)) pressGlyph(glyph, YES);
+}
+
+- (void)playTouchCancelled:(UIButton *)sender {
+    pressGlyph(objc_getAssociatedObject(sender.superview, &kGlyphKey), NO);
+}
+
 - (void)playButtonPressed:(UIButton *)sender {
     playTappedFor(sender.superview);
+    [self playTouchCancelled:sender];
 }
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {

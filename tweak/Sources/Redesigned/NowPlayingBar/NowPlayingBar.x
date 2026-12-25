@@ -4,6 +4,7 @@
 #import "Redesigned/Kit/SGRBridges.h"
 #import "Redesigned/Kit/SGRRestyle.h"
 #import "Redesigned/Navbar/Navbar.h"
+#import "Redesigned/Player/Player.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/LocalFiles/LocalFiles.h"
 #import "Shared/Player/NowPlayingExtras.h"
@@ -528,6 +529,10 @@ static void togglePlayback(void);
 
     _toggle = [UIButton buttonWithType:UIButtonTypeCustom];
     _toggle.tintColor = SGRPrimary();
+    [_toggle addTarget:self action:@selector(toggleDown)
+      forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+    [_toggle addTarget:self action:@selector(toggleUp)
+      forControlEvents:UIControlEventTouchDragExit | UIControlEventTouchCancel | UIControlEventTouchUpOutside];
     [_toggle addTarget:self action:@selector(toggled) forControlEvents:UIControlEventTouchUpInside];
     [self.contentView addSubview:_toggle];
     [self setPaused:YES];
@@ -762,7 +767,8 @@ static UIImage *bluetoothGlyphImage(UIColor *color) {
     if (_cover.image != cover) _cover.image = cover;
     if (_paused != paused) {
         // The glyph swaps in place, so the button does not jump while the track goes on.
-        [UIView transitionWithView:_toggle duration:SGRReduceMotion() ? 0 : 0.15 options:UIViewAnimationOptionTransitionCrossDissolve
+        [UIView transitionWithView:_toggle duration:SGRReduceMotion() ? 0 : 0.15
+                           options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                         animations:^{ [self setPaused:paused]; } completion:nil];
     } else {
         // Upgrade fallback SF Symbol to Spotify's exact captured Play/Pause pixels as soon as captured.
@@ -771,7 +777,13 @@ static UIImage *bluetoothGlyphImage(UIColor *color) {
 }
 
 - (void)opened { openPlayer(); }
-- (void)toggled { togglePlayback(); }
+// The dock owns the button transform. Animate only the glyph inside it.
+- (void)toggleDown { SGRAnimatePlaybackPress(_toggle.imageView, YES); }
+- (void)toggleUp { SGRAnimatePlaybackPress(_toggle.imageView, NO); }
+- (void)toggled {
+    [self toggleUp];
+    togglePlayback();
+}
 @end
 
 static SGRMiniPlayer *sg_mini;

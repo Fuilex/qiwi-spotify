@@ -131,6 +131,7 @@ static CGFloat brightEnd(NSData *luminances) {
 // Runs when the clip has drawn nothing kGiveUp seconds after it was first on screen in front.
 @property (nonatomic, copy) void (^gaveUp)(void);
 - (void)playFile:(NSURL *)file poster:(UIImage *)poster;
+- (void)updateMotion;
 - (void)appear:(BOOL)animated then:(void (^)(void))done;
 - (void)setBlurred:(BOOL)blurred animated:(BOOL)animated;
 @end
@@ -391,12 +392,12 @@ static UIViewPropertyAnimator *setBlurIntensity(UIVisualEffectView *view, UIView
 // A locked phone keeps the player in its window, so being in front counts as much as being in one.
 - (void)updateMotion {
     BOOL front = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
-    BOOL may = self.window && front && !SGRPlayerIsTransitioning() && !SGRReduceMotion() && !NSProcessInfo.processInfo.lowPowerModeEnabled
+    BOOL may = self.window && !self.hidden && front && !SGRPlayerIsTransitioning() && !SGRReduceMotion() && !NSProcessInfo.processInfo.lowPowerModeEnabled
         && !SGPlayerState().isPaused;
     if (may) [_player play];
     else [_player pause];
     // A paused player still draws the clip's first frame, so the count runs whenever it is on screen in front.
-    if (_player && self.window && front && !_timing && !_clip.readyForDisplay) {
+    if (_player && self.window && !self.hidden && front && !_timing && !_clip.readyForDisplay) {
         _timing = YES;
         __weak SGRPlayerMotionView *weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kGiveUp * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -404,7 +405,7 @@ static UIViewPropertyAnimator *setBlurIntensity(UIVisualEffectView *view, UIView
             if (!view) return;
             view->_timing = NO;
             // Taken off screen meanwhile, the count starts again when it is back.
-            BOOL shown = view.window && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+            BOOL shown = view.window && !view.hidden && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
             if (shown && !view->_clip.readyForDisplay && view.gaveUp) view.gaveUp();
         });
     }
@@ -418,6 +419,15 @@ static UIViewPropertyAnimator *setBlurIntensity(UIVisualEffectView *view, UIView
 @end
 
 static SGRPlayerMotionView *sg_motion;
+static BOOL motionAllowed(void);
+static __weak UIViewController *sg_presentingPlayer;
+static uint64_t sg_openingSession;
+
+// UIKit owns swipe-up presentation. A tap can also have a custom animator
+// that settles later. Do not start a clip until both are done.
+static BOOL waitingForPlayer(void) {
+    return sg_presentingPlayer != nil || sg_openingSession != 0;
+}
 static NSString *sg_track;   // the track playing
 static NSString *sg_shown;   // the track sg_motion is the clip of
 static NSUInteger sg_begun;   // counts the walks begun, so a poster read for an earlier one is dropped
@@ -510,15 +520,45 @@ static void setCoverShown(BOOL shown, BOOL animated) {
     fadeCoverMask(covers, mask, 0, animated, nil);
 }
 
-static BOOL coverShouldBeShown(void) {
+BOOL SGRPlayerUsesFullCover(void) {
     SGRPlayerBackgroundKind background = SGRPlayerBackground();
     return background != SGRPlayerBackgroundFill
         && !(background == SGRPlayerBackgroundAnimated
-             && (sg_motion || SGRPlayerAnimatedFallback() == SGRPlayerBackgroundFill));
+             && (sg_motion || (waitingForPlayer() && motionAllowed())
+                 || SGRPlayerAnimatedFallback() == SGRPlayerBackgroundFill));
 }
 
 static void updateCoverVisibility(BOOL animated) {
-    setCoverShown(coverShouldBeShown(), animated);
+    setCoverShown(SGRPlayerUsesFullCover(), animated);
+}
+
+static void revealMotion(SGRPlayerMotionView *motion) {
+    if (!motion || motion != sg_motion || waitingForPlayer()) return;
+    motion.hidden = NO;
+    [motion updateMotion];
+    BOOL fade = motion.window && UIApplication.sharedApplication.applicationState == UIApplicationStateActive && !SGRReduceMotion();
+    [motion appear:fade then:^{
+        if (motion == sg_motion && !motion.hidden && !waitingForPlayer()) cover(YES);
+    }];
+}
+
+static void syncOpening(void) {
+    BOOL waiting = waitingForPlayer();
+    if (waiting && sg_motion && !sg_motion.hidden) {
+        // Pausing AVPlayer alone leaves the poster and last video frame visible.
+        sg_motion.hidden = YES;
+        [sg_motion updateMotion];
+        cover(NO);
+    } else if (!waiting && sg_motion.hidden) {
+        revealMotion(sg_motion);
+    }
+    updateCoverVisibility(!waiting && !SGRReduceMotion());
+}
+
+void SGRPlayerMotionOpening(uint64_t session, BOOL opening) {
+    if (!session || (!opening && session != sg_openingSession)) return;
+    sg_openingSession = opening ? session : 0;
+    syncOpening();
 }
 
 void SGRPlayerMotionFieldLaidOut(void) {
@@ -695,8 +735,11 @@ static void show(NSString *track, NSURL *file) {
         sg_motion = [[SGRPlayerMotionView alloc] initWithFrame:CGRectZero];
         sg_shown = track;
         SGRPlayerMotionView *motion = sg_motion;
+        motion.hidden = waitingForPlayer();
+        __weak SGRPlayerMotionView *weakMotion = motion;
         motion.gaveUp = ^{
-            if (sg_motion != motion) return;
+            SGRPlayerMotionView *failed = weakMotion;
+            if (!failed || sg_motion != failed) return;
             SGLog(@"redesign player: animated artwork %@ drew nothing in %.0f s, given up", file.lastPathComponent, kGiveUp);
             clear(YES);
         };
@@ -708,11 +751,8 @@ static void show(NSString *track, NSURL *file) {
         holdField();
         BOOL blurLyrics = SGRPlayerLyricsOpen() && lyricsBlurEnabledForTrack(track);
         [sg_motion setBlurred:blurLyrics animated:NO];
-        BOOL animated = seen(sg_motion);
-        [motion appear:animated then:^{
-            if (sg_motion == motion) cover(YES);
-        }];
-        setCoverShown(NO, animated);
+        if (!waitingForPlayer()) revealMotion(motion);
+        setCoverShown(NO, !waitingForPlayer() && seen(motion));
         SGLog(@"redesign player: animated artwork %@, %.0fx%.0f", file.lastPathComponent, poster.size.width, poster.size.height);
     });
 }
@@ -790,6 +830,35 @@ void SGRPlayerMenuSetBackground(SGRPlayerBackgroundKind kind) {
 }
 
 %group SGRVideoSurfaces
+
+%hook _TtC21NowPlaying_ScrollImpl27NPVBackgroundViewController
+- (void)viewWillAppear:(BOOL)animated {
+    UIViewController *unit = (UIViewController *)self;
+    id<UIViewControllerTransitionCoordinator> driver = unit.transitionCoordinator;
+    UIViewController *to = [driver viewControllerForKey:UITransitionContextToViewControllerKey];
+    // Cancelling a downward swipe also calls viewWillAppear. Keep the playing
+    // backdrop in place on that path.
+    if (animated && (to.isBeingPresented || unit.isBeingPresented) && SGRPlayerBackground() == SGRPlayerBackgroundAnimated) {
+        sg_presentingPlayer = unit;
+        syncOpening();
+    }
+    %orig;
+}
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    if (sg_presentingPlayer == (UIViewController *)self) {
+        sg_presentingPlayer = nil;
+        syncOpening();
+    }
+}
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    if (sg_presentingPlayer == (UIViewController *)self) {
+        sg_presentingPlayer = nil;
+        syncOpening();
+    }
+}
+%end
 %hook _TtC28NowPlaying_ContentLayersImpl24HorizontalVideoViewModel
 - (void)videoSurfaceDidAttachVideo:(id)surface {
     %orig;

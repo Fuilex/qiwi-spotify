@@ -475,7 +475,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     BOOL _holdsPosition;
     CGPoint _heldOrigin;
     BOOL _coverExact;
-    BOOL _coverHidden;
+    BOOL _coverHidden, _defersMotion;
     BOOL _tornDown;
 }
 
@@ -633,6 +633,8 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     _savedOverlayClips = overlay.clipsToBounds;
     _savedOverlayMask = overlay.maskView;
     _opening = opening;
+    _defersMotion = opening && SGRPlayerBackground() == SGRPlayerBackgroundAnimated;
+    if (_defersMotion) SGRPlayerMotionOpening(sessionID, YES);
     _savedOverlaySubTransform = overlay.layer.sublayerTransform;
     _savedOverlayBgColor = CGColorRetain(overlay.layer.backgroundColor);
     if (bar) {
@@ -659,7 +661,10 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     }
     [self captureControlsInOverlay:overlay];
 
-    _coverRestRect = resolveCoverRestRect(overlay, container, &_coverExact);
+    // Only fly the thumbnail to a full-size destination that actually exists.
+    // Animated backgrounds (including late posters) and Fill have no such cover.
+    BOOL fullCover = SGRPlayerUsesFullCover();
+    _coverRestRect = fullCover ? resolveCoverRestRect(overlay, container, &_coverExact) : CGRectNull;
 
     // Resolve album color & seed provisional color on cold first open so frame 0 is never black.
     // The full-size cache can still be empty at first presentation. The
@@ -688,7 +693,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     CGFloat initialRadius = opening ? _cardRadius : _endRadius;
     _currentSheetRect = initialSheet;
     _currentSheetRadius = initialRadius;
-    _currentCoverRect = opening ? _barArtworkRect : _coverRestRect;
+    _currentCoverRect = opening && fullCover ? _barArtworkRect : _coverRestRect;
 
     // Build all temporary layers atomically with implicit CA actions disabled (perfect first frame).
     [CATransaction begin];
@@ -801,7 +806,9 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
 
         // 6. Mini-player text & buttons pinned to top of card (above coverClip so title stays crisp).
         UIImage *barImg = tappedContent ?: SGRNowPlayingBarContentSnapshot();
-        if (barImg) {
+        BOOL miniOnly = !fullCover && artwork && !CGRectIsNull(self->_barArtworkRect)
+                        && !CGRectIsEmpty(self->_barArtworkRect);
+        if (barImg || miniOnly) {
             self->_barRiderWrap = [[UIView alloc] initWithFrame:initialSheet];
             self->_barRiderWrap.userInteractionEnabled = NO;
             self->_barRiderWrap.accessibilityElementsHidden = YES;
@@ -815,6 +822,18 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             self->_barRider.contentMode = UIViewContentModeScaleAspectFit;
             self->_barRider.frame = CGRectMake((initialSheet.size.width - card.size.width) * 0.5, 0,
                                                card.size.width, card.size.height);
+            if (miniOnly) {
+                // Keep the thumbnail pinned to the mini player. It leaves with
+                // the text and returns with it, without a second artwork layer.
+                self->_cover = [[UIImageView alloc] initWithImage:artwork];
+                self->_cover.frame = CGRectOffset(self->_barArtworkRect, -card.origin.x, -card.origin.y);
+                self->_cover.contentMode = UIViewContentModeScaleAspectFill;
+                self->_cover.clipsToBounds = YES;
+                self->_cover.layer.cornerRadius = self->_miniRadius;
+                self->_cover.layer.cornerCurve = kCACornerCurveContinuous;
+                [self->_barRider addSubview:self->_cover];
+                [self watchTransitionArtwork];
+            }
             if (progressAlpha > 0) {
                 self->_progressTrack = SGRNowPlayingTransitionProgress();
                 self->_progressFrame = fromDock ? (CGRect){CGPointZero, card.size} : self->_progressTrack.frame;
@@ -1135,6 +1154,8 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     _savedOverlayBgColor = NULL;
     [CATransaction commit];
 
+    // The movie must be revealed outside the disabled-actions transaction.
+    if (_defersMotion) SGRPlayerMotionOpening(_sessionID, NO);
     _cover = nil;
     _coverWrap = nil;
     _coverClip = nil;
@@ -1168,6 +1189,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
         CATransform3D savedSub = _savedOverlaySubTransform;
         BOOL savedOverlayClips = _savedOverlayClips;
         BOOL heldPosition = _holdsPosition;
+        uint64_t deferredMotion = _defersMotion ? _sessionID : 0;
         UIView *savedMask = _savedOverlayMask;
         BOOL savedBarHidden = _savedBarHidden, follows = _follows, coverHidden = _coverHidden;
         CGFloat savedBarAlpha = _savedBarAlpha, savedTabAlpha = _savedTabBarAlpha;
@@ -1191,6 +1213,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             if (bar && follows) { bar.hidden = savedBarHidden; bar.alpha = savedBarAlpha; }
             if (tabBarSnap) tabBarSnap.alpha = savedTabAlpha;
             if (coverHidden) SGRPlayerSetCoverHidden(NO);
+            if (deferredMotion) SGRPlayerMotionOpening(deferredMotion, NO);
             [dimView removeFromSuperview];
             [sheet removeFromSuperview];
             [coverClip removeFromSuperview];

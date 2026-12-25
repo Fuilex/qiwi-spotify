@@ -101,6 +101,9 @@ void SGRPlayerMotionSetLyricsBlurEnabled(BOOL enabled);
 void SGRPlayerMotionFieldLaidOut(void);
 void SGRPlayerMotionCoverLaidOut(void);
 BOOL SGRPlayerMotionShowing(void);
+// An animated backdrop replaces the full-sized album cover.
+BOOL SGRPlayerUsesFullCover(void);
+void SGRPlayerMotionOpening(uint64_t session, BOOL opening);
 UIView *SGRPlayerMotionPreview(void (^arrived)(void));
 CGFloat SGRPlayerClipDim(CGFloat luminance, BOOL contrast, BOOL lyrics);
 
@@ -110,5 +113,6 @@ UIView *SGRPlayerVisualiserPreview(void);
 void SGRPlayerMenuSetBackground(SGRPlayerBackgroundKind kind);
 
 void SGRPlayerVanish(UIView *view);
+void SGRAnimatePlaybackPress(UIView *glyph, BOOL down);
 
 UIViewController *SGRPlayerSettingsPage(NSArray<SGModSection *> *more);
