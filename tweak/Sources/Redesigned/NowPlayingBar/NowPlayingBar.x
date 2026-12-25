@@ -27,7 +27,7 @@ static BOOL sg_docked;
 static CGRect sg_dockRow;   // window coordinates
 static __weak UIView *sg_dockHost;
 static NSTimer *sg_progressTimer;
-static BOOL sg_dockAnimating;
+static BOOL sg_dockAnimating, sg_dockRounded;
 static CGFloat sg_cardCoverX = 6, sg_cardCoverY = -1, sg_cardCoverSide = 40, sg_cardTextLeft = 56;
 static CGFloat sg_cardTitleY = -1, sg_cardTitleH = 17, sg_cardArtistY = -1, sg_cardArtistH = 15;
 static UIFont *sg_cardTitleFont, *sg_cardArtistFont;
@@ -443,7 +443,7 @@ static void restyleCardContent(UIView *card) {
 // what is needed at that size: the cover, the title on one line and play/pause. It reads the track off the player and
 // the cover off the card, and every tap on it is passed on to Spotify's own card or to the player.
 
-static const CGFloat kPillHeight = 48, kPillInset = 4, kPillGap = 10, kToggleWidth = 44;
+static const CGFloat kPillHeight = 48, kPillGap = 10, kToggleWidth = 44;
 
 @interface SGRMiniPlayer : UIVisualEffectView
 @property (nonatomic, readonly) UIImageView *cover;
@@ -541,8 +541,10 @@ static void togglePlayback(void);
     // so at the top of the glide the cover, title, and artist align 1:1 with Spotify's card (zero text jump!).
     CGFloat span = MAX(1, sg_cardRefWidth - sg_pillRefWidth);
     CGFloat expandT = MIN(1, MAX(0, (bounds.size.width - sg_pillRefWidth) / span));
-    BOOL rounded = SGFlag(SGRKeyNowPlayingRoundedArtwork, NO);
-    CGFloat dockedSide = MIN(40, MAX(28, bounds.size.height - 2 * kPillInset));
+    BOOL rounded = sg_dockAnimating ? sg_dockRounded : SGFlag(SGRKeyNowPlayingRoundedArtwork, NO);
+    // Keep the compact artwork centred in its leading inset. On narrow
+    // phones trade the outside margin for the title, not for the play target.
+    CGFloat dockedSide = 30;
     CGFloat side = dockedSide + (sg_cardCoverSide - dockedSide) * expandT;
     CGFloat dockedCoverY = (bounds.size.height - side) / 2;
     CGFloat targetCoverY = sg_cardCoverY >= 0 ? sg_cardCoverY : dockedCoverY;
@@ -550,7 +552,7 @@ static void togglePlayback(void);
     _open.frame = bounds;
     _progressBar.frame = bounds;
     _progressBar.layer.cornerRadius = MIN(kCardRadius, bounds.size.height / 2);
-    CGFloat dockedCoverX = kPillInset + (rounded ? 2 : 0);
+    CGFloat dockedCoverX = MIN(16, MAX(9, (sg_pillRefWidth - 160) * 0.25));
     CGFloat coverX = dockedCoverX + (sg_cardCoverX - dockedCoverX) * expandT;
     _cover.frame = CGRectMake(coverX, coverY, side, side);
     _cover.layer.cornerRadius = SGRMiniArtworkRadius(side, rounded);
@@ -887,14 +889,80 @@ static void togglePlayback(void) {
     else [player pause:nil];
 }
 
+// Spotify resets the dock before its presentation animator asks for geometry.
+// Capture the tapped view in window coordinates before forwarding that tap.
+static __weak UIWindow *sg_openWindow;
+static CGRect sg_openCard, sg_openCover;
+static CGFloat sg_openProgress;
+static UIImage *sg_openContent;
+static NSString *sg_openURI;
+static NSUInteger sg_openSequence;
+
+static void clearDockOpening(void) {
+    sg_openWindow = nil;
+    sg_openContent = nil;
+    sg_openURI = nil;
+}
+
+static void recordDockOpening(void) {
+    clearDockOpening();
+    SGRMiniPlayer *mini = sg_mini;
+    UIWindow *window = mini.window;
+    if (!window || mini.hidden || mini.alpha < 0.01 || CGRectIsEmpty(mini.bounds)) return;
+    [mini layoutIfNeeded];
+    if (CGRectIsEmpty(mini.cover.bounds)) return;
+    sg_openWindow = window;
+    sg_openCard = [mini convertRect:mini.bounds toView:window];
+    sg_openCover = [mini.cover convertRect:mini.cover.bounds toView:window];
+    sg_openProgress = mini.progressBar.alpha;
+    sg_openURI = [SGURIString(SGPlayerState().track.URI) copy];
+
+    // Render just the small foreground. The glass, cover and progress are live
+    // during the transition and must never appear a second time in the image.
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:mini.bounds.size];
+    sg_openContent = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        for (UIView *part in @[mini.titleClip, mini.artist, mini.accessories, mini.toggle]) {
+            if (part.hidden || part.alpha <= 0.01 || CGRectIsEmpty(part.bounds)) continue;
+            CGContextSaveGState(ctx.CGContext);
+            CGContextTranslateCTM(ctx.CGContext, part.center.x, part.center.y);
+            CGContextConcatCTM(ctx.CGContext, part.transform);
+            CGContextTranslateCTM(ctx.CGContext, -CGRectGetMidX(part.bounds), -CGRectGetMidY(part.bounds));
+            [part.layer renderInContext:ctx.CGContext];
+            CGContextRestoreGState(ctx.CGContext);
+        }
+    }];
+    NSUInteger token = ++sg_openSequence;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (sg_openSequence == token) clearDockOpening();
+    });
+}
+
+BOOL SGRConsumeDockOpening(UIView *host, CGRect *card, CGRect *artwork,
+                           CGFloat *radius, UIImage **contents, CGFloat *progressAlpha) {
+    UIWindow *window = sg_openWindow;
+    BOOL valid = window && window == host.window && sg_openContent &&
+                 [sg_openURI isEqualToString:SGURIString(SGPlayerState().track.URI)];
+    if (valid) {
+        *card = [host convertRect:sg_openCard fromView:window];
+        *artwork = [host convertRect:sg_openCover fromView:window];
+        *radius = MIN(kCardRadius, sg_openCard.size.height / 2);
+        *contents = sg_openContent;
+        *progressAlpha = sg_openProgress;
+    }
+    clearDockOpening();
+    return valid;
+}
+
 // A tap on the pill is the card's own: Spotify's tap recognizer sits on the card or on a view around it, and is fired
 // from the card outwards so the play button's own recognizer is never reached.
 static void openPlayer(void) {
+    recordDockOpening();
     UIView *stop = sg_container.viewIfLoaded;
     for (UIView *v = sgr_nowPlayingCard ?: sg_cardArtwork; v; v = v.superview) {
         if (SGRFireTapRecognizers(v)) return;
         if (v == stop) break;
     }
+    clearDockOpening();
     SGLog(@"now playing pill: no tap recognizer found on the card to open the player with");
 }
 
@@ -1242,7 +1310,8 @@ static SGRDockCardRenderer applyDock(BOOL animated) {
     if (!view || !host || !host.window || glass.superview != view) return nil;
 
     // Nothing is playing (or the player has not reported): there is no pill, and the card stays as Spotify has it.
-    BOOL docked = sg_docked && hasTrack();
+    BOOL available = hasTrack();
+    BOOL docked = sg_docked && available;
     SGRMiniPlayer *mini = miniPlayer();
     if (mini.superview != host) [host addSubview:mini];
     else if (host.subviews.lastObject != mini) [host bringSubviewToFront:mini];
@@ -1278,6 +1347,7 @@ static SGRDockCardRenderer applyDock(BOOL animated) {
         mini.accessories.transform = CGAffineTransformIdentity;
         mini.progressBar.alpha = 0;
         mini.alpha = pillAlpha;
+        mini.userInteractionEnabled = docked;
         mini.hidden = !docked;
         if (!docked) {
             resetCardMarquee(sgr_nowPlayingCard ?: sgr_nowPlayingRoot);
@@ -1285,12 +1355,16 @@ static SGRDockCardRenderer applyDock(BOOL animated) {
         }
         view.alpha = cardAlpha;
     };
-    if (!animated || CGRectIsEmpty(card) || CGRectIsEmpty(pill)) {
+    if (!animated || !available || CGRectIsEmpty(card) || CGRectIsEmpty(pill)) {
         [UIView performWithoutAnimation:settle];
         return nil;
     }
+    sg_dockRounded = SGFlag(SGRKeyNowPlayingRoundedArtwork, NO);
     sg_dockAnimating = YES;
     [UIView performWithoutAnimation:^{
+        // During expansion the real card is still transparent. Keep the
+        // visible mini player responsive until it hands back its controls.
+        mini.userInteractionEnabled = YES;
         [mini resumeMarquee];
         mini.hidden = NO;
         mini.alpha = 1;
@@ -1310,7 +1384,6 @@ static SGRDockCardRenderer applyDock(BOOL animated) {
         CGFloat pressure = 4 * lift * (1 - lift);
         h -= 2.2 * pressure;
         CGFloat x = CGRectGetMidX(card) + (CGRectGetMidX(pill) - CGRectGetMidX(card)) * squeeze;
-        x += 3.5 * pressure;
         CGFloat y = CGRectGetMidY(card) + (CGRectGetMidY(pill) - CGRectGetMidY(card)) * drop;
         placeMini(mini, CGRectMake(x - w * 0.5, y - h * 0.5, w, h));
         // Bounds changes schedule layout before commit. Let UIKit coalesce it

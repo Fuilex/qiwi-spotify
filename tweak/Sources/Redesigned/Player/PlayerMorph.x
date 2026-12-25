@@ -449,6 +449,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     UIImageView *_barRider;     // crisp unstretched mini-player content snapshot
     UIView *_progressTrack;
     CGRect _progressFrame;
+    CGFloat _progressOriginAlpha;
 
     // Resolved & live geometry
     CGRect _cardRect;
@@ -605,7 +606,12 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
                           opening:(BOOL)opening
                       interactive:(BOOL)interactive {
     CGFloat radius = 0;
-    CGRect card = SGRNowPlayingCardFrameIn(container, &radius);
+    CGRect card = CGRectNull, tappedArtworkRect = CGRectNull;
+    UIImage *tappedContent = nil;
+    CGFloat progressAlpha = 1;
+    BOOL fromDock = opening && SGRConsumeDockOpening(container, &card, &tappedArtworkRect, &radius,
+                                                     &tappedContent, &progressAlpha);
+    if (!fromDock) card = SGRNowPlayingCardFrameIn(container, &radius);
     if (CGRectIsNull(card) || CGRectIsEmpty(card)) return nil;
     if (!(self = [super init])) return nil;
 
@@ -617,7 +623,8 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     _cardRadius = radius > 0 ? radius : 26.0;
     _endRadius = screenCornerRadius();
     _fullArtRadius = SGRRadiusArtwork * SGRPlayerCoverScale();
-    _barArtworkRect = SGRNowPlayingArtworkFrameIn(container);
+    _barArtworkRect = fromDock ? tappedArtworkRect : SGRNowPlayingArtworkFrameIn(container);
+    _progressOriginAlpha = progressAlpha;
     _miniRadius = SGRMiniArtworkRadius(CGRectGetWidth(_barArtworkRect), SGFlag(SGRKeyNowPlayingRoundedArtwork, NO));
 
     // Save exact original overlay & bar state before touching any property.
@@ -793,7 +800,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
         }
 
         // 6. Mini-player text & buttons pinned to top of card (above coverClip so title stays crisp).
-        UIImage *barImg = SGRNowPlayingBarContentSnapshot();
+        UIImage *barImg = tappedContent ?: SGRNowPlayingBarContentSnapshot();
         if (barImg) {
             self->_barRiderWrap = [[UIView alloc] initWithFrame:initialSheet];
             self->_barRiderWrap.userInteractionEnabled = NO;
@@ -808,10 +815,13 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             self->_barRider.contentMode = UIViewContentModeScaleAspectFit;
             self->_barRider.frame = CGRectMake((initialSheet.size.width - card.size.width) * 0.5, 0,
                                                card.size.width, card.size.height);
-            self->_progressTrack = SGRNowPlayingTransitionProgress();
-            self->_progressFrame = self->_progressTrack.frame;
-            self->_progressTrack.alpha = opening ? 1 : 0;
-            [self->_barRiderWrap addSubview:self->_progressTrack];
+            if (progressAlpha > 0) {
+                self->_progressTrack = SGRNowPlayingTransitionProgress();
+                self->_progressFrame = fromDock ? (CGRect){CGPointZero, card.size} : self->_progressTrack.frame;
+                self->_progressTrack.frame = self->_progressFrame;
+                self->_progressTrack.alpha = opening ? progressAlpha : 0;
+                [self->_barRiderWrap addSubview:self->_progressTrack];
+            }
             self->_barRider.alpha = opening ? 1.0 : 0.0;
             [self->_barRiderWrap addSubview:self->_barRider];
         }
@@ -1023,7 +1033,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             self->_progressTrack.frame = CGRectOffset(self->_progressFrame,
                 (sheet.size.width - self->_cardRect.size.width) * 0.5,
                 sheet.size.height - self->_cardRect.size.height);
-            self->_progressTrack.alpha = 1 - smoothstep(0.018, 0.145, p);
+            self->_progressTrack.alpha = self->_progressOriginAlpha * (1 - smoothstep(0.018, 0.145, p));
             self->_barRider.alpha = miniAlpha;
         }
 

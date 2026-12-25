@@ -313,7 +313,7 @@ static BOOL forwardTap(UIView *item) {
 
 #pragma mark - the two round buttons
 
-static const CGFloat kDockSize = 48, kDockGap = 8, kDockContainerTopPad = 120;
+static const CGFloat kDockSize = 48, kDockContainerTopPad = 120;
 typedef void (^SGRDockRenderer)(SGRDockPose pose, BOOL finished);
 
 @interface SGRDockTimeline : NSObject
@@ -401,6 +401,35 @@ static SGRDockTimeline *sg_barAnimator;
 }
 @end
 
+// Tapping an inactive circle switches to its tab and expands the bar; tapping the active tab's circle
+// simply expands the bar in place without popping the current navigation stack (like Apple Music).
+static void activateDockSource(UIView *source) {
+    BOOL active = sg_customSource ? source == sg_customSource : isActive(source);
+    if (source && !active) {
+        UIView *oldCustom = sg_customSource;
+        sg_customSource = nil;
+        sg_dockChoiceController = nil;
+        sg_pendingDockTitle = [labelIn(source).text copy];
+        NSUInteger tapID = ++sg_dockTapID;
+        // Set the real UITabBar selection before a synchronous expansion.
+        if (sg_stockBar) syncBar(sg_stockBar);
+        if (!forwardTap(source)) {
+            clearDockChoice();
+            sg_customSource = oldCustom;
+            if (sg_stockBar) syncBar(sg_stockBar);
+        } else {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.80 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                // Only roll back an unconfirmed tap. A confirmed controller
+                // remains authoritative until the next navigation event.
+                if (tapID != sg_dockTapID || sg_dockChoiceController) return;
+                clearDockChoice();
+                if (sg_stockBar) syncBar(sg_stockBar);
+            });
+        }
+    }
+    SGRSetTabBarMinimized(NO, YES);
+}
+
 @interface SGRDockButton : UIVisualEffectView
 @property (nonatomic, weak) UIView *source;
 @property (nonatomic, readonly) UIImageView *glyph;
@@ -432,34 +461,8 @@ static SGRDockTimeline *sg_barAnimator;
     CGFloat x = self.useCustomGlyphX ? MAX(0, MIN(self.bounds.size.width - size, self.customGlyphX - size / 2)) : defaultX;
     _glyph.frame = CGRectMake(x, (self.bounds.size.height - size) / 2, size, size);
 }
-// Tapping an inactive circle switches to its tab and expands the bar; tapping the active tab's circle
-// simply expands the bar in place without popping the current navigation stack (like Apple Music).
 - (void)tapped {
-    UIView *source = self.source;
-    BOOL active = sg_customSource ? source == sg_customSource : isActive(source);
-    if (source && !active) {
-        UIView *oldCustom = sg_customSource;
-        sg_customSource = nil;
-        sg_dockChoiceController = nil;
-        sg_pendingDockTitle = [labelIn(source).text copy];
-        NSUInteger tapID = ++sg_dockTapID;
-        // Set the real UITabBar selection before a synchronous expansion.
-        if (sg_stockBar) syncBar(sg_stockBar);
-        if (!forwardTap(source)) {
-            clearDockChoice();
-            sg_customSource = oldCustom;
-            if (sg_stockBar) syncBar(sg_stockBar);
-        } else {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.80 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                // Only roll back an unconfirmed tap. A confirmed controller
-                // remains authoritative until the next navigation event.
-                if (tapID != sg_dockTapID || sg_dockChoiceController) return;
-                clearDockChoice();
-                if (sg_stockBar) syncBar(sg_stockBar);
-            });
-        }
-    }
-    SGRSetTabBarMinimized(NO, YES);
+    activateDockSource(self.source);
 }
 @end
 
@@ -554,9 +557,11 @@ static CGRect layoutDock(UIView *stockBar, UIView *host, UITabBar *bar, CGRect c
     if (glassHostOut) *glassHostOut = glassHost;
     NSArray<SGRDockButton *> *buttons = dockButtons(stockBar);
     CGRect pill = pillIn(host, bar);
+    CGFloat inset = SGRDockInset(pill.size.width, kDockSize);
+    CGFloat gap = 8 + 0.75 * inset;
     CGFloat middle = CGRectGetMidY(pill);
-    CGRect left = CGRectMake(CGRectGetMinX(pill), middle - kDockSize / 2, kDockSize, kDockSize);
-    CGRect right = CGRectOffset(left, CGRectGetMaxX(pill) - CGRectGetMinX(pill) - kDockSize, 0);
+    CGRect left = CGRectMake(CGRectGetMinX(pill) + inset, middle - kDockSize / 2, kDockSize, kDockSize);
+    CGRect right = CGRectOffset(left, pill.size.width - 2 * inset - kDockSize, 0);
     // The same native panes remain mounted throughout the transition.
     CGFloat dropletW = MIN(76, pill.size.width * 0.25), dropletH = MIN(56, pill.size.height);
     CGRect fullRight = CGRectMake(CGRectGetMaxX(pill) - dropletW, middle - dropletH / 2, dropletW, dropletH);
@@ -619,8 +624,8 @@ static CGRect layoutDock(UIView *stockBar, UIView *host, UITabBar *bar, CGRect c
     // One tab alone has no second button to stand at the right.
     if (sources.count < 2) buttons[1].hidden = YES;
     else if (sg_minimized || sg_barAnimating) buttons[1].hidden = NO;
-    CGRect row = CGRectMake(CGRectGetMaxX(left) + kDockGap, middle - kDockSize / 2,
-                            CGRectGetMinX(right) - CGRectGetMaxX(left) - 2 * kDockGap, kDockSize);
+    CGRect row = CGRectMake(CGRectGetMaxX(left) + gap, middle - kDockSize / 2,
+                            CGRectGetMinX(right) - CGRectGetMaxX(left) - 2 * gap, kDockSize);
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         SGLog(@"tab bar: pill %@, buttons %@ / %@, row %@ (host %@)", NSStringFromCGRect(pill), NSStringFromCGRect(left),
@@ -839,7 +844,9 @@ static NSArray<NSValue *> *barIconOffsets(SGRSystemTabBar *bar, UIView *host, CG
 
 // Minimizing gathers the bar into its two ends; expanding is the reverse, and both side icons physically
 // glide between their exact centers in the system tab bar and the two minimized glass circles.
-@interface SGRTabBarHost : UIView
+@interface SGRTabBarHost : UIView <UIGestureRecognizerDelegate>
+// Only installed while the real tab bar is invisible.
+@property (nonatomic, copy) UIView *(^motionTarget)(CGPoint);
 - (void)setFadeVisible:(BOOL)visible;
 - (void)updateFadeForDrop:(CGFloat)drop;
 @end
@@ -881,7 +888,9 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     CGRect shape0 = shapes[0], shape1 = shapes[1];
     BOOL hasRight = ((SGRSystemTabBar *)bar).sources.count >= 2;
     bar.userInteractionEnabled = !minimized;
-    for (SGRDockButton *button in buttons) button.userInteractionEnabled = minimized;
+    // A widening pane can span multiple icons. Route taps by displayed
+    // glyph instead of letting the left pane intercept all of them.
+    for (SGRDockButton *button in buttons) button.userInteractionEnabled = NO;
     BOOL reduced = UIAccessibilityIsReduceMotionEnabled();
     BOOL willAnimate = animated && !reduced;
     sg_barAnimating = willAnimate;
@@ -975,6 +984,19 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     NSUInteger searchIndex = buttons[1].source ? [allSources indexOfObjectIdenticalTo:buttons[1].source] : NSNotFound;
     void (^prepare)(void) = ^{
         syncTravelImages();
+        host.motionTarget = ^UIView *(CGPoint point) {
+            UIView *target = nil;
+            CGFloat closest = CGFLOAT_MAX;
+            for (NSUInteger i = 0; i < 2 + midCenters.count; i++) {
+                UIImageView *g = i < 2 ? travel[i] : midViews[i - 2];
+                if (g.hidden || g.alpha < 0.25) continue;
+                CGFloat dx = fabs(point.x - g.center.x), dy = fabs(point.y - g.center.y);
+                if (dx > kDockSize / 2 || dy > kDockSize / 2 + 5 || dx >= closest) continue;
+                closest = dx;
+                target = i < 2 ? buttons[i].source : midSources[i - 2];
+            }
+            return target;
+        };
         bar.alpha = 0;
         for (NSUInteger i = 0; i < 2; i++) {
             BOOL enabled = (i == 0 || hasRight);
@@ -1001,11 +1023,13 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
 
     void (^settle)(void) = ^{
         bar.transform = CGAffineTransformIdentity;
+        host.motionTarget = nil;
         bar.alpha = minimized ? 0 : 1;
         selPill.alpha = 0;
         selPill.hidden = YES;
         for (NSUInteger i = 0; i < 2; i++) {
             SGRDockButton *button = buttons[i];
+            button.userInteractionEnabled = minimized;
             button.useCustomGlyphX = NO;
             button.alpha = (minimized && (i == 0 || hasRight)) ? 1 : 0;
             button.glyph.alpha = (minimized && (i == 0 || hasRight)) ? 1 : 0;
@@ -1031,27 +1055,22 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         CGFloat bounded = MAX(0, MIN(1, t));
         CGFloat pressure = 4 * bounded * (1 - bounded);
         CGFloat peel = 0.60 * bounded + 0.40 * SGRDockRamp(0, 1, t);
-        CGFloat fade = 1 - SGRDockRamp(0.018, 0.40, t);
-        CGFloat labelFade = 1 - SGRDockRamp(0.008, 0.33, t);
+        CGFloat fade = 1 - SGRDockRamp(0.045, 0.50, t);
+        CGFloat labelFade = 1 - SGRDockRamp(0.030, 0.42, t);
         CGFloat dx = circle0InHost.origin.x - circle0.origin.x;
         CGFloat dy = circle0InHost.origin.y - circle0.origin.y;
 
         CGRect leftInHost;
         CGPoint search = dockPoint(barCenter1, dockCenter1, bounded);
         if (unified) {
-            SGRDockOutline outline = SGRDockOutlineAt(pillInHost.size.width, pillInHost.size.height,
-                kDockSize, t, CGRectGetMaxX(pillInHost) - search.x);
-            // Keep the search glyph centered while its native glass
-            // reaches toward the row, then rounds back into the full pill.
+            CGFloat inset = (CGRectGetMinX(circle0) - CGRectGetMinX(shape0)) * bounded;
+            CGRect span = CGRectInset(shape0, inset, 0);
+            SGRDockOutline outline = SGRDockOutlineAt(span.size.width, span.size.height,
+                kDockSize, t, CGRectGetMaxX(pillInHost) - inset - search.x);
             CGFloat h = 2 * outline.radius;
-            CGFloat y = CGRectGetMidY(shape0) - outline.radius;
-            CGFloat width = SGRDockPaneWidth(outline, shape0.size.width, t);
-            CGRect left = CGRectMake(CGRectGetMinX(shape0), y, width, h);
-            CGRect right = CGRectMake(CGRectGetMaxX(shape0) - outline.rightWidth, y, outline.rightWidth, h);
-            CGFloat stretch = SGRDockSearchStretch(t);
-            // A common height keeps the top and bottom tangents aligned
-            // through contact. The search pane only stretches horizontally.
-            right = CGRectInset(right, -2.5 * stretch, 0);
+            CGFloat y = CGRectGetMidY(span) - outline.radius;
+            CGRect left = CGRectMake(CGRectGetMinX(span), y, outline.leftWidth, h);
+            CGRect right = CGRectMake(CGRectGetMaxX(span) - outline.rightWidth, y, outline.rightWidth, h);
             place(buttons[0], left);
             place(buttons[1], right);
             buttons[0].alpha = buttons[1].alpha = 1;
@@ -1083,14 +1102,16 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             UIImageView *glyph = midViews[i];
             CGPoint center = midCenters[i].CGPointValue;
             glyph.center = CGPointMake(center.x - 6 * pressure, center.y);
-            glyph.alpha = fade;
+            CGFloat room = CGRectGetMaxX(leftInHost) - glyph.center.x;
+            glyph.alpha = unified ? fade * SGRDockRamp(-6, 18, room) : fade;
         }
         for (NSUInteger i = 0; i < labelCenters.count; i++) {
             UILabel *label = labelViews[i];
             CGPoint center = labelCenters[i].CGPointValue;
             BOOL isSearch = unified && i == searchIndex;
             label.center = CGPointMake(isSearch ? search.x : center.x - 6 * pressure, center.y);
-            label.alpha = labelFade;
+            CGFloat room = CGRectGetMaxX(leftInHost) - label.center.x;
+            label.alpha = unified && !isSearch ? labelFade * SGRDockRamp(-6, 18, room) : labelFade;
         }
         [host updateFadeForDrop:pose.drop];
         if (renderCard) renderCard(pose.squeeze, pose.drop, finished);
@@ -1188,10 +1209,14 @@ static const NSUInteger kFadeStops = 7;
 @implementation SGRTabBarHost {
     CAGradientLayer *_fade;
     CGFloat _fadeDrop;
+    __weak UIView *_pressedTab;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
+    UITapGestureRecognizer *movingTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tappedMovingTab:)];
+    movingTap.delegate = self;
+    [self addGestureRecognizer:movingTap];
     _fadeDrop = sg_minimized ? 1 : 0;
     _fade = [CAGradientLayer layer];
     NSNull *off = NSNull.null;
@@ -1314,10 +1339,24 @@ static void applyBottomGradientToStockBar(UIView *stockBar, BOOL visible) {
     return insets;
 }
 
-// Minimized, the row between the two buttons is the now playing card's: a touch there is not the host's.
+// Keep the target from touch-down even if the animation ends before lift-off.
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch {
+    if (touch.view != self || !_motionTarget) return NO;
+    _pressedTab = _motionTarget([touch locationInView:self]);
+    return _pressedTab != nil;
+}
+
+- (void)tappedMovingTab:(UITapGestureRecognizer *)tap {
+    UIView *source = _pressedTab;
+    _pressedTab = nil;
+    if (source && self.superview == sg_stockBar) activateDockSource(source);
+}
+
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
-    return sg_minimized && hit == self ? nil : hit;
+    if (hit != self) return hit; // the mini player and its controls take priority
+    if (_motionTarget) return _motionTarget(point) ? self : nil;
+    return sg_minimized ? nil : self;
 }
 @end
 

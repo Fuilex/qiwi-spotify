@@ -9,6 +9,9 @@
 UIViewController *SGRNowPlayingBarSettingsPage(void);
 NSArray<SGModRow *> *SGRNowPlayingBarRows(void);   // the Mini player section on the redesign's Player page
 
+// One-shot origin for a tap on the compact or moving mini player.
+BOOL SGRConsumeDockOpening(UIView *host, CGRect *card, CGRect *artwork,
+                           CGFloat *radius, UIImage **contents, CGFloat *progressAlpha);
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius);
 // The artwork on that card in `host`'s coordinates; CGRectNull when none was found.
 CGRect SGRNowPlayingArtworkFrameIn(UIView *host);
