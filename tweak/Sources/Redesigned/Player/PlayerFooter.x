@@ -25,8 +25,9 @@
 #import "Redesigned/Kit/SGRKit.h"
 #import "Shared/Player/PlayerState.h"
 #import "Player.h"
+#import "Settings/SGModLanguage.h"
 
-static const CGFloat kLyricsGlyphSize = 20;
+static const CGFloat kLyricsGlyphSize = 22;
 // Filled and at full strength while the lyrics are up, the way the Music app marks the control that is on.
 static NSString *const kLyricsSymbol = @"quote.bubble", *const kLyricsSymbolOpen = @"quote.bubble.fill";
 // Where the three glyphs sit, as parts of the footer's width.
@@ -149,7 +150,7 @@ void SGRPlayerLyricsChanged(void) {
 static SGRGlyphButton *lyricsGlyphIn(UIView *host) {
     SGRGlyphButton *glyph = objc_getAssociatedObject(host, &kLyricsGlyphKey);
     if (!glyph) {
-        glyph = [SGRGlyphButton buttonWithSymbol:kLyricsSymbol pointSize:kLyricsGlyphSize title:@"Lyrics"];
+        glyph = [SGRGlyphButton buttonWithSymbol:kLyricsSymbol pointSize:kLyricsGlyphSize title:SGModText(@"Lyrics")];
         glyph.glyph.tintColor = SGRSecondary();
         glyph.onTap = ^{ SGRPlayerToggleLyrics(); };
         objc_setAssociatedObject(host, &kLyricsGlyphKey, glyph, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -160,6 +161,38 @@ static SGRGlyphButton *lyricsGlyphIn(UIView *host) {
 }
 
 #pragma mark - the row
+
+// Leave Spotify's hit targets and accessibility actions in place. Draw
+// the symbols as non-interactive siblings in the same moving element.
+static void footerSymbol(UIView *original, NSString *symbol) {
+    static char key, maskKey;
+    UIView *parent = original.superview;
+    if (!parent || CGRectIsEmpty(original.bounds)) return;
+    UIImageView *icon = objc_getAssociatedObject(original, &key);
+    CALayer *mask = objc_getAssociatedObject(original, &maskKey);
+    if (original.layer.mask && original.layer.mask != mask) {
+        icon.hidden = YES;
+        return;
+    }
+    if (!icon) {
+        UIImage *image = [UIImage systemImageNamed:symbol withConfiguration:
+            [UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightMedium]];
+        if (!image) return;
+        icon = [[UIImageView alloc] initWithImage:image];
+        icon.contentMode = UIViewContentModeCenter;
+        icon.tintColor = SGRSecondary();
+        icon.isAccessibilityElement = NO;
+        mask = [CALayer layer];
+        objc_setAssociatedObject(original, &key, icon, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(original, &maskKey, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (original.layer.mask != mask) original.layer.mask = mask;
+    if (icon.superview != parent) [parent insertSubview:icon aboveSubview:original];
+    icon.hidden = original.hidden;
+    icon.alpha = original.alpha;
+    icon.bounds = CGRectMake(0, 0, 34, 30);
+    icon.center = original.center;
+}
 
 static UIView *connectGlyphIn(UIView *holder) {
     __block UIView *glyph = nil;
@@ -338,6 +371,8 @@ static void lowerRow(UIView *row) {
     UIView *queue = SGRFindByIdentifier(host, @"QueueButtonNowPlaying", &kQueueKey);
     CGFloat queueFrom = moveTo(arrangedAround(queue, host), queue, CGPointMake(CGRectGetMidX(queue.bounds), CGRectGetMidY(queue.bounds)), host, round(width * (rtl ? kLeading : kTrailing)));
 
+    footerSymbol(glyph, @"airplayaudio");
+    footerSymbol(queue, @"list.bullet");
     lowerRow(host);
     coverConnect(arrangedAround(connect, host), glyph);
 

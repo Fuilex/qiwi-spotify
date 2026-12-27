@@ -17,6 +17,12 @@
 UIView *SGRFindByIdentifier(UIView *root, NSString *identifier, const void *cacheKey);
 
 static const CGFloat kCardRadius = 24;
+
+// Inset only the visible surface. Spotify retains the original hit area.
+static CGRect visibleCard(CGRect frame) {
+    CGFloat dy = MIN(5, MAX(0, (frame.size.height - 48) / 2));
+    return CGRectInset(frame, frame.size.width >= 300 ? 4 : 0, dy);
+}
 static char kGlassKey, kProgressViewKey, kNowPlayingBarTitleKey, kNowPlayingBarArtistKey;
 static __weak UIVisualEffectView *sg_cardGlass;
 static __weak UIView *sg_cardArtwork;
@@ -337,7 +343,8 @@ static void ensureMiniProgress(UIView *card) {
     }
     if (progress.superview != card) [card addSubview:progress];
     if (card.subviews.lastObject != progress) [card bringSubviewToFront:progress];
-    if (!CGRectEqualToRect(progress.frame, card.bounds)) progress.frame = card.bounds;
+    CGRect rail = visibleCard(card.bounds);
+    if (!CGRectEqualToRect(progress.frame, rail)) progress.frame = rail;
     progress.layer.cornerRadius = MIN(kCardRadius, card.bounds.size.height / 2);
     sg_miniProgressView = progress;
     updateMiniProgress();
@@ -430,6 +437,11 @@ static void restyleCardContent(UIView *card) {
         // Only record the leading-side artwork view (never let right-side circular buttons like Liked ✓ overwrite it).
         CGRect inCard = [card convertRect:outer.bounds fromView:outer];
         if (inCard.origin.x >= -2 && inCard.origin.x < 40 && ![outer isKindOfClass:UIControl.class]) {
+            // Keep the original bounds for layout and use the rendered size
+            // for the hand-off to the dock and the full player.
+            CGFloat scale = MIN(1, 34.0 / MAX(1, outer.bounds.size.width));
+            CGAffineTransform compact = CGAffineTransformMakeScale(scale, scale);
+            if (CGAffineTransformIsIdentity(outer.transform)) outer.transform = compact;
             sg_cardArtwork = outer;
         }
     });
@@ -1435,6 +1447,7 @@ static void styleNowPlayingBar(UIViewController *container) {
     frame.size.height = MIN(frame.size.height, 80);
     if (frame.size.height < 30 || frame.size.width < 100) return;
 
+    frame = visibleCard(frame);
     CGFloat radius = MIN(kCardRadius, frame.size.height / 2);
     if (card) {
         roundView(card, radius);

@@ -1,5 +1,6 @@
 #import <CoreText/SFNTLayoutTypes.h>
 #import "SGModPage.h"
+#import "SGModLanguage.h"
 #import "SGPageStyle.h"
 #import "SGGlowSwitch.h"
 #import "Core/SGCore.h"
@@ -99,13 +100,13 @@ SGModRow *SGPageRow(NSString *title, UIViewController *(^page)(void)) {
 - (instancetype)initWithTitle:(NSString *)title key:(NSString *)key choices:(NSArray<NSString *> *)choices notes:(NSArray<NSString *> *)notes
                        footer:(NSString *)footer fallback:(NSInteger)fallback chosen:(void (^)(NSInteger index))chosen {
     if (!(self = [super initWithStyle:UITableViewStyleInsetGrouped])) return nil;
-    self.title = title;
+    self.title = SGModText(title);
     _key = key;
     _choices = choices;
     _notes = notes;
     _fallback = fallback;
     _chosen = chosen;
-    _footer = footer ? SGNote(footer) : nil;
+    _footer = footer ? SGNote(SGModText(footer)) : nil;
     return self;
 }
 
@@ -140,7 +141,7 @@ SGModRow *SGPageRow(NSString *title, UIViewController *(^page)(void)) {
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
     UITableViewCell *cell = SGDequeueCell(table, @"choice");
     NSUInteger index = (NSUInteger)path.row;
-    SGFillCell(cell, _choices[index], index < _notes.count ? _notes[index] : nil, nil, nil);
+    SGFillCell(cell, SGModText(_choices[index]), index < _notes.count ? SGModText(_notes[index]) : nil, nil, nil);
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     if (path.row == SGInt(_key, _fallback)) {
         UIImageView *tick = SGSymbolView(@"checkmark", 13, UIImageSymbolWeightSemibold, 16);
@@ -181,14 +182,14 @@ SGModRow *SGMenuRow(NSString *title, NSArray<NSString *> *choices, NSString *(^v
     row.value = value;
     row.action = ^{
         NSString *shown = value ? value() : nil;
-        UIAlertController *menu = [UIAlertController alertControllerWithTitle:title message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+        UIAlertController *menu = [UIAlertController alertControllerWithTitle:SGModText(title) message:nil preferredStyle:UIAlertControllerStyleActionSheet];
         [choices enumerateObjectsUsingBlock:^(NSString *name, NSUInteger index, BOOL *stop) {
-            NSString *label = [name isEqualToString:shown] ? [@"✓  " stringByAppendingString:name] : name;
+            NSString *label = [name isEqualToString:shown] ? [@"✓  " stringByAppendingString:SGModText(name)] : SGModText(name);
             [menu addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
                 if (chosen) chosen((NSInteger)index);
             }]];
         }];
-        [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+        [menu addAction:[UIAlertAction actionWithTitle:SGModText(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
         UIViewController *host = SGTopController();
         UIPopoverPresentationController *popover = menu.popoverPresentationController;
         if (popover) {
@@ -358,8 +359,8 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
     _title.font = SGTitleFont();
     _subtitle.font = SGSubtitleFont();
     _value.font = tabular(SGTitleFont());
-    _title.text = row.title;
-    _subtitle.text = row.subtitle;
+    _title.text = SGModText(row.title);
+    _subtitle.text = SGModText(row.subtitle);
     _subtitle.hidden = !row.subtitle;
     _slider.minimumTrackTintColor = SGGreen();
     _slider.minimumValue = (float)row.minimum;
@@ -367,8 +368,8 @@ static const CGFloat kSliderTop = 12, kSliderLine = 18, kSliderSubtitle = 14, kS
     _slider.spokenStep = (float)(count > 0 && count <= 40 ? row.step : snapped(row, row.minimum + (row.maximum - row.minimum) / 20) - row.minimum);
     _shown = snapped(row, row.number());
     _slider.value = (float)_shown;
-    _slider.accessibilityLabel = row.title;
-    _slider.accessibilityHint = row.subtitle;
+    _slider.accessibilityLabel = SGModText(row.title);
+    _slider.accessibilityHint = SGModText(row.subtitle);
     [self showValue];
 }
 
@@ -452,11 +453,11 @@ static void showProgress(UITableViewCell *cell, SGModRow *row, BOOL animated) {
 
 - (instancetype)initWithTitle:(NSString *)title intro:(NSString *)intro sections:(NSArray<SGModSection *> *)sections footer:(NSString *)footer {
     if (!(self = [super initWithStyle:UITableViewStyleInsetGrouped])) return nil;
-    self.title = title;
+    self.title = SGModText(title);
     _sections = sections;
     _shown = [self rowsToShow];
-    _intro = intro ? SGNote(intro) : nil;
-    _footer = footer ? SGNote(footer) : nil;
+    _intro = intro ? SGNote(SGModText(intro)) : nil;
+    _footer = footer ? SGNote(SGModText(footer)) : nil;
     NSMutableSet<NSNotificationName> *refreshOn = [NSMutableSet set];
     for (SGModSection *s in sections) for (SGModRow *row in s.rows) {
         _live |= row.value && !row.page;
@@ -560,7 +561,7 @@ static void showProgress(UITableViewCell *cell, SGModRow *row, BOOL animated) {
         if (row.progress) showProgress(cell, row, YES);
         UILabel *label = (UILabel *)cell.accessoryView;
         if (!row.value || row.page || ![label isKindOfClass:UILabel.class]) continue;
-        label.text = row.value();
+        label.text = SGModText(row.value());
         [label sizeToFit];
         [cell setNeedsLayout];
     }
@@ -591,7 +592,7 @@ static void showProgress(UITableViewCell *cell, SGModRow *row, BOOL animated) {
 
 - (UIView *)tableView:(UITableView *)table viewForHeaderInSection:(NSInteger)section {
     NSString *title = _sections[(NSUInteger)section].title;
-    return title ? SGSectionHeader(table, title) : nil;
+    return title ? SGSectionHeader(table, SGModText(title)) : nil;
 }
 
 - (CGFloat)tableView:(UITableView *)table heightForHeaderInSection:(NSInteger)section {
@@ -600,12 +601,12 @@ static void showProgress(UITableViewCell *cell, SGModRow *row, BOOL animated) {
 
 - (UIView *)tableView:(UITableView *)table viewForFooterInSection:(NSInteger)section {
     NSString *footer = _sections[(NSUInteger)section].footer;
-    return footer ? SGSectionFooter(table, footer) : nil;
+    return footer ? SGSectionFooter(table, SGModText(footer)) : nil;
 }
 
 - (CGFloat)tableView:(UITableView *)table heightForFooterInSection:(NSInteger)section {
     NSString *footer = _sections[(NSUInteger)section].footer;
-    return footer ? SGSectionFooterHeight(table, footer) : CGFLOAT_MIN;
+    return footer ? SGSectionFooterHeight(table, SGModText(footer)) : CGFLOAT_MIN;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
@@ -621,7 +622,7 @@ static void showProgress(UITableViewCell *cell, SGModRow *row, BOOL animated) {
         return cell;
     }
     UITableViewCell *cell = SGDequeueCell(table, @"row");
-    SGFillCell(cell, row.title, row.subtitle, row.color, row.symbol);
+    SGFillCell(cell, SGModText(row.title), SGModText(row.subtitle), row.color, row.symbol);
     UIListContentConfiguration *content = (UIListContentConfiguration *)cell.contentConfiguration;
     if (row.color) content.secondaryTextProperties.color = row.color;
     BOOL tile = row.symbol && !row.color;
@@ -648,7 +649,7 @@ static void showProgress(UITableViewCell *cell, SGModRow *row, BOOL animated) {
         if (row.glows) {
             SGGlowSwitch *glow = [SGGlowSwitch new];
             glow.on = on;
-            glow.accessibilityLabel = row.title;
+            glow.accessibilityLabel = SGModText(row.title);
             toggle = glow;
         } else {
             UISwitch *plain = [UISwitch new];
@@ -663,13 +664,13 @@ static void showProgress(UITableViewCell *cell, SGModRow *row, BOOL animated) {
         cell.accessoryView = row.info ? [self infoButtonBeside:toggle] : toggle;
         cell.selectionStyle = locked ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
     } else if (row.page) {
-        cell.accessoryView = row.value ? valueAndChevron(row.value()) : SGSymbolView(@"chevron.right", 13, UIImageSymbolWeightSemibold, 16);
+        cell.accessoryView = row.value ? valueAndChevron(SGModText(row.value())) : SGSymbolView(@"chevron.right", 13, UIImageSymbolWeightSemibold, 16);
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     } else if (row.value) {
         UILabel *label = [UILabel new];
         label.font = SGTitleFont();
         label.textColor = SGGrey();
-        label.text = row.value();
+        label.text = SGModText(row.value());
         [label sizeToFit];
         cell.accessoryView = label;
         cell.selectionStyle = row.action ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
@@ -720,7 +721,7 @@ static void showProgress(UITableViewCell *cell, SGModRow *row, BOOL animated) {
     NSIndexPath *path = [self pathOf:button];
     if (!path) return;
     SGModRow *row = [self rowAt:path];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:row.title message:row.info preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGModText(row.title) message:SGModText(row.info) preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }

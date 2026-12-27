@@ -108,8 +108,7 @@ static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers
             });
         }
         if ([identifiers[i] isEqualToString:@"Context menu"]) {
-            SGPlayerMenuWatchMoreButton(button);
-            SGRPlayerMenuWatchMoreButton(button);
+            SGRPlayerMenuWatch(button);
         }
         found++;
     }
@@ -137,10 +136,10 @@ static void refreshHeader(BOOL resetEffect, NSUInteger retries, NSUInteger ticke
 
     // A replacement control can still be hidden or have empty bounds at completion.
     // Recheck only missing decorations. Never remove a working effect while waiting.
-    if (!retries || sg_coveredButton || !SGRPlayerHeaderGlassEnabled()) return;
+    if (!retries || !SGRPlayerHeaderGlassEnabled()) return;
     UIView *close = objc_getAssociatedObject(host, &kCloseDiscKey);
     UIView *more = objc_getAssociatedObject(host, &kMoreDiscKey);
-    if (close && !close.hidden && more && !more.hidden) return;
+    if (close && !close.hidden && (sg_coveredButton || (more && !more.hidden))) return;
     __weak UIViewController *expected = unit;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 60), dispatch_get_main_queue(), ^{
         if (ticket == sg_refreshTicket && expected && expected == sg_headerUnit)

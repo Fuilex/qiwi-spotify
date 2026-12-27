@@ -471,8 +471,9 @@ UIViewController *SGRPlayerSettingsPage(NSArray *more) {
         SGNotedSection(@"Background opacity", blur, @"Lower opacity makes each background layer more transparent. "
                     @"Canvas and lyrics sliders reduce blur strength directly; at 0% the blur is fully transparent."),
         SGNotedSection(@"Controls", @[
+                       SGSwitchRow(@"Inline lyrics", @"Show the current line below the artist", SGRKeyInlineLyrics),
                        headerGlass,
-                       SGSwitchRow(@"Darken player menu", @"Add a dark tint behind the items in the More menu",
+                       SGSwitchRow(@"Dark system menu", @"Use the dark appearance for the More menu",
                                    SGRKeyPlayerMenuDarkFilm),
                        SGSwitchRow(@"Allow auto-lock while player is open", @"When off, keep the screen awake while the player is open",
                                    SGRKeyPlayerAllowAutoLock),
@@ -482,7 +483,7 @@ UIViewController *SGRPlayerSettingsPage(NSArray *more) {
                                    SGRKeyLyricsLandscapeAutoHide),
                        SGOptionRow(@"Show Sing button", @"Karaoke control in the player lyrics", SGRKeyPlayerKaraokeButton),
                        SGOptionRow(@"Show Translate button", @"Pronunciation and translation in the player lyrics", SGRKeyPlayerTranslateButton),
-                       SGOptionRow(@"Show volume slider", @"Off by default", SGRKeyPlayerVolume),
+                       SGSwitchRow(@"Show volume slider", nil, SGRKeyPlayerVolume),
                        SGOptionRow(@"Match time slider", @"Align its width and track with song progress", SGRKeyPlayerVolumeMatchSlider),
                        SGOptionRow(@"Follow the cover", nil, SGRKeyPlayerFollowsCover)],
                        @"The volume slider controls this iPhone, or the speaker while Spotify plays on another device. "

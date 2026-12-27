@@ -1,110 +1,100 @@
-// Player redesign: the ⋯ opens the system menu (Redesigned/ContextMenu): Share, Add to playlist and Add to
-// queue in a row at its top, then the player's own items here, then More with the rest of Spotify's rows. The
-// player's items take over what Speed and pitch's block is on Spotify's sheet:
-//
-//     Speed, Pitch & Reverb   opens the sliders in a popover from the ⋯ (SGPlayerMenuSpeedPitch): speed,
-//                             pitch, reverb and Pitch follows speed, as on Spotify's sheet (issue #14)
-//     Lock Screen Style       chooses the lock screen's current artwork or Lyrics
-//     Background Style        the six backgrounds offered in Player settings
-//
-// The item says under its name what is not as Spotify plays it, so the menu reads as a settings summary.
+#import <objc/runtime.h>
 #import "Core/SGCore.h"
 #import "Redesigned/ContextMenu/ContextMenu.h"
 #import "Shared/Player/PlayerState.h"
-#import "Shared/Player/SpeedPitch.h"
-#import "Shared/AnimatedArtwork/AnimatedArtwork.h"
+#import "Redesigned/Navbar/Navbar.h"
 #import "Player.h"
 
-static __weak UIView *sg_moreButton;   // the ⋯ the sliders' panel comes from
+// One UIKit menu button follows the visible ellipsis. Keep Spotify's original
+// control alive as the source of the track-specific actions.
+static __weak UIView *sg_moreButton, *sg_anchor;
+static __weak UIControl *sg_source;
+static BOOL sg_moved;
+static CGFloat sg_savedAlpha;
+static char kProxy;
 
-static UIImage *symbol(NSString *name) {
-    return [UIImage systemImageNamed:name];
-}
-
-static NSString *speedText(double speed) {
-    NSString *text = [NSString stringWithFormat:@"%.2f", speed];
-    while ([text hasSuffix:@"0"]) text = [text substringToIndex:text.length - 1];
-    if ([text hasSuffix:@"."]) text = [text substringToIndex:text.length - 1];
-    return [text stringByAppendingString:@"×"];
-}
-
-static NSString *semitonesText(float semitones) {
-    if (semitones == 0) return @"Original";
-    return [NSString stringWithFormat:@"%@%.0f %@", semitones > 0 ? @"+" : @"−", fabsf(semitones), fabsf(semitones) == 1 ? @"Semitone" : @"Semitones"];
-}
-
-// While pitch follows a speed that is not normal, the speed sets the pitch and the semitones are not played
-// (SGTimePitch.h), so they stand aside, as on the sheet.
-static BOOL pitchFollowing(void) {
-    return SGPlayerSpeedAllowed() && SGPlayerPitchFollowsSpeed() && SGPlayerSpeed() != 1;
-}
-
-// One item for the three, which says what is not as Spotify plays it, or Normal.
-static UIAction *soundMenu(void) {
-    NSMutableArray<NSString *> *changed = [NSMutableArray array];
-    if (SGPlayerSpeedAllowed() && fabs(SGPlayerSpeed() - 1) >= 0.01) [changed addObject:speedText(SGPlayerSpeed())];
-    if (SGPlayerPitchAvailable() && !pitchFollowing() && SGPlayerPitch() != 0) [changed addObject:semitonesText(SGPlayerPitch())];
-    // Speed/pitch not supported in this build
-    return nil;
-}
-
-static UIMenu *backgroundStyleMenu(void) {
-    NSArray<NSString *> *names = SGRPlayerBackgroundNames();
-    SGRPlayerBackgroundKind current = SGRPlayerBackground();
-    NSMutableArray<UIMenuElement *> *choices = [NSMutableArray arrayWithCapacity:names.count];
-    for (NSUInteger index = 0; index < names.count; index++) {
-        SGRPlayerBackgroundKind kind = (SGRPlayerBackgroundKind)index;
-        UIAction *choice = [UIAction actionWithTitle:names[index]
-                                               image:nil
-                                          identifier:nil
-                                             handler:^(UIAction *action) { SGRPlayerMenuSetBackground(kind); }];
-        choice.state = kind == current ? UIMenuElementStateOn : UIMenuElementStateOff;
-        [choices addObject:choice];
-    }
-    return [UIMenu menuWithTitle:@"Background Style"
-                           image:symbol(@"circle.lefthalf.filled")
-                      identifier:nil
-                         options:UIMenuOptionsSingleSelection
-                        children:choices];
-}
-
-static UIMenu *lockScreenStyleMenu(void) {
-    NSString *current = SGLockScreenCurrentStarView();
-    NSMutableArray<UIMenuElement *> *choices = [NSMutableArray array];
-    for (NSString *view in SGLockScreenAvailableStarViews()) {
-        UIAction *choice = [UIAction actionWithTitle:SGLockScreenStarViewName(view)
-                                               image:nil
-                                          identifier:nil
-                                             handler:^(UIAction *action) {
-            SGLockScreenStarSelectView(view);
-        }];
-        choice.state = [view isEqualToString:current] ? UIMenuElementStateOn : UIMenuElementStateOff;
-        [choices addObject:choice];
-    }
-    return [UIMenu menuWithTitle:@"Lock Screen Style"
-                           image:symbol(@"star")
-                      identifier:nil
-                         options:UIMenuOptionsSingleSelection
-                        children:choices];
-}
-
-static NSArray<UIMenuElement *> *playerItems(void) {
-    NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
-    UIAction *sound = soundMenu();
-    if (sound) [items addObject:sound];
-    [items addObject:lockScreenStyleMenu()];
-    [items addObject:backgroundStyleMenu()];
-    return items;
-}
-
-// What the player is playing, from its URI (spotify:track:…, spotify:episode:…, spotify:local:…): a podcast's
-// sheet has other rows than a song's.
 static NSString *sheetKind(void) {
     NSArray<NSString *> *parts = [SGURIString(SGPlayerState().track.URI) componentsSeparatedByString:@":"];
     return parts.count > 2 ? parts[1] : @"";
 }
 
+static void placeMenu(void) {
+    UIView *button = sg_moreButton;
+    UIControl *front = SGRSystemMenuFront(sg_source);
+    BOOL move = front && sg_anchor.window && sg_anchor.window == button.window;
+    sg_anchor.hidden = !move;
+    UIView *target = move ? sg_anchor : button;
+    if (front && target) {
+        if (front.superview != target) {
+            [target addSubview:front];
+            // UIKit animates the actual menu button, including its symbol.
+            // There is no second ellipsis beneath the lifted button.
+            if ([front isKindOfClass:UIButton.class]) {
+                UIButton *menu = (UIButton *)front;
+                UIImage *dots = move ? [UIImage systemImageNamed:@"ellipsis" withConfiguration:
+                    [UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightBold]] : nil;
+                [menu setImage:dots forState:UIControlStateNormal];
+                menu.tintColor = UIColor.whiteColor;
+            }
+        }
+        if (!CGRectEqualToRect(front.frame, target.bounds)) front.frame = target.bounds;
+        front.overrideUserInterfaceStyle = SGFlag(SGRKeyPlayerMenuDarkFilm, YES)
+            ? UIUserInterfaceStyleDark : UIUserInterfaceStyleUnspecified;
+    }
+    BOOL changed = sg_moved != move;
+    if (changed && move) sg_savedAlpha = button.alpha;
+    sg_moved = move;
+    if (move && button.alpha > 0) button.alpha = 0;
+    if (changed && !move) button.alpha = sg_savedAlpha;
+    if (changed) {
+        [sg_anchor.superview.superview setNeedsLayout];
+        SGRPlayerHeaderCoverButton(button, move);
+    }
+}
+
 void SGRPlayerMenuWatch(UIView *button) {
-    sg_moreButton = button;
-    SGRSystemMenuWatch(button, ^NSArray<UIMenuElement *> *{ return playerItems(); }, ^NSString *{ return sheetKind(); });
+    if (!button) return;
+    if (button != sg_moreButton) {
+        // Spotify replaces the header on some track changes. The old
+        // front must not survive as a second button in the title row.
+        UIControl *previous = SGRSystemMenuFront(sg_source);
+        if (previous.superview == sg_anchor) [previous removeFromSuperview];
+        if (sg_moved) sg_moreButton.alpha = sg_savedAlpha;
+        sg_moved = NO;
+        sg_moreButton = button;
+        __block UIControl *control = [button isKindOfClass:UIControl.class] ? (UIControl *)button : nil;
+        if (!control) SGForEachView(button, ^(UIView *v) {
+            if (!control && [v isKindOfClass:UIControl.class] && [(UIControl *)v allControlEvents])
+                control = (UIControl *)v;
+        });
+        if (control) {
+            sg_source = control;
+        } else {
+            // Some Spotify headers expose only a tap recognizer.
+            UIButton *proxy = objc_getAssociatedObject(button, &kProxy);
+            if (!proxy) {
+                proxy = [UIButton buttonWithType:UIButtonTypeCustom];
+                __weak UIView *weakButton = button;
+                [proxy addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
+                    if (![weakButton accessibilityActivate]) SGRFireTapRecognizers(weakButton);
+                }] forControlEvents:UIControlEventTouchUpInside];
+                objc_setAssociatedObject(button, &kProxy, proxy, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            sg_source = proxy;
+        }
+    }
+    if (!SGRSystemMenuFront(sg_source)) {
+        SGRSystemMenuWatch(sg_source, ^{ return SGRPlayerNativeItems(); }, ^{ return sheetKind(); });
+    }
+    placeMenu();
+}
+
+void SGRPlayerMenuDetach(UIView *anchor) {
+    if (sg_anchor == anchor) SGRPlayerMenuAnchor(nil);
+}
+
+void SGRPlayerMenuAnchor(UIView *anchor) {
+    if (sg_anchor != anchor) sg_anchor.hidden = YES;
+    sg_anchor = anchor;
+    placeMenu();
 }

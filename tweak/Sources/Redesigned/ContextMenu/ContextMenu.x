@@ -27,6 +27,7 @@
 #import "Redesigned/Kit/SGRKit.h"
 #import "Shared/Player/SpeedPitch.h"
 #import "ContextMenu.h"
+#import "Settings/SGModLanguage.h"
 
 // After a pick of Spotify's, how long its sheet has to start going, or to push a page of its own (which shows
 // it at once), before it is taken to have stayed up for some other reason and is shown.
@@ -55,6 +56,7 @@ static __weak SGRMenuSession *sg_requesting;
 static CFTimeInterval sg_requestedAt;
 // The session whose sheet is in the mod's own window, and the presentation the mod is making itself.
 static __weak SGRMenuSession *sg_hosted;
+static __weak SGRMenuSession *sg_activePlayerMenu;
 static BOOL sg_redirecting;
 
 // The player's quick items: what the item says, its symbol, the title of Spotify's row it fires (compared
@@ -137,7 +139,20 @@ static NSString *identifierIn(UIView *root) {
 // The row's glyph as a template, for the menu to draw in its own color: an image view's picture, else the
 // small view at the row's leading edge drawn into one (Encore draws its icons into a view of its own,
 // Redesigned/Playlist/PlaylistMenu.x).
+// A Liked Songs thumbnail becomes an opaque square when UIKit templates it.
+// Apply the same rule to fresh rows and to snapshots cached by older builds.
+static UIImage *likedSymbol(NSString *title) {
+    NSString *t = title.lowercaseString;
+    if (![t containsString:@"liked songs"] && ![t containsString:@"любим"] &&
+        ![t containsString:@"понравивш"]) return nil;
+    BOOL remove = [t containsString:@"remove"] || [t containsString:@"убрать"] ||
+                  [t containsString:@"удалить"];
+    return [UIImage systemImageNamed:remove ? @"heart.fill" : @"heart"];
+}
+
 static UIImage *glyphIn(UIView *root, NSString *title) {
+    UIImage *heart = likedSymbol(title);
+    if (heart) return heart;
     __block UIImageView *image = nil;
     __block UIView *drawn = nil;
     __block CGFloat drawnX = CGFLOAT_MAX;
@@ -279,6 +294,7 @@ static UIMenu *inlineGroup(NSArray<UIMenuElement *> *children) {
 @property (nonatomic, copy) NSString *kind;
 @property (nonatomic) BOOL displayed, revealed, ended, opened;
 @property (nonatomic, copy) void (^pick)(void);
+@property (nonatomic, copy) dispatch_block_t afterDismissal;
 // When the ⋯ was touched (0 for a pinned ⋯, whose touch is the Kit's) and when the sheet was taken over, for
 // the log of where the time to the menu goes.
 @property (nonatomic) CFTimeInterval touchedAt, takenAt;
@@ -337,11 +353,19 @@ static UIMenu *inlineGroup(NSArray<UIMenuElement *> *children) {
 
 @end
 
+void SGRSystemMenuAfterDismissal(dispatch_block_t block) {
+    if (!block) return;
+    SGRMenuSession *session = sg_activePlayerMenu;
+    if (session && !session.ended) session.afterDismissal = block;
+    else dispatch_async(dispatch_get_main_queue(), block);
+}
+
 @implementation SGRMenuFront
 
 - (UIContextMenuConfiguration *)contextMenuInteraction:(UIContextMenuInteraction *)interaction configurationForMenuAtLocation:(CGPoint)location {
     SGRMenuSession *session = [SGRMenuSession new];
     session.direct = YES;
+    sg_activePlayerMenu = session;
     session.opened = YES;
     session.touchedAt = session.takenAt = CACurrentMediaTime();
     session.anchor = self;
@@ -626,7 +650,7 @@ static void raiseHost(UIWindow *window) {
     if (quick) [children addObject:quick];
     NSArray<UIMenuElement *> *ours = self.items();
     if (ours.count) [children addObject:inlineGroup(ours)];
-    UIMenu *more = [UIMenu menuWithTitle:@"More" image:[UIImage systemImageNamed:@"ellipsis.circle"] identifier:kMoreMenu options:0 children:@[[self deferredRows]]];
+    UIMenu *more = [UIMenu menuWithTitle:SGModText(@"More") image:[UIImage systemImageNamed:@"ellipsis.circle"] identifier:kMoreMenu options:0 children:@[[self deferredRows]]];
     [children addObject:inlineGroup(@[more])];
     return [UIMenu menuWithTitle:@"" image:nil identifier:kTopMenu options:0 children:children];
 }
@@ -697,7 +721,7 @@ static NSString *storedKey(NSString *kind) {
             if (![title isKindOfClass:NSString.class]) continue;
             NSData *glyph = row[@"image"];
             UIImage *image = [glyph isKindOfClass:NSData.class] ? [NSKeyedUnarchiver unarchivedObjectOfClass:UIImage.class fromData:glyph error:nil] : nil;
-            UIAction *action = [UIAction actionWithTitle:title image:image identifier:nil handler:^(UIAction *picked) {
+            UIAction *action = [UIAction actionWithTitle:SGModText(title) image:(likedSymbol(title) ?: image) identifier:nil handler:^(UIAction *picked) {
                 weakSelf.pick = ^{ [weakSelf fireTitle:title]; };
             }];
             NSString *subtitle = row[@"subtitle"];
@@ -742,7 +766,7 @@ static NSString *storedKey(NSString *kind) {
 
 - (UIAction *)actionFor:(SGRSheetRow *)row {
     __weak SGRMenuSession *weakSelf = self;
-    UIAction *action = [UIAction actionWithTitle:row.title image:row.image identifier:nil handler:^(UIAction *picked) {
+    UIAction *action = [UIAction actionWithTitle:SGModText(row.title) image:(likedSymbol(row.title) ?: row.image) identifier:nil handler:^(UIAction *picked) {
         weakSelf.pick = ^{ [weakSelf fire:row]; };
     }];
     action.subtitle = row.subtitle;
@@ -768,7 +792,7 @@ static NSString *storedKey(NSString *kind) {
         NSString *quick = item[2];
         SGRSheetRow *row = [self rowForQuick:quick];
         if (_groups ? !row : (seen && ![seen containsObject:quick])) continue;
-        UIAction *action = [UIAction actionWithTitle:item[0] image:[UIImage systemImageNamed:item[1]] identifier:nil handler:^(UIAction *picked) {
+        UIAction *action = [UIAction actionWithTitle:SGModText(item[0]) image:[UIImage systemImageNamed:item[1]] identifier:nil handler:^(UIAction *picked) {
             weakSelf.pick = ^{ [weakSelf fireQuick:quick]; };
         }];
         if (row && !row.enabled) action.attributes = UIMenuElementAttributesDisabled;
@@ -1021,6 +1045,8 @@ static NSString *storedKey(NSString *kind) {
 - (void)menuEnded {
     if (self.ended) return;
     self.ended = YES;
+    dispatch_block_t after = self.afterDismissal;
+    self.afterDismissal = nil;
     void (^pick)(void) = self.pick;
     self.pick = nil;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -1031,11 +1057,15 @@ static NSString *storedKey(NSString *kind) {
         if (self.direct && !presented) {
             if (pick) pick();
             else self->_dropOnArrival = YES;
+            if (after) after();
             return;
         }
-        if (!presented.presentingViewController) return;
+        if (!presented.presentingViewController) {
+            if (after) after();
+            return;
+        }
         if (!pick) {
-            [presented.presentingViewController dismissViewControllerAnimated:NO completion:nil];
+            [presented.presentingViewController dismissViewControllerAnimated:NO completion:after];
             // Never a hidden sheet left behind: should UIKit have turned the dismissal down, it is asked again.
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 UIViewController *still = self.presented;
@@ -1118,7 +1148,7 @@ void SGRSystemMenuWatch(UIView *button, SGRMenuItems items, SGRMenuKind kind) {
         if (button.accessibilityLabel.length) front.accessibilityLabel = button.accessibilityLabel;
         button.isAccessibilityElement = NO;
     }
-    if (!front.accessibilityLabel.length) front.accessibilityLabel = @"More";
+    if (!front.accessibilityLabel.length) front.accessibilityLabel = SGModText(@"More");
     if (front.superview != button) [button addSubview:front];
     else if (button.subviews.lastObject != front) [button bringSubviewToFront:front];
     if (!CGRectEqualToRect(front.frame, button.bounds)) front.frame = button.bounds;

@@ -259,11 +259,22 @@ static void placeTitleRow(SGRLyricsLayout l) {
     if (!CGAffineTransformEqualToTransform(info.transform, rise)) info.transform = rise;
     UIView *title = sg_titleElement;
     if (!title) return;
-    CGAffineTransform slide = CGAffineTransformMakeTranslation(round(shift), 0);
+    // Reserve a baseline below the artist, keeping the title within the
+    // information unit even when Spotify centers a shorter stack.
+    CGRect original = untransformed(title, info);
+    CGFloat dy = 0;
+    if (!sg_open && SGFlag(SGRKeyInlineLyrics, YES) && !SGLyricsStandAsideForEevee() &&
+        CGRectGetHeight(original) + 18 <= CGRectGetHeight(info.bounds)) {
+        dy = MIN(0, CGRectGetHeight(info.bounds) - 20 - CGRectGetMaxY(original));
+        dy = MAX(-MAX(0, CGRectGetMinY(original)), dy);
+    }
+    CGAffineTransform slide = CGAffineTransformMakeTranslation(round(shift), dy);
     if (!CGAffineTransformEqualToTransform(title.transform, slide)) title.transform = slide;
     // Closed it reaches as far as Spotify meant it to; moved, only as far as the controls it moved toward.
     CGFloat room = CGFLOAT_MAX;
     if (sg_open) room = trailingEdgeIn(info) - kTitleGap - (CGRectGetMinX(untransformed(title, info)) + shift);
+    CGFloat actionsEdge = SGRLayoutTrackActions(info, title, sg_open);
+    if (actionsEdge < CGFLOAT_MAX) room = MIN(room, MAX(0, actionsEdge - CGRectGetMinX(SGFrameIn(title, info))));
     clipTitle(title, room);
 }
 
@@ -749,6 +760,19 @@ static void refreshPlayerInfoLabels(void) {
     NSString *artistText = [edit[@"artist"] isKindOfClass:NSString.class] && ((NSString *)edit[@"artist"]).length ? edit[@"artist"] : track.artistName;
     UILabel *title = (UILabel *)SGRFindByIdentifier(host, @"now-playing-title-label", &kTitleKey);
     UILabel *artist = (UILabel *)SGRFindByIdentifier(host, @"now-playing-subtitle-label", &kArtistKey);
+    if (!UIContentSizeCategoryIsAccessibilityCategory(host.traitCollection.preferredContentSizeCategory)) {
+        if ([title isKindOfClass:UILabel.class]) {
+            UIFont *bold = [UIFont systemFontOfSize:19 weight:UIFontWeightBold];
+            if (![title.font isEqual:bold]) title.font = bold;
+            if (![title.textColor isEqual:UIColor.whiteColor]) title.textColor = UIColor.whiteColor;
+        }
+        if ([artist isKindOfClass:UILabel.class]) {
+            UIFont *medium = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
+            UIColor *secondary = [UIColor colorWithWhite:1 alpha:0.68];
+            if (![artist.font isEqual:medium]) artist.font = medium;
+            if (![artist.textColor isEqual:secondary]) artist.textColor = secondary;
+        }
+    }
     if ([title isKindOfClass:UILabel.class] && titleText.length && ![title.text isEqualToString:titleText]) title.text = titleText;
     if ([artist isKindOfClass:UILabel.class] && artistText.length && ![artist.text isEqualToString:artistText]) artist.text = artistText;
 }

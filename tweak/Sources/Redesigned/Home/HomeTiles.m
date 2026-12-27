@@ -3,7 +3,7 @@
 #import "Home.h"
 
 // How far the cover sits in from the tile's top, bottom and leading edges, and its corners there.
-static const CGFloat kInset = 6, kCoverRadius = 11, kPillRadius = 18;
+static const CGFloat kInset = 4, kCoverRadius = 9, kPillRadius = 13;
 // The original look, when the Home page switch is off.
 static const CGFloat kPlainInset = 5, kPlainCoverRadius = 4;
 
@@ -44,37 +44,35 @@ static SGRTileParts *partsOf(UIView *tile) {
 }
 
 static UIView *surfaceIn(UIView *tile, UIView *fill) {
+    BOOL glass = SGRHomeGlassStyle() && !SGRReduceTransparency();
     UIView *surface = objc_getAssociatedObject(tile, &kSurfaceKey);
+    if (surface && [surface isKindOfClass:UIVisualEffectView.class] != glass) {
+        [surface removeFromSuperview];
+        surface = nil;
+        objc_setAssociatedObject(tile, &kShownKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     if (!surface) {
-        surface = [UIView new];
+        if (glass) {
+            surface = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+            surface.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        } else {
+            surface = [UIView new];
+            surface.backgroundColor = untinted();
+        }
         surface.userInteractionEnabled = NO;
         surface.accessibilityElementsHidden = YES;
-        surface.backgroundColor = untinted();
         objc_setAssociatedObject(tile, &kSurfaceKey, surface, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (surface.superview != tile) {
-        if (fill) [tile insertSubview:surface aboveSubview:fill];
+        if (fill.superview == tile && fill != surface) [tile insertSubview:surface aboveSubview:fill];
         else [tile insertSubview:surface atIndex:0];
     }
-    if (!CGRectEqualToRect(surface.frame, tile.bounds)) surface.frame = tile.bounds;
-    if (!SGRHomeGlassStyle()) return surface;
-    CALayer *layer = surface.layer;
-    CGFloat radius = MIN(kPillRadius, tile.bounds.size.height / 2);
-    if (layer.cornerRadius != radius) layer.cornerRadius = radius;
-    if (layer.cornerCurve != kCACornerCurveContinuous) layer.cornerCurve = kCACornerCurveContinuous;
-    layer.masksToBounds = YES;
-    layer.borderWidth = 1;
-    layer.borderColor = [UIColor colorWithWhite:1 alpha:0.22].CGColor;
-    CAGradientLayer *sheen = nil;
-    for (CALayer *sub in layer.sublayers) if ([sub isKindOfClass:CAGradientLayer.class]) sheen = (CAGradientLayer *)sub;
-    if (!sheen) {
-        sheen = [CAGradientLayer layer];
-        sheen.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.20].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.02].CGColor,
-                         (id)[UIColor colorWithWhite:0 alpha:0.18].CGColor];
-        [layer addSublayer:sheen];
+    if (fill && fill != surface) fill.hidden = YES;
+    if (!CGRectEqualToRect(surface.frame, tile.bounds)) {
+        surface.frame = tile.bounds;
+        if (glass) SGShapeGlass(surface, MIN(kPillRadius, tile.bounds.size.height / 2), NO);
     }
-    if (!CGRectEqualToRect(sheen.frame, surface.bounds)) sheen.frame = surface.bounds;
-    return surface;
+    return glass ? ((UIVisualEffectView *)surface).contentView : surface;
 }
 
 static void inset(UIView *square) {
@@ -103,17 +101,19 @@ static void inset(UIView *square) {
     }
 }
 
-// The pill's colour: the cover's tint taken up to a glass-like, saturated level.
-static UIColor *vivid(UIColor *color) {
-    if (!color) return SGRHomeGlassStyle() ? [UIColor colorWithWhite:1 alpha:0.14] : untinted();
-    if (!SGRHomeGlassStyle()) return color;
-    CGFloat h, sat, b, a;
-    if (![color getHue:&h saturation:&sat brightness:&b alpha:&a]) return color;
-    return [UIColor colorWithHue:h saturation:MIN(1, sat * 1.15) brightness:MAX(b, 0.12) * 3.2 > 0.6 ? 0.6 : MAX(b, 0.12) * 3.2 alpha:0.62];
+// Only a trace of the artwork colour over the live material.
+static UIColor *tileTint(UIColor *color) {
+    if (!SGRHomeGlassStyle()) return color ?: untinted();
+    BOOL opaque = SGRReduceTransparency();
+    CGFloat hue, saturation, brightness, alpha;
+    if (!color || ![color getHue:&hue saturation:&saturation brightness:&brightness alpha:&alpha])
+        return opaque ? SGRSolidGlassFill() : [UIColor colorWithWhite:0 alpha:0.11];
+    return [UIColor colorWithHue:hue saturation:MIN(0.82, saturation * 1.18)
+                      brightness:opaque ? 0.21 : 0.42 alpha:opaque ? 1 : 0.22];
 }
 
 static void tint(UIView *tile, UIView *surface, UIColor *color, BOOL animated) {
-    color = vivid(color);
+    color = tileTint(color);
     if ([surface.backgroundColor isEqual:color]) return;
     if (!animated || !tile.window) {
         surface.backgroundColor = color;

@@ -2,6 +2,7 @@
 #import "Settings/SGPage.h"
 #import "Settings/SGPageStyle.h"
 #import "Settings/SGModPage.h"
+#import "Settings/SGModLanguage.h"
 #import "Settings/SGGlowSwitch.h"
 #import "Native/Home/Home.h"
 #import "Shared/AdBlock/AdBlock.h"
@@ -321,6 +322,10 @@ static UIViewController *modSettingsPage(void) {
     update.color = SGGreen();
     update.visible = ^BOOL { return SGUpdateVersion() != nil; };
     update.refreshOn = SGUpdateCheckedNotification;
+    SGModRow *language = SGChoiceRow(@"Language / Язык", nil, SGModLanguageKey,
+                                     @[@"System", @"English", @"Русский"], 0);
+    language.symbol = @"globe";
+    [topRows addObject:language];
     [topRows addObject:update];
     if (signing) [topRows addObject:signing];
     [sections addObject:SGSection(nil, topRows)];

@@ -49,3 +49,6 @@ void SGRSystemMenuWatch(UIView *button, SGRMenuItems items, SGRMenuKind kind);
 
 // The mod's button over `button`, which takes the ⋯'s touches once SGRSystemMenuWatch has been called; nil before.
 UIControl *SGRSystemMenuFront(UIView *button);
+
+// A settings sheet must wait until UIKit and Spotify have released their presenters.
+void SGRSystemMenuAfterDismissal(dispatch_block_t block);

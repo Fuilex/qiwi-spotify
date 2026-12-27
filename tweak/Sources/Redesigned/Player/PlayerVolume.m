@@ -307,7 +307,7 @@ BOOL SGRPlayerVolumeOn(void) {
         if (!shown && hidden) [defaults setBool:![hidden boolValue] forKey:SGRKeyPlayerVolume];
         [defaults removeObjectForKey:SGRKeyHidePlayerVolume];
         shown = [defaults objectForKey:SGRKeyPlayerVolume];
-        on = shown ? [shown boolValue] : hidden ? ![hidden boolValue] : SGFlag(SGRKeyPlayerVolume, NO);
+        on = shown ? [shown boolValue] : hidden ? ![hidden boolValue] : SGFlag(SGRKeyPlayerVolume, YES);
     });
     return on;
 }

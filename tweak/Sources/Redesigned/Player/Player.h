@@ -37,6 +37,12 @@ void SGRPlayerApplyBackgroundToField(SGRArtworkField *field, SGRPlayerBackground
 BOOL SGRPlayerHeaderGlassEnabled(void);
 #define SGRKeyPlayerMenuDarkFilm @"spotifyglass.redesign.player.menuDarkFilm"
 void SGRPlayerMenuWatchMoreButton(UIView *button);
+void SGRPlayerMenuWatch(UIView *button);
+void SGRPlayerMenuAnchor(UIView *anchor);
+void SGRPlayerMenuDetach(UIView *anchor);
+NSArray<UIMenuElement *> *SGRPlayerNativeItems(void);
+#define SGRKeyInlineLyrics @"spotifyglass.redesign.player.inlineLyrics"
+CGFloat SGRLayoutTrackActions(UIView *host, UIView *title, BOOL expanded);
 void SGRPlayerHeaderRefreshGlass(BOOL resetEffect);
 void SGRPlayerHeaderCoverButton(UIView *button, BOOL covered);
 void SGRPlayerMixPillRefreshGlass(void);

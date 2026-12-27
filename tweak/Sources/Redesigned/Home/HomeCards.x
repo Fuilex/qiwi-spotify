@@ -91,7 +91,7 @@ static void calmDJ(UIView *card) {
 static void style(UIView *button) {
     NSString *identifier = button.accessibilityIdentifier;
     if ([identifier isEqualToString:@"Shortcut.Card.Home"]) {
-        CGFloat pill = SGRHomeGlassStyle() ? MIN(18, button.bounds.size.height / 2) : SGRRadiusCover;
+        CGFloat pill = SGRHomeGlassStyle() ? MIN(13, button.bounds.size.height / 2) : SGRRadiusCover;
         roundCorners(button, pill);
         if (button.superview.layer.cornerRadius > 0) roundCorners(button.superview, pill);
         SGRHomeStyleTile(button);

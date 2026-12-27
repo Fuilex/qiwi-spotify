@@ -8,6 +8,9 @@
 #import "Shared/LocalFiles/LocalFiles.h"
 #import "Player.h"
 #import "SGRPlayerMenu.h"
+#import "Settings/SGPageStyle.h"
+#import "Redesigned/ContextMenu/ContextMenu.h"
+#import "Settings/SGModLanguage.h"
 
 // A sheet this soon after the ⋯'s tap is the player's.
 static const NSTimeInterval kMenuAfterTap = 3;
@@ -626,7 +629,15 @@ static SGRPlayerMenuItem *editInfoItem(SGRPlayerMenuTakeover *takeover) {
     NSDictionary *metadata = SGTrackOriginalMetadata(track) ?: track.metadata;
     NSString *albumURI = [metadata[@"album_uri"] isKindOfClass:NSString.class] ? metadata[@"album_uri"] : nil;
     __weak SGRPlayerMenuTakeover *weak = takeover;
+    BOOL systemMenu = takeover == nil;
     SGRPlayerMenuItem *item = [SGRPlayerMenuItem itemWithTitle:@"Edit info" image:symbol(@"pencil") action:^{
+        if (systemMenu) {
+            SGRSystemMenuAfterDismissal(^{
+                UIViewController *presenter = SGTopController();
+                if (presenter) SGTrackPresentEditor(presenter, uri, albumURI, metadata);
+            });
+            return;
+        }
         SGRPlayerMenuTakeover *strong = weak;
         UIViewController *sheet = strong.sheet;
         UIViewController *presenter = sheet.presentingViewController;
@@ -641,6 +652,63 @@ static SGRPlayerMenuItem *editInfoItem(SGRPlayerMenuTakeover *takeover) {
     }];
     item.key = @"spotifyglass.editInfo";
     return item;
+}
+
+// Reuse the same choices and callbacks as settings. UIKit owns the button,
+// presentation, gesture tracking, submenu transitions and dismissal.
+static UIMenuElement *nativeItem(SGRPlayerMenuItem *item, NSString *selected) {
+    if (item.children.count && !item.disabled) {
+        NSMutableArray<UIMenuElement *> *children = [NSMutableArray array];
+        for (SGRPlayerMenuItem *child in item.children)
+            [children addObject:nativeItem(child, item.subtitle)];
+        return [UIMenu menuWithTitle:SGModText(item.title) image:item.image identifier:nil
+                              options:UIMenuOptionsSingleSelection children:children];
+    }
+    UIAction *a = [UIAction actionWithTitle:SGModText(item.title) image:item.image identifier:nil
+                                   handler:^(__unused UIAction *sender) {
+        if (item.action) item.action();
+    }];
+    if (item.disabled) a.attributes = UIMenuElementAttributesDisabled;
+    if ([selected isEqualToString:item.title]) a.state = UIMenuElementStateOn;
+    return a;
+}
+
+static void showAudioPanel(void) {
+    UIViewController *presenter = SGTopController();
+    if (!presenter) return;
+    UIViewController *page = [UIViewController new];
+    page.modalPresentationStyle = UIModalPresentationPageSheet;
+    page.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    page.view.backgroundColor = UIColor.systemBackgroundColor;
+    UIView *panel = SGSpeedPitchPanelMake();
+    if (!panel) return;
+    panel.translatesAutoresizingMaskIntoConstraints = NO;
+    [page.view addSubview:panel];
+    UILayoutGuide *safe = page.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [panel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        [panel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
+        [panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:24],
+        [panel.heightAnchor constraintEqualToConstant:SGSpeedPitchPanelHeight()]
+    ]];
+    UISheetPresentationController *sheet = page.sheetPresentationController;
+    sheet.prefersGrabberVisible = YES;
+    sheet.detents = @[[UISheetPresentationControllerDetent mediumDetent],
+                      [UISheetPresentationControllerDetent largeDetent]];
+    [presenter presentViewController:page animated:YES completion:nil];
+}
+
+NSArray<UIMenuElement *> *SGRPlayerNativeItems(void) {
+    SGRPlayerMenuItem *speed = speedAndPitchItem();
+    speed.action = ^{ SGRSystemMenuAfterDismissal(^{ showAudioPanel(); }); };
+    NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
+    for (SGRPlayerMenuItem *item in @[speed, backgroundStyleItem(nil), lockScreenStyleItem(nil),
+                                      lyricsBlurItem(nil), lyricsSourceItem(nil)]) {
+        [items addObject:nativeItem(item, nil)];
+    }
+    SGRPlayerMenuItem *editor = editInfoItem(nil);
+    if (editor) [items addObject:nativeItem(editor, nil)];
+    return items;
 }
 
 static NSArray<SGRPlayerMenuSection *> *sectionsFor(SGRPlayerMenuTakeover *t, NSArray<SGRPlayerMenuSpotifyRow *> *rows) {
