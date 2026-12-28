@@ -17,7 +17,7 @@ UIViewController *SGRNowPlayingBarSettingsPage(void) {
 // The Mini player section on the redesign's Player page: Spotify's own flag for the bar moving in between
 // the tabs as the page scrolls (the Apple Music style transition the section's footer describes).
 NSArray<SGModRow *> *SGRNowPlayingBarRows(void) {
-    SGModRow *roundedArtwork = SGOptionRow(@"Rounded-square album art", @"Use rounded corners instead of a circle",
+    SGModRow *roundedArtwork = SGSwitchRow(@"Rounded-square album art", @"Use rounded corners instead of a circle",
                                             SGRKeyNowPlayingRoundedArtwork);
     roundedArtwork.changed = ^(BOOL on) { SGRNowPlayingBarRefresh(); };
     SGModRow *progressThickness = SGSliderRow(@"Progress bar thickness", nil, 0, 5, 0.25,

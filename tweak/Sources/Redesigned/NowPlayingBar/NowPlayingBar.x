@@ -437,7 +437,7 @@ static void restyleCardContent(UIView *card) {
         CGSize size = v.bounds.size;
         BOOL square = size.width >= 36 && size.width <= 48 && fabs(size.width - size.height) < 1;
         if (!square || v.layer.cornerRadius <= 0) return;
-        CGFloat radius = SGRMiniArtworkRadius(size.width, SGFlag(SGRKeyNowPlayingRoundedArtwork, NO));
+        CGFloat radius = SGRMiniArtworkRadius(size.width, SGFlag(SGRKeyNowPlayingRoundedArtwork, YES));
         UIView *outer = v;
         for (UIView *u = v; u && u != card && CGSizeEqualToSize(u.bounds.size, size); u = u.superview) {
             roundView(u, radius);
@@ -449,7 +449,7 @@ static void restyleCardContent(UIView *card) {
         if (inCard.origin.x >= -2 && inCard.origin.x < 40 && ![outer isKindOfClass:UIControl.class]) {
             // Keep the original bounds for layout and use the rendered size
             // for the hand-off to the dock and the full player.
-            CGFloat scale = MIN(1, 32.0 / MAX(1, outer.bounds.size.width));
+            CGFloat scale = MIN(1, SGRMiniCoverSide / MAX(1, outer.bounds.size.width));
             CGAffineTransform compact = CGAffineTransformMakeScale(scale, scale);
             if (CGAffineTransformIsIdentity(outer.transform)) outer.transform = compact;
             sg_cardArtwork = outer;
@@ -568,10 +568,10 @@ static void togglePlayback(void);
     // so at the top of the glide the cover, title, and artist align 1:1 with Spotify's card (zero text jump!).
     CGFloat span = MAX(1, sg_cardRefWidth - sg_pillRefWidth);
     CGFloat expandT = MIN(1, MAX(0, (bounds.size.width - sg_pillRefWidth) / span));
-    BOOL rounded = sg_dockAnimating ? sg_dockRounded : SGFlag(SGRKeyNowPlayingRoundedArtwork, NO);
+    BOOL rounded = sg_dockAnimating ? sg_dockRounded : SGFlag(SGRKeyNowPlayingRoundedArtwork, YES);
     // Keep the compact artwork centred in its leading inset. On narrow
     // phones trade the outside margin for the title, not for the play target.
-    CGFloat dockedSide = 32;
+    CGFloat dockedSide = SGRMiniCoverSide;
     CGFloat side = dockedSide + (sg_cardCoverSide - dockedSide) * expandT;
     CGFloat dockedCoverY = (bounds.size.height - side) / 2;
     CGFloat targetCoverY = sg_cardCoverY >= 0 ? sg_cardCoverY : dockedCoverY;
@@ -579,7 +579,7 @@ static void togglePlayback(void);
     _open.frame = bounds;
     _progressBar.frame = bounds;
     _progressBar.layer.cornerRadius = MIN(kCardRadius, bounds.size.height / 2);
-    CGFloat dockedCoverX = MIN(16, MAX(9, (sg_pillRefWidth - 160) * 0.25));
+    CGFloat dockedCoverX = MIN(15, MAX(9, (sg_pillRefWidth - 160) * 0.25));
     CGFloat coverX = dockedCoverX + (sg_cardCoverX - dockedCoverX) * expandT;
     _cover.frame = CGRectMake(coverX, coverY, side, side);
     _cover.layer.cornerRadius = SGRMiniArtworkRadius(side, rounded);
@@ -1390,7 +1390,7 @@ static SGRDockCardRenderer applyDock(BOOL animated) {
         [UIView performWithoutAnimation:settle];
         return nil;
     }
-    sg_dockRounded = SGFlag(SGRKeyNowPlayingRoundedArtwork, NO);
+    sg_dockRounded = SGFlag(SGRKeyNowPlayingRoundedArtwork, YES);
     sg_dockAnimating = YES;
     [UIView performWithoutAnimation:^{
         // During expansion the real card is still transparent. Keep the

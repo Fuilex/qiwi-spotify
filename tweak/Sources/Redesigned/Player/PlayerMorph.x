@@ -625,7 +625,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     _fullArtRadius = SGRRadiusArtwork * SGRPlayerCoverScale();
     _barArtworkRect = fromDock ? tappedArtworkRect : SGRNowPlayingArtworkFrameIn(container);
     _progressOriginAlpha = progressAlpha;
-    _miniRadius = SGRMiniArtworkRadius(CGRectGetWidth(_barArtworkRect), SGFlag(SGRKeyNowPlayingRoundedArtwork, NO));
+    _miniRadius = SGRMiniArtworkRadius(CGRectGetWidth(_barArtworkRect), SGFlag(SGRKeyNowPlayingRoundedArtwork, YES));
 
     // Save exact original overlay & bar state before touching any property.
     _savedOverlayAlpha = overlay.alpha;

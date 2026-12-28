@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       ipa_url:
-        description: "Direct link to a decrypted Spotify IPA"
+        description: "Direct link to your decrypted Spotify IPA or cache:<existing IPA cache hash>"
         required: true
         type: string
       upload_method:
@@ -47,7 +47,14 @@ jobs:
 
       - name: Compute IPA URL key
         id: ipa-key
-        run: echo "hash=$(printf '%s' "${{ inputs.ipa_url }}" | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        env:
+          IPA_SOURCE: ${{ inputs.ipa_url }}
+        run: |
+          if [[ "$IPA_SOURCE" =~ ^cache:([0-9a-f]{64})$ ]]; then
+            echo "hash=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "hash=$(printf '%s' "$IPA_SOURCE" | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Cache vendor audio & flag table
         uses: actions/cache@v4
@@ -77,9 +84,15 @@ jobs:
 
       - name: Download IPA
         if: steps.cache-ipa.outputs.cache-hit != 'true'
+        env:
+          IPA_SOURCE: ${{ inputs.ipa_url }}
         run: |
+          if [[ "$IPA_SOURCE" == cache:* ]]; then
+            echo "::error::Spotify IPA cache expired. Run again with the original URL."
+            exit 1
+          fi
           mkdir -p ipa
-          curl -fsSL "${{ inputs.ipa_url }}" -o ipa/spotify.ipa
+          curl -fsSL -o ipa/spotify.ipa -- "$IPA_SOURCE"
           case "$(file --mime-type -b ipa/spotify.ipa)" in application/zip|application/x-ios-app) ;; *) echo "::error::Not an IPA"; exit 1 ;; esac
 
       - run: make release

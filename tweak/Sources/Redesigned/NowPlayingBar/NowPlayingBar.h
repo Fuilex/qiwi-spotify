@@ -15,8 +15,9 @@ BOOL SGRConsumeDockOpening(UIView *host, CGRect *card, CGRect *artwork,
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius);
 // The artwork on that card in `host`'s coordinates; CGRectNull when none was found.
 CGRect SGRNowPlayingArtworkFrameIn(UIView *host);
+static const CGFloat SGRMiniCoverSide = 30;
 static inline CGFloat SGRMiniArtworkRadius(CGFloat side, BOOL roundedSquare) {
-    return roundedSquare ? MIN(9.0, side * 0.22) : side * 0.5;
+    return roundedSquare ? MIN(5.0, side * 0.15) : side * 0.5;
 }
 // Transparent-background snapshot of the mini-player's live text & buttons (without glass or artwork).
 UIImage *SGRNowPlayingBarContentSnapshot(void);
