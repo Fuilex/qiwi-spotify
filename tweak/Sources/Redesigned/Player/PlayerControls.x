@@ -116,7 +116,20 @@ static void skipGlyph(UIView *host, NSString *identifier, const void *findKey, N
     }
     static Class icon;
     if (!icon) icon = NSClassFromString(@"SPTEncoreIconView");
-    SGRGlyphView *glyph = glyphFor(button, symbol, kSkipGlyphSize);
+    if (SGRMusicStyle() && host.bounds.size.width > 270 && button.superview) {
+        // Keep the tap target centered on its glyph. Leave room for the
+        // outer controls when Spotify supplies a compact layout.
+        CGFloat fraction = [symbol isEqualToString:@"backward.fill"] ? .235 : .765;
+        if (host.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft)
+            fraction = 1 - fraction;
+        CGFloat delta = round(host.bounds.size.width * fraction) - CGRectGetMidX(SGFrameIn(button, host));
+        if (fabs(delta) > .25 && fabs(delta) < 32) {
+            CGAffineTransform placement = button.transform;
+            placement.tx += delta;
+            button.transform = placement;
+        }
+    }
+    SGRGlyphView *glyph = glyphFor(button, symbol, SGRMusicStyle() ? 30 : kSkipGlyphSize);
     SGForEachView(content, ^(UIView *view) {
         if (view != glyph && [view isKindOfClass:icon]) SGRPlayerVanish(view);
     });
@@ -248,7 +261,7 @@ static void playGlyph(UIView *host) {
     }
 
     // Inside the button, over the disc it replaces, so it follows the button's own press.
-    SGRGlyphView *glyph = glyphFor(play, symbolFor(state.isPaused), kPlayGlyphSize);
+    SGRGlyphView *glyph = glyphFor(play, symbolFor(state.isPaused), SGRMusicStyle() ? 42 : kPlayGlyphSize);
     keepOnTop(glyph, button);
     if (!objc_getAssociatedObject(button, &kTargetBoundKey) && sg_controlsWatcher) {
         objc_setAssociatedObject(button, &kTargetBoundKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -491,7 +504,7 @@ static void watchSlider(UIView *host) {
     }
     tap.slider = slider;
     // Music's look, asked from a pass outside the slider's own layout.
-    slider.minimumTrackTintColor = UIColor.whiteColor;
+    slider.minimumTrackTintColor = SGRMusicStyle() && !slider.isTracking ? [UIColor colorWithWhite:1 alpha:.67] : UIColor.whiteColor;
     slider.maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:0.24];
     slider.thumbTintColor = UIColor.clearColor;
 }
@@ -506,13 +519,20 @@ static const CGFloat kSeekTrackHeight = 7;
 }
 - (CGRect)trackRectForBounds:(CGRect)bounds {
     CGRect track = %orig;
+    if (SGRMusicStyle()) {
+        CGSize screen = ((UISlider *)self).window.bounds.size;
+        if (screen.width > 0 && screen.width < screen.height) {
+            CGFloat targetWidth = screen.width - 2 * round(screen.width * .08);
+            track = CGRectInset(track, MAX(0, (track.size.width - targetWidth) / 2), 0);
+        }
+    }
     return CGRectMake(track.origin.x, CGRectGetMidY(track) - kSeekTrackHeight / 2,
                       track.size.width, kSeekTrackHeight);
 }
 - (void)didMoveToWindow {
     %orig;
     UISlider *slider = (UISlider *)self;
-    slider.minimumTrackTintColor = UIColor.whiteColor;
+    slider.minimumTrackTintColor = SGRMusicStyle() && !slider.isTracking ? [UIColor colorWithWhite:1 alpha:.67] : UIColor.whiteColor;
     slider.maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:0.24];
     slider.thumbTintColor = slider.isTracking ? UIColor.whiteColor : UIColor.clearColor;
 }
@@ -520,7 +540,7 @@ static const CGFloat kSeekTrackHeight = 7;
     BOOL began = %orig;
     if (began) {
         UISlider *slider = (UISlider *)self;
-        slider.minimumTrackTintColor = UIColor.whiteColor;
+        slider.minimumTrackTintColor = SGRMusicStyle() && !slider.isTracking ? [UIColor colorWithWhite:1 alpha:.67] : UIColor.whiteColor;
         slider.maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:0.24];
         slider.thumbTintColor = UIColor.whiteColor;
         [slider setNeedsLayout];

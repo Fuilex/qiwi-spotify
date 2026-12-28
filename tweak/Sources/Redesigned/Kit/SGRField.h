@@ -6,6 +6,7 @@ extern NSNotificationName const SGRFieldColorDidChangeNotification;
 @property (nonatomic) UIEdgeInsets bleed;
 @property (nonatomic) BOOL showsBackdrop;
 @property (nonatomic) BOOL flows;
+@property (nonatomic) BOOL musicPalette;
 // The sharp artwork layered over the blurred backdrop, fading into it toward the bottom.
 @property (nonatomic) BOOL fills;
 @property (nonatomic) CGFloat backdropOpacity;

@@ -458,11 +458,14 @@ UIViewController *SGRPlayerSettingsPage(NSArray *more) {
     SGModRow *headerGlass = SGSwitchRow(@"Liquid Glass header buttons",
                                         @"Show glass circles behind the player's top buttons",
                                         SGRKeyPlayerHeaderGlass);
+    headerGlass.visible = ^BOOL { return !SGRMusicStyle(); };
     headerGlass.changed = ^(BOOL on) {
         SGRPlayerHeaderRefreshGlass(on);
     };
 
     NSMutableArray<SGModSection *> *sections = [NSMutableArray arrayWithObjects:
+        SGSection(@"Player design", @[SGChoiceRow(@"Player style", @"Restart Spotify after changing the style",
+            SGRKeyPlayerStyle, @[@"Music", @"Classic (0.60.77)"], 0)]),
         SGNotedSection(@"This song", @[lyricsBlur, lyricsSource],
                        @"Lyrics blur and source are remembered separately for each song."),
         SGSection(nil, @[animatedFallback, sources, lowData]),
@@ -471,7 +474,7 @@ UIViewController *SGRPlayerSettingsPage(NSArray *more) {
         SGNotedSection(@"Background opacity", blur, @"Lower opacity makes each background layer more transparent. "
                     @"Canvas and lyrics sliders reduce blur strength directly; at 0% the blur is fully transparent."),
         SGNotedSection(@"Controls", @[
-                       SGSwitchRow(@"Inline lyrics", @"Show the current line below the artist", SGRKeyInlineLyrics),
+                       SGOptionRow(@"Inline lyrics", @"In Music style, show the current line below the artist", SGRKeyInlineLyrics),
                        headerGlass,
                        SGSwitchRow(@"Dark system menu", @"Use the dark appearance for the More menu",
                                    SGRKeyPlayerMenuDarkFilm),
@@ -483,7 +486,7 @@ UIViewController *SGRPlayerSettingsPage(NSArray *more) {
                                    SGRKeyLyricsLandscapeAutoHide),
                        SGOptionRow(@"Show Sing button", @"Karaoke control in the player lyrics", SGRKeyPlayerKaraokeButton),
                        SGOptionRow(@"Show Translate button", @"Pronunciation and translation in the player lyrics", SGRKeyPlayerTranslateButton),
-                       SGSwitchRow(@"Show volume slider", nil, SGRKeyPlayerVolume),
+                       (SGRMusicStyle() ? SGSwitchRow(@"Show volume slider", nil, SGRKeyPlayerVolume) : SGOptionRow(@"Show volume slider", nil, SGRKeyPlayerVolume)),
                        SGOptionRow(@"Match time slider", @"Align its width and track with song progress", SGRKeyPlayerVolumeMatchSlider),
                        SGOptionRow(@"Follow the cover", nil, SGRKeyPlayerFollowsCover)],
                        @"The volume slider controls this iPhone, or the speaker while Spotify plays on another device. "

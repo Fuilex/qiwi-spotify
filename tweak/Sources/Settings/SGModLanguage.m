@@ -10,6 +10,11 @@ NSString *SGModText(NSString *text) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         strings = @{
+            @"Player design": @"Дизайн плеера",
+            @"Player style": @"Стиль плеера",
+            @"Restart Spotify after changing the style": @"После смены стиля перезапустите Spotify",
+            @"Classic (0.60.77)": @"Классический (0.60.77)",
+            @"In Music style, show the current line below the artist": @"Текущая строка под исполнителем в стиле Music",
             @"Add to Playlist": @"Добавить в плейлист",
             @"Hide the lock screen alert": @"Скрыть предупреждение на экране блокировки",
             @"Hide the notice that this build cannot be opened from the lock screen": @"Не предупреждать о недоступности запуска этой сборки с экрана блокировки",

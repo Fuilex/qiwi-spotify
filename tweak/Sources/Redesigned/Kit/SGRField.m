@@ -1,3 +1,4 @@
+#import "SGRMusicWash.h"
 #import "Core/SGCore.h"
 #import "SGRField.h"
 #import "SGRFlow.h"
@@ -55,6 +56,7 @@ static CAGradientLayer *fillRamp(CGFloat start, CGFloat end, BOOL rising) {
 static const CGFloat kLyricsBlur = 0.3;
 
 @implementation SGRArtworkField {
+    SGRMusicWash *_wash;
     UIVisualEffectView *_lyricsBlur;
     UIViewPropertyAnimator *_lyricsBlurAnimator;
     BOOL _lyricsBlurred;
@@ -192,6 +194,7 @@ static const CGFloat kLyricsBlur = 0.3;
         _fillBlurMasks[index].frame = _fill.bounds;
     }
     _flow.frame = CGRectMake(0, 0, bounds.size.width, [self backdropHeightNow]);
+    [_wash resize:_flow.bounds];
     _fluidLayer.frame = painted;
     // The screen's part of it, so the copies turn about it and the shade ends at the screen's foot.
     _fluidLayer.visibleRect = CGRectMake(bleed.left, bleed.top, bounds.size.width, height);
@@ -230,6 +233,7 @@ static const CGFloat kLyricsBlur = 0.3;
     if (flows) self.fluid = NO;
     if (flows && !_flow) {
         _flow = [SGRFlowLayer layer];
+        if (_musicPalette) _wash = [[SGRMusicWash alloc] initWithLayer:_flow];
         _flow.hidden = YES;
         [self.layer insertSublayer:_flow above:_solid];
     }
@@ -238,7 +242,7 @@ static const CGFloat kLyricsBlur = 0.3;
     _backdrop.hidden = flows || _fluid || _fills;
     _fillBackground.hidden = !_fills || flows || _fluid;
     _fill.hidden = flows || _fluid || !_fills || !_image.CGImage;
-    if (!flows) _flow.hidden = YES;
+    if (!flows) { _flow.hidden = YES; _wash.moving = NO; }
     [self watch];
     [self updateMotion];
     [self setNeedsLayout];
@@ -319,6 +323,7 @@ static const CGFloat kLyricsBlur = 0.3;
 - (void)setCovered:(BOOL)covered {
     if (covered == _covered) return;
     _covered = covered;
+    if (_wash) [self updateMotion];
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _fluidLayer.hidden = !_fluid || covered;
@@ -353,6 +358,8 @@ static const CGFloat kLyricsBlur = 0.3;
             && !NSProcessInfo.processInfo.lowPowerModeEnabled && !_motionHeld;
     _fluidLayer.moving = may && _fluid;
     BOOL moving = may && _flows && !_flow.hidden;
+    _wash.moving = moving && !_covered;
+    if (_wash) moving = NO;
     if (!_flow || moving == _flow.moving) return;
     _flow.moving = moving;
     static NSUInteger logged;
@@ -434,6 +441,8 @@ static const CGFloat kLyricsBlur = 0.3;
     _read = YES;
     if (_flows && palette.flowColors) {
         [_flow setColors:palette.flowColors animated:animated && !_flow.hidden];
+        [_wash resize:_flow.bounds];
+        [_wash update:palette.flowColors animated:animated && !_flow.hidden];
         _flow.hidden = NO;
         [self updateMotion];
         // Past the moving field's edges (the pull that dismisses the player) the colour under it goes on.

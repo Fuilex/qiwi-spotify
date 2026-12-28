@@ -46,7 +46,17 @@ static CGSize sg_cardDeviceIconSize;
 static UIImage *sg_cardAccessoriesImage;
 static NSString *sg_cardAccessoriesTrackURI;
 static CGRect sg_cardAccessoriesRect;
-static UIImage *sg_cardPlayImage, *sg_cardPauseImage;
+static __weak UIImageView *sg_nativePlayIcon;
+static UIImage *miniPlaybackIcon(BOOL paused) {
+    static UIImage *play, *pause;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightSemibold];
+        play = [UIImage systemImageNamed:@"play.fill" withConfiguration:config];
+        pause = [UIImage systemImageNamed:@"pause.fill" withConfiguration:config];
+    });
+    return paused ? play : pause;
+}
 static CGFloat sg_cardPlayRightOffset = 28, sg_cardPlayCenterY = -1;
 static BOOL sg_lastWatchedPaused;
 static CFTimeInterval sg_lastPlayStateChangeAt;
@@ -439,7 +449,7 @@ static void restyleCardContent(UIView *card) {
         if (inCard.origin.x >= -2 && inCard.origin.x < 40 && ![outer isKindOfClass:UIControl.class]) {
             // Keep the original bounds for layout and use the rendered size
             // for the hand-off to the dock and the full player.
-            CGFloat scale = MIN(1, 34.0 / MAX(1, outer.bounds.size.width));
+            CGFloat scale = MIN(1, 32.0 / MAX(1, outer.bounds.size.width));
             CGAffineTransform compact = CGAffineTransformMakeScale(scale, scale);
             if (CGAffineTransformIsIdentity(outer.transform)) outer.transform = compact;
             sg_cardArtwork = outer;
@@ -561,7 +571,7 @@ static void togglePlayback(void);
     BOOL rounded = sg_dockAnimating ? sg_dockRounded : SGFlag(SGRKeyNowPlayingRoundedArtwork, NO);
     // Keep the compact artwork centred in its leading inset. On narrow
     // phones trade the outside margin for the title, not for the play target.
-    CGFloat dockedSide = 30;
+    CGFloat dockedSide = 32;
     CGFloat side = dockedSide + (sg_cardCoverSide - dockedSide) * expandT;
     CGFloat dockedCoverY = (bounds.size.height - side) / 2;
     CGFloat targetCoverY = sg_cardCoverY >= 0 ? sg_cardCoverY : dockedCoverY;
@@ -713,11 +723,8 @@ static UIImage *bluetoothGlyphImage(UIColor *color) {
 }
 
 - (void)applyToggleGlyph {
-    UIImage *glyph = _paused ? sg_cardPlayImage : sg_cardPauseImage;
-    if (!glyph) {
-        UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
-        glyph = [UIImage systemImageNamed:_paused ? @"play.fill" : @"pause.fill" withConfiguration:config];
-    }
+    UIImage *glyph = miniPlaybackIcon(_paused);
+    _toggle.tintColor = UIColor.whiteColor;
     if (_toggle.currentImage != glyph) [_toggle setImage:glyph forState:UIControlStateNormal];
     _toggle.accessibilityLabel = _paused ? @"Play" : @"Pause";
 }
@@ -1004,6 +1011,7 @@ static NSString *sg_miniTrackURI;
     BOOL pausedChanged = (state.isPaused != sg_lastWatchedPaused);
     if (pausedChanged) {
         sg_lastWatchedPaused = state.isPaused;
+        sg_nativePlayIcon.image = miniPlaybackIcon(state.isPaused);
         sg_lastPlayStateChangeAt = CACurrentMediaTime();
         // Re-snapshot Spotify's Play/Pause button after its 150ms crossfade finishes so we never capture a stale state.
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.40 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1239,11 +1247,12 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
         // pause bars (||) and play triangle match Spotify's real button 1:1 with zero resize or bar-shift!
         // Wait 0.35s after a play/pause state change so we never capture Spotify's button mid-crossfade.
         BOOL pausedNow = SGPlayerState().isPaused;
-        BOOL needPlaySnap = pausedNow ? !sg_cardPlayImage : !sg_cardPauseImage;
+        BOOL needPlaySnap = !sg_nativePlayIcon.window;
         BOOL playStateSettled = (CACurrentMediaTime() - sg_lastPlayStateChangeAt) > 0.35;
         if ((captureAccessories || needPlaySnap) && playStateSettled
             && cardRoot.window && sg_container.viewIfLoaded.alpha > 0.5 && !sg_dockAnimating) {
             __block CGRect playRect = CGRectNull;
+            __block UIImageView *nativeIcon = nil;
             SGForEachView(cardRoot, ^(UIView *v) {
                 if (v == cardRoot || [v isKindOfClass:UILabel.class] || v == sg_miniProgressView) return;
                 for (UIView *p = v; p && p != cardRoot; p = p.superview) {
@@ -1258,6 +1267,7 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
                 if (CGRectGetMidX(r) <= glass.bounds.size.width - 52) return;
                 if (CGRectIsNull(playRect) || r.size.width * r.size.height < playRect.size.width * playRect.size.height) {
                     playRect = r;
+                    if ([v isKindOfClass:UIImageView.class]) nativeIcon = (UIImageView *)v;
                 }
             });
             if (!CGRectIsNull(playRect)) {
@@ -1265,16 +1275,13 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
                 CGFloat side = MIN(34, MAX(24, MAX(playRect.size.width, playRect.size.height) + 4));
                 CGFloat clipY = MAX(2, MIN(glass.bounds.size.height - 6 - side, cy - side / 2));
                 CGRect clip = CGRectMake(cx - side / 2, clipY, side, MIN(side, glass.bounds.size.height - 6));
-                CGRect cardInGlass = [glass convertRect:cardRoot.bounds fromView:cardRoot];
-                UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
-                fmt.opaque = NO;
-                UIImage *snap = [[[[UIGraphicsImageRenderer alloc] initWithSize:clip.size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-                    CGContextTranslateCTM(ctx.CGContext, cardInGlass.origin.x - clip.origin.x, cardInGlass.origin.y - clip.origin.y);
-                    [cardRoot.layer renderInContext:ctx.CGContext];
-                }] imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
-                if (pausedNow) sg_cardPlayImage = snap;
-                else sg_cardPauseImage = snap;
-                // Anchor to clip's exact geometric center so UIButton centers the pixels with 0.00px error.
+                if (nativeIcon && nativeIcon.bounds.size.width >= 12) {
+                    sg_nativePlayIcon = nativeIcon;
+                    nativeIcon.tintColor = UIColor.whiteColor;
+                    nativeIcon.contentMode = nativeIcon.bounds.size.height > 24 ? UIViewContentModeCenter : UIViewContentModeScaleAspectFit;
+                    UIImage *icon = miniPlaybackIcon(pausedNow);
+                    if (nativeIcon.image != icon) nativeIcon.image = icon;
+                }
                 sg_cardPlayRightOffset = glass.bounds.size.width - CGRectGetMidX(clip);
                 sg_cardPlayCenterY = CGRectGetMidY(clip);
             }

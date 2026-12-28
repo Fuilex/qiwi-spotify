@@ -17,7 +17,7 @@ static void restoreTintChain(UIView *host) {
 }
 
 BOOL SGRPlayerHeaderGlassEnabled(void) {
-    return SGFlag(SGRKeyPlayerHeaderGlass, YES);
+    return !SGRMusicStyle() && SGFlag(SGRKeyPlayerHeaderGlass, YES);
 }
 
 // Own the material at header level. Spotify can rebuild or composite its
@@ -79,6 +79,40 @@ static void keepGlass(UIView *host, UIView *button, const void *key, BOOL renew)
 static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers, const void **findKeys, BOOL renew) {
     UIView *host = unit.viewIfLoaded;
     if (!host) return;
+    static char handleKey;
+    if (SGRMusicStyle()) {
+        UIView *close = SGRFindByIdentifier(host, @"now-playing-minimize-button", &kCloseKey);
+        UIButton *handle = objc_getAssociatedObject(host, &handleKey);
+        if (!handle && close) {
+            handle = [UIButton buttonWithType:UIButtonTypeCustom];
+            UIView *line = [[UIView alloc] initWithFrame:CGRectMake(18,20,60,4)];
+            line.userInteractionEnabled = NO;
+            line.backgroundColor = [UIColor colorWithWhite:1 alpha:0.34];
+            line.layer.cornerRadius = 2;
+            [handle addSubview:line];
+            __weak UIView *weakHost = host;
+            [handle addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
+                UIView *source = SGRFindByIdentifier(weakHost, @"now-playing-minimize-button", &kCloseKey);
+                if ([source isKindOfClass:UIControl.class]) {
+                    UIControl *control = (UIControl *)source;
+                    [control sendActionsForControlEvents:(control.allControlEvents & UIControlEventTouchUpInside)
+                        ? UIControlEventTouchUpInside : UIControlEventPrimaryActionTriggered];
+                } else [source accessibilityActivate];
+            }] forControlEvents:UIControlEventTouchUpInside];
+            objc_setAssociatedObject(host, &handleKey, handle, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [host addSubview:handle];
+        }
+        if (handle && close) {
+            handle.accessibilityLabel = close.accessibilityLabel;
+            close.alpha = 0;
+            handle.bounds = CGRectMake(0,0,96,44);
+            handle.center = CGPointMake(CGRectGetMidX(host.bounds), CGRectGetMidY(SGFrameIn(close, host)));
+            SGForEachView(host, ^(UIView *v) {
+                if ([v isKindOfClass:UILabel.class] && ![v isDescendantOfView:handle]) v.alpha = 0;
+            });
+            if (host.subviews.lastObject != handle) [host bringSubviewToFront:handle];
+        }
+    }
     NSUInteger found = 0;
     for (NSUInteger i = 0; i < identifiers.count; i++) {
         UIView *button = SGRFindByIdentifier(host, identifiers[i], findKeys[i]);

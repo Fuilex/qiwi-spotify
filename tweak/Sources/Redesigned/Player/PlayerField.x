@@ -43,8 +43,16 @@ SGRArtworkField *SGRPlayerField(void) {
     return sg_field;
 }
 
+// Keep the hierarchy consistent until all Spotify units are rebuilt.
+BOOL SGRMusicStyle(void) {
+    static BOOL music;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ music = SGInt(SGRKeyPlayerStyle, 0) == 0; });
+    return music;
+}
+
 SGRPlayerBackgroundKind SGRPlayerBackground(void) {
-    NSInteger kind = SGInt(SGRKeyPlayerBackground, SGEnabled(SGRKeyPlayerMotion) ? SGRPlayerBackgroundColours : SGRPlayerBackgroundStill);
+    NSInteger kind = SGInt(SGRKeyPlayerBackground, (SGRMusicStyle() || SGEnabled(SGRKeyPlayerMotion)) ? SGRPlayerBackgroundColours : SGRPlayerBackgroundStill);
     return kind >= SGRPlayerBackgroundStill && kind <= SGRPlayerBackgroundFill ? kind : SGRPlayerBackgroundColours;
 }
 
@@ -70,6 +78,7 @@ void SGRPlayerApplyBackgroundToField(SGRArtworkField *field, SGRPlayerBackground
     if (kind == SGRPlayerBackgroundAnimated) kind = SGRPlayerAnimatedFallback();
     BOOL fluid = kind == SGRPlayerBackgroundFluid
         || kind == SGRPlayerBackgroundVisualiser;
+    field.musicPalette = SGRMusicStyle();
     field.flows = kind == SGRPlayerBackgroundColours;
     field.fluid = fluid;
     field.fills = kind == SGRPlayerBackgroundFill;

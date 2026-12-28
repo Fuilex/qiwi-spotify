@@ -150,7 +150,7 @@ void SGRPlayerLyricsChanged(void) {
 static SGRGlyphButton *lyricsGlyphIn(UIView *host) {
     SGRGlyphButton *glyph = objc_getAssociatedObject(host, &kLyricsGlyphKey);
     if (!glyph) {
-        glyph = [SGRGlyphButton buttonWithSymbol:kLyricsSymbol pointSize:kLyricsGlyphSize title:SGModText(@"Lyrics")];
+        glyph = [SGRGlyphButton buttonWithSymbol:kLyricsSymbol pointSize:(SGRMusicStyle() ? kLyricsGlyphSize : 20) title:SGModText(@"Lyrics")];
         glyph.glyph.tintColor = SGRSecondary();
         glyph.onTap = ^{ SGRPlayerToggleLyrics(); };
         objc_setAssociatedObject(host, &kLyricsGlyphKey, glyph, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -371,8 +371,10 @@ static void lowerRow(UIView *row) {
     UIView *queue = SGRFindByIdentifier(host, @"QueueButtonNowPlaying", &kQueueKey);
     CGFloat queueFrom = moveTo(arrangedAround(queue, host), queue, CGPointMake(CGRectGetMidX(queue.bounds), CGRectGetMidY(queue.bounds)), host, round(width * (rtl ? kLeading : kTrailing)));
 
-    footerSymbol(glyph, @"airplayaudio");
-    footerSymbol(queue, @"list.bullet");
+    if (SGRMusicStyle()) {
+        footerSymbol(glyph, @"airplayaudio");
+        footerSymbol(queue, @"list.bullet");
+    }
     lowerRow(host);
     coverConnect(arrangedAround(connect, host), glyph);
 

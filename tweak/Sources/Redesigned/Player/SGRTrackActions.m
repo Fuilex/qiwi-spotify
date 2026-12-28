@@ -211,10 +211,10 @@ static BOOL isSaved(UIView *slot, UIControl *button) {
         if (!_star.image || saved != _saved) {
             _saved = saved;
             _star.image = [UIImage systemImageNamed:saved ? @"star.fill" : @"star"
-                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightSemibold]];
+                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightMedium]];
         }
     }
-    if (_expanded || !_space || !SGFlag(SGRKeyInlineLyrics, YES) || SGLyricsStandAsideForEevee()) {
+    if (_expanded || !_space || !SGFlag(SGRKeyInlineLyrics, NO) || SGLyricsStandAsideForEevee()) {
         _preview.hidden = YES;
         _line = nil;
         return;
@@ -284,9 +284,9 @@ static BOOL isSaved(UIView *slot, UIControl *button) {
     }
     CGRect labels = SGFrameIn(title, host);
     CGFloat left = CGRectGetMinX(labels);
-    CGFloat right = MIN(width - 8, CGRectGetMaxX(SGFrameIn(title.superview, host)));
+    CGFloat right = MIN(width - MAX(10, round(width * 0.08) - 6), CGRectGetMaxX(SGFrameIn(title.superview, host)));
     CGFloat mid = MIN(height - 20, MAX(20, CGRectGetMidY(labels)));
-    CGFloat limit = CGFLOAT_MAX;
+    CGFloat limit = right;
     UIControl *control = nil;
     UIView *slot = saveSlot(title, &control);
     if (_slot != slot) [self restoreSlot];
@@ -299,7 +299,7 @@ static BOOL isSaved(UIView *slot, UIControl *button) {
         _saveControl = control;
         _menu.frame = CGRectMake(right - 44, mid - 22, 44, 44);
         SGRPlayerMenuAnchor(_menu);
-        CGFloat x = right - (_menu.hidden ? 22 : 66);
+        CGFloat x = right - (_menu.hidden ? 22 : 69);
         UIView *hit = control ?: slot;
         CGRect rect = SGFrameIn(hit, host);
         _placed = slot.transform;

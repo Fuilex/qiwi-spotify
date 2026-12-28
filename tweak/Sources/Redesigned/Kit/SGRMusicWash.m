@@ -1,0 +1,163 @@
+#import "SGRMusicWash.h"
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+#import <simd/simd.h>
+
+// Four slow, overlapping colour regions. Warp their sampling coordinates,
+// keeping both the cover and the controls outside the render pass.
+static NSString *const source =
+@"#include <metal_stdlib>\n"
+@"using namespace metal;\n"
+@"struct V { float4 position [[position]]; float2 uv; };\n"
+@"vertex V washVertex(uint i [[vertex_id]]) {\n"
+@" float2 u = float2((i<<1)&2, i&2); V v; v.uv=u;\n"
+@" v.position=float4(u.x*2.-1.,1.-u.y*2.,0.,1.); return v; }\n"
+@"fragment float4 washColor(V v [[stage_in]],constant float4 *c [[buffer(0)]]) {\n"
+@" float t=c[0].w; float2 p=v.uv;\n"
+@" p += 0.13*sin(p.yx*float2(5.1,3.8)+float2(t,-t*.77));\n"
+@" p += 0.08*cos(p.yx*float2(2.4,4.7)+float2(-t*.52,t*.66));\n"
+@" float x=smoothstep(-.22,1.18,p.x); float y=smoothstep(-.1,1.08,p.y);\n"
+@" float3 a=mix(c[0].rgb,c[1].rgb,x),b=mix(c[2].rgb,c[3].rgb,x);\n"
+@" float3 col=mix(mix(a,b,y),c[4].rgb,.40);\n"
+@" col *= 1.-.19*smoothstep(.57,1.,v.uv.y);\n"
+@" return float4(col,1.); }";
+
+@implementation SGRMusicWash {
+    CAMetalLayer *_metal;
+    id<MTLCommandQueue> _queue;
+    id<MTLRenderPipelineState> _pipeline;
+    vector_float4 _from[5], _to[5];
+    BOOL _ready, _busy, _dirty;
+    CFTimeInterval _changed, _last;
+    float _phase;
+    NSTimer *_timer;
+}
+
+- (instancetype)initWithLayer:(CALayer *)host {
+    if (!(self = [super init])) return nil;
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if (!device) return nil;
+    _queue = [device newCommandQueue];
+    if (!_queue) return nil;
+    _metal = [CAMetalLayer layer];
+    _metal.device = device;
+    _metal.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    _metal.frame = host.bounds;
+    _metal.allowsNextDrawableTimeout = YES;
+    _metal.drawableSize = CGSizeMake(144, 312);
+    _metal.zPosition = 1;
+    _metal.hidden = YES;
+    [host addSublayer:_metal];
+    __weak SGRMusicWash *weak = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        static id<MTLRenderPipelineState> shared;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            NSError *error = nil;
+            id<MTLLibrary> lib = [device newLibraryWithSource:source options:nil error:&error];
+            if (!lib) return;
+            MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
+            desc.vertexFunction = [lib newFunctionWithName:@"washVertex"];
+            desc.fragmentFunction = [lib newFunctionWithName:@"washColor"];
+            desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            shared = [device newRenderPipelineStateWithDescriptor:desc error:&error];
+        });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SGRMusicWash *wash = weak;
+            if (!wash || !shared) return;
+            wash->_pipeline = shared;
+            [wash draw];
+        });
+    });
+    return self;
+}
+
+- (void)dealloc {
+    [_timer invalidate];
+    [_metal removeFromSuperlayer];
+}
+
+- (void)setMoving:(BOOL)moving {
+    if (_moving == moving) {
+        if (!_moving && _metal.hidden) [self draw];
+        return;
+    }
+    _moving = moving;
+    [_timer invalidate];
+    _timer = nil;
+    _last = 0;
+    if (!moving) {
+        _changed = 0;
+        [self draw];
+        return;
+    }
+    __weak SGRMusicWash *weak = self;
+    _timer = [NSTimer scheduledTimerWithTimeInterval:1.0/24 repeats:YES block:^(__unused NSTimer *timer) {
+        [weak draw];
+    }];
+}
+
+- (void)resize:(CGRect)bounds {
+    if (CGRectEqualToRect(_metal.frame, bounds)) return;
+    _metal.frame = bounds;
+    _metal.drawableSize = CGSizeMake(144,312);
+}
+
+- (void)update:(NSArray<UIColor *> *)colors animated:(BOOL)animated {
+    if (colors.count < 5) return;
+    for (NSUInteger i=0; i<5; i++) {
+        CGFloat h=0, s=0, b=0, a=1, r=0, g=0, blue=0;
+        [colors[i] getHue:&h saturation:&s brightness:&b alpha:&a];
+        UIColor *tone = [UIColor colorWithHue:h saturation:MIN(.69,s*.78)
+                                  brightness:.12+.26*b alpha:1];
+        [tone getRed:&r green:&g blue:&blue alpha:&a];
+        _from[i] = _to[i];
+        _to[i] = (vector_float4){r,g,blue,0};
+    }
+    _changed = animated && _ready && _moving ? CACurrentMediaTime() : 0;
+    _ready = YES;
+    [self draw];
+}
+
+- (void)draw {
+    if (!_pipeline || !_ready || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    if (_busy) { _dirty = YES; return; }
+    CFTimeInterval now = CACurrentMediaTime();
+    if (_moving && _last) _phase += MIN(.1,now-_last)*.23;
+    _last = now;
+    float f = _changed ? MIN(1.,(now-_changed)/.62) : 1;
+    f = f*f*(3-2*f);
+    vector_float4 c[5];
+    for (int i=0; i<5; i++) c[i]=_from[i]+(_to[i]-_from[i])*f;
+    c[0].w = _phase;
+    id<CAMetalDrawable> frame = [_metal nextDrawable];
+    if (!frame) return;
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = frame.texture;
+    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLCommandBuffer> buffer = [_queue commandBuffer];
+    id<MTLRenderCommandEncoder> encoder = [buffer renderCommandEncoderWithDescriptor:pass];
+    if (!encoder) return;
+    [encoder setRenderPipelineState:_pipeline];
+    [encoder setFragmentBytes:c length:sizeof(c) atIndex:0];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [encoder endEncoding];
+    [buffer presentDrawable:frame];
+    _busy = YES;
+    __weak SGRMusicWash *weak = self;
+    [buffer addCompletedHandler:^(id<MTLCommandBuffer> result) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SGRMusicWash *wash = weak;
+            if (!wash) return;
+            wash->_busy = NO;
+            if (result.status == MTLCommandBufferStatusCompleted && wash->_metal.hidden) {
+                wash->_metal.hidden = NO;
+                [wash->_metal addAnimation:[CATransition animation] forKey:@"palette"];
+            }
+            if (wash->_dirty) { wash->_dirty = NO; [wash draw]; }
+        });
+    }];
+    [buffer commit];
+}
+@end

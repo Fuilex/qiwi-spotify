@@ -307,7 +307,7 @@ BOOL SGRPlayerVolumeOn(void) {
         if (!shown && hidden) [defaults setBool:![hidden boolValue] forKey:SGRKeyPlayerVolume];
         [defaults removeObjectForKey:SGRKeyHidePlayerVolume];
         shown = [defaults objectForKey:SGRKeyPlayerVolume];
-        on = shown ? [shown boolValue] : hidden ? ![hidden boolValue] : SGFlag(SGRKeyPlayerVolume, YES);
+        on = shown ? [shown boolValue] : hidden ? ![hidden boolValue] : SGFlag(SGRKeyPlayerVolume, SGRMusicStyle());
     });
     return on;
 }
@@ -336,6 +336,7 @@ BOOL SGRPlayerPlaceVolume(UIView *stack, UIView *controls, UIView *row, CGFloat 
                          : controls.center.y + controls.transform.ty + kButtonsHalf;
     CGFloat below = [row convertPoint:CGPointMake(CGRectGetMidX(row.bounds), CGRectGetMidY(row.bounds)) toView:stack].y - kGlyphsHalf;
     CGFloat height = kRowHeight, room = below - above;
+    if (SGRMusicStyle()) margin = round(stack.bounds.size.width * .08);
     CGRect frame = CGRectMake(margin, round((above + below - height) / 2), MAX(0, stack.bounds.size.width - 2 * margin), height);
     if (volume.matchTimeSlider) {
         UIView *player = stack.superview;
