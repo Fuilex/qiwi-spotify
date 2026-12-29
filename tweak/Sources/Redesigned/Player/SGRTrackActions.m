@@ -209,6 +209,10 @@ static BOOL isSaved(UIView *slot, UIControl *button) {
 }
 
 - (void)refresh {
+    if (!SGRUseArtistLyricPreview() && !_preview.hidden) {
+        _preview.hidden = YES;
+        _line = nil;
+    }
     if (!self.window || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     for (UIView *v = self; v; v = v.superview) {
         if (v.hidden || v.alpha <= 0.01) return;

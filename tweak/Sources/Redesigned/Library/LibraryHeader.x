@@ -181,7 +181,7 @@ static void layoutRoot(UIView *page) {
     SGRLibraryClearScrim(header);
 
     NSArray<UIView *> *trailing = placeRoot(header);
-    if (!trailing.count) return;
+    if (!trailing.count && !SGMusicLibrary()) return;
 
     UIView *face = isFace(trailing.lastObject) ? trailing.lastObject : nil;
     SGMusicWatchLibrary(page,header,titleIn(header),trailing);

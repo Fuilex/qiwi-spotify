@@ -57,7 +57,7 @@ void SGRPlayerMenuWatch(UIView *button);
 void SGRPlayerMenuAnchor(UIView *anchor);
 void SGRPlayerMenuDetach(UIView *anchor);
 NSArray<UIMenuElement *> *SGRPlayerNativeItems(void);
-#define SGRKeyInlineLyrics @"spotifyglass.redesign.player.inlineLyrics"
+#define SGRKeyInlineLyrics @"qiwi.music.inlineLyricsOptIn"
 CGFloat SGRLayoutTrackActions(UIView *host, UIView *title, BOOL expanded);
 void SGRPlayerHeaderRefreshGlass(BOOL resetEffect);
 void SGRPlayerHeaderCoverButton(UIView *button, BOOL covered);

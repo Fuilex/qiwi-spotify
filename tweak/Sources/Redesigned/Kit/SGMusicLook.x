@@ -58,6 +58,8 @@ static UIFont *systemFace(UIFont *font) {
 %ctor {
     if (!SGRedesignedUI()) return;
     theme = SGFlag(SGMusicThemeKey, NO);
+    if (theme && ![NSUserDefaults.standardUserDefaults objectForKey:SGMusicLibraryKey])
+        SGSetEnabled(SGMusicLibraryKey, YES);
     libraryStyle = SGFlag(SGMusicLibraryKey, NO);
     dock = SGFlag(SGMusicDockKey, NO);
     if (theme) %init;

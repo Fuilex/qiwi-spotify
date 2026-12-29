@@ -691,7 +691,7 @@ static void togglePlayback(void);
     CGFloat toggleMinX = toggleCenterX - toggleWidth / 2;
     CGFloat accReserve = 0;
     if (SGMusicDock()) {
-        _accessories.image = [UIImage systemImageNamed:@"forward.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium]];
+        if (!_accessories.image) _accessories.image = [UIImage systemImageNamed:@"forward.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium]];
         _accessories.tintColor = UIColor.whiteColor;
         _accessories.contentMode = UIViewContentModeCenter;
         _accessories.bounds = CGRectMake(0,0,44,44);
@@ -708,6 +708,7 @@ static void togglePlayback(void);
         _accessories.image = nil;
     }
     CGFloat textWidth = MAX(0, toggleMinX - accReserve - kPillGap - left);
+    if (SGMusicDock()) textWidth += 6 * expandT;
     if (sg_cardTitleFont && ![_title.font isEqual:sg_cardTitleFont]) _title.font = sg_cardTitleFont;
     if (sg_cardArtistFont && ![_artist.font isEqual:sg_cardArtistFont]) _artist.font = sg_cardArtistFont;
     if (_artist.text.length) {
@@ -1181,6 +1182,19 @@ static UIColor *resolvedBrightColor(UILabel *label) {
 static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL captureAccessories) {
     if (!glass || glass.bounds.size.width < 100) return;
     sg_cardRefWidth = glass.bounds.size.width;
+    if (SGMusicDock()) {
+        sg_cardCoverX = 15;
+        sg_cardCoverSide = SGRMiniCoverSide;
+        sg_cardCoverY = (glass.bounds.size.height-SGRMiniCoverSide)/2;
+        sg_cardPlayCenterY = CGRectGetMidY(glass.bounds);
+        sg_cardTitleFont = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+        sg_cardArtistFont = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
+        sg_cardTextLeft = 54;
+        sg_cardDeviceIcon = nil;
+        sg_cardTitleY = CGRectGetMidY(glass.bounds)-15; sg_cardTitleH = 16;
+        sg_cardArtistY = CGRectGetMidY(glass.bounds); sg_cardArtistH = 15;
+        return;
+    }
     BOOL gotArtwork = NO;
     if (sg_cardArtwork && sg_cardArtwork.window) {
         CGRect art = [glass convertRect:sg_cardArtwork.bounds fromView:sg_cardArtwork];
@@ -1300,16 +1314,7 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
         // when the real card is visible so SGRMiniPlayer fades them smoothly out on collapse and in on expand!
         NSString *currentURI = SGURIString(SGPlayerState().track.URI) ?: @"";
         BOOL accStale = !sg_cardAccessoriesImage || ![currentURI isEqualToString:sg_cardAccessoriesTrackURI];
-        if (SGMusicDock()) {
-        sg_cardTitleFont = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-        sg_cardArtistFont = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
-        sg_cardTextLeft = 54;
-        sg_cardDeviceIcon = nil;
-        sg_cardTitleY = CGRectGetMidY(glass.bounds)-15; sg_cardTitleH = 16;
-        sg_cardArtistY = CGRectGetMidY(glass.bounds); sg_cardArtistH = 15;
-        return;
-    }
-    if ((captureAccessories || accStale) && cardRoot.window && sg_container.viewIfLoaded.alpha > 0.5 && !sg_dockAnimating) {
+        if ((captureAccessories || accStale) && cardRoot.window && sg_container.viewIfLoaded.alpha > 0.5 && !sg_dockAnimating) {
             __block CGRect accRect = CGRectNull;
             SGForEachView(cardRoot, ^(UIView *v) {
                 if (v == cardRoot || [v isKindOfClass:UILabel.class] || v == sg_miniProgressView) return;
@@ -1480,9 +1485,9 @@ static SGRDockCardRenderer applyDock(BOOL animated) {
         [mini resumeMarquee];
         placeMini(mini, target);
         [mini layoutIfNeeded];
-        mini.accessories.alpha = 0;
+        mini.accessories.alpha = SGMusicDock() && !docked ? 1 : 0;
         mini.accessories.transform = CGAffineTransformIdentity;
-        mini.progressBar.alpha = 0;
+        mini.progressBar.alpha = showProgress && !docked ? 1 : 0;
         mini.alpha = pillAlpha;
         mini.userInteractionEnabled = docked;
         mini.hidden = !docked;
@@ -1525,11 +1530,13 @@ static SGRDockCardRenderer applyDock(BOOL animated) {
         placeMini(mini, CGRectMake(x - w * 0.5, y - h * 0.5, w, h));
         // Bounds changes schedule layout before commit. Let UIKit coalesce it
         // with the two live glass panes instead of flushing inside the tick.
-        CGFloat alpha = MAX(0, MIN(1, 1.0 - squeeze * 1.7));
+        CGFloat alpha = SGMusicDock() ? MIN(1, MAX(0, (0.72-squeeze)/0.56)) : MAX(0, MIN(1, 1.0 - squeeze * 1.7));
         alpha = alpha * alpha * (3 - 2 * alpha);
-        CGFloat scale = 0.76 + 0.24 * alpha;
-        mini.accessories.alpha = sg_cardAccessoriesImage ? alpha : 0;
-        mini.accessories.transform = CGAffineTransformMakeScale(scale, scale);
+        CGFloat scale = SGMusicDock() ? .48+.52*alpha : .76+.24*alpha;
+        mini.accessories.alpha = (SGMusicDock() || sg_cardAccessoriesImage) ? alpha : 0;
+        CGAffineTransform appear = CGAffineTransformMakeScale(scale, scale);
+        if (SGMusicDock()) appear.tx = -10*(1-alpha);
+        mini.accessories.transform = appear;
         mini.progressBar.alpha = showProgress ? alpha : 0;
     };
 }

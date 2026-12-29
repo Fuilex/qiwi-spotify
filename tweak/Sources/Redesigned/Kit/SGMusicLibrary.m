@@ -88,6 +88,76 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
     return entry;
 }
 
+// Reusable artwork pair. Keep the two buttons independent so an odd
+// last entry never leaves a tappable placeholder.
+@interface SGMusicShelfCell : UITableViewCell
+- (void)render:(NSArray<SGMusicEntry *> *)items first:(NSInteger)first target:(id)target;
+@end
+
+@implementation SGMusicShelfCell {
+    UIButton *_tiles[2];
+    UIImageView *_covers[2];
+    UILabel *_titles[2], *_artists[2];
+}
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)identifier {
+    if (!(self=[super initWithStyle:style reuseIdentifier:identifier])) return nil;
+    self.backgroundColor = UIColor.blackColor;
+    self.selectionStyle = UITableViewCellSelectionStyleNone;
+    self.separatorInset = UIEdgeInsetsMake(0,2000,0,0);
+    for (NSInteger i=0;i<2;i++) {
+        UIButton *tile = [UIButton buttonWithType:UIButtonTypeCustom];
+        _tiles[i] = tile;
+        [self.contentView addSubview:tile];
+        UIImageView *cover = [UIImageView new];
+        cover.layer.cornerRadius = 9;
+        cover.layer.cornerCurve = kCACornerCurveContinuous;
+        cover.clipsToBounds = YES;
+        cover.backgroundColor = [UIColor colorWithWhite:.12 alpha:1];
+        cover.tintColor = UIColor.secondaryLabelColor;
+        cover.layer.borderWidth = .5;
+        cover.layer.borderColor = [UIColor colorWithWhite:1 alpha:.12].CGColor;
+        [tile addSubview:cover];
+        _covers[i] = cover;
+        _titles[i] = [UILabel new];
+        _artists[i] = [UILabel new];
+        for (UILabel *label in @[_titles[i],_artists[i]]) {
+            label.font = [UIFont systemFontOfSize:15 weight:label == _titles[i] ? UIFontWeightMedium : UIFontWeightRegular];
+            label.textColor = label == _titles[i] ? UIColor.whiteColor : UIColor.secondaryLabelColor;
+            [tile addSubview:label];
+        }
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat side = floor((self.contentView.bounds.size.width-54)/2);
+    if (side < 40) return;
+    for (NSInteger i=0;i<2;i++) {
+        _tiles[i].frame = CGRectMake(20+i*(side+14),0,side,side+44);
+        _covers[i].frame = CGRectMake(0,0,side,side);
+        _titles[i].frame = CGRectMake(0,side+5,side,18);
+        _artists[i].frame = CGRectMake(0,side+23,side,18);
+    }
+}
+- (void)render:(NSArray<SGMusicEntry *> *)items first:(NSInteger)first target:(id)target {
+    for (NSInteger i=0;i<2;i++) {
+        NSInteger index = first+i;
+        UIButton *button = _tiles[i];
+        [button removeTarget:nil action:NULL forControlEvents:UIControlEventTouchUpInside];
+        button.hidden = index >= (NSInteger)items.count;
+        if (button.hidden) { _covers[i].image = nil; continue; }
+        SGMusicEntry *entry = items[index];
+        _titles[i].text = entry.title;
+        _artists[i].text = entry.detail;
+        _covers[i].image = entry.image ?: [UIImage systemImageNamed:@"music.note"];
+        _covers[i].contentMode = entry.image ? UIViewContentModeScaleAspectFill : UIViewContentModeCenter;
+        button.accessibilityLabel = [NSString stringWithFormat:@"%@, %@",entry.title,entry.detail];
+        button.tag = index;
+        [button addTarget:target action:NSSelectorFromString(@"openMusicTile:") forControlEvents:UIControlEventTouchUpInside];
+    }
+}
+@end
+
 @interface SGMusicLibraryHeader : UIView <UITableViewDelegate,UITableViewDataSource>
 @property(nonatomic,weak) UICollectionView *source;
 @property(nonatomic,weak) UIView *stockHeader;
@@ -104,7 +174,7 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
     NSArray *_names, *_symbols;
     NSInteger _section;
     CGFloat _rootOffset;
-    BOOL _reading, _moving;
+    BOOL _reading, _moving, _partial;
     CGPoint _origin;
     NSUInteger _generation;
     NSMutableSet *_seen;
@@ -123,6 +193,7 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
     _section = -1;
     _table = [[UITableView alloc] initWithFrame:self.bounds style:UITableViewStylePlain];
     _table.backgroundColor = UIColor.blackColor;
+    _table.estimatedRowHeight = 0;
     _table.separatorColor = [UIColor colorWithWhite:1 alpha:.16];
     _table.separatorInset = UIEdgeInsetsMake(0,60,0,20);
     _table.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
@@ -194,7 +265,8 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
     _headingLabel.frame = CGRectMake(left,4,MAX(90,right-left),50);
     _headingLabel.text = root ? self.heading : SGModText(_names[_section]);
     _spinner.center = CGPointMake(width-35,top+30);
-    _table.bounds = (CGRect){_table.bounds.origin,CGSizeMake(width,MAX(0,self.bounds.size.height-top-60))};
+    CGFloat extraHeight = root ? 55 : 0;
+    _table.bounds = (CGRect){_table.bounds.origin,CGSizeMake(width,MAX(0,self.bounds.size.height-top-60+extraHeight))};
     _table.center = CGPointMake(width/2,top+60+_table.bounds.size.height/2);
     if (_table.contentInset.bottom != 158) _table.contentInset = UIEdgeInsetsMake(0,0,158,0);
     [self scrollViewDidScroll:_table];
@@ -202,6 +274,7 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
 - (void)scrollViewDidScroll:(UIScrollView *)scroll {
     CGFloat t = MIN(1,MAX(0,scroll.contentOffset.y / 54));
     CGFloat a = 1-t*t*(3-2*t);
+    if (_section>=0) { a = 1; t = 0; }
     _headingLabel.alpha = a;
     for (UIView *icon in _icons) icon.alpha = a;
 
@@ -212,7 +285,7 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
     _table.transform = CGAffineTransformMakeTranslation(0,top-CGRectGetMinY(_toolbar.frame)-60);
 }
 - (void)updateRows {
-    if (_section < 0) _shown = [_items copy];
+    if (_section < 0) _shown = [_items subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)16, _items.count))];
     else _shown = [_items filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(SGMusicEntry *item, NSDictionary *bindings){
         return item.kind == self->_section;
     }]];
@@ -244,6 +317,11 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
     CGFloat end = list.contentSize.height-list.bounds.size.height+list.adjustedContentInset.bottom;
     CGFloat offset = list.contentOffset.y;
     if (offset >= end-.5 || count<=0 || list.bounds.size.height<100) { [self finishReading]; return; }
+    if (_section<0 && _items.count>=16) {
+        _partial = YES;
+        [self finishReading];
+        return;
+    }
     if (_items.count && !_shown.count) [self updateRows];
     [list setContentOffset:CGPointMake(0,MIN(end,offset+list.bounds.size.height*.65)) animated:NO];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,35*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
@@ -271,6 +349,7 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
         return;
     }
     _origin = self.source.contentOffset;
+    _partial = NO;
     _reading = YES;
     _items = [NSMutableArray array];
     _seen = [NSMutableSet set];
@@ -285,11 +364,13 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
     BOOL back = section < 0;
     UIView *old = UIAccessibilityIsReduceMotionEnabled() ? nil : [self snapshotViewAfterScreenUpdates:NO];
     _section = section;
+    BOOL needsFullList = !back && _partial;
     [self updateRows];
     [_table layoutIfNeeded];
     _table.contentOffset = CGPointMake(0,back ? _rootOffset : 0);
     [self setNeedsLayout];
     [self layoutIfNeeded];
+    if (needsFullList) [self refresh];
     if (!old) return;
     _moving = YES;
     [self addSubview:old];
@@ -310,13 +391,20 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
 }
 - (void)back { [self show:-1]; }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    return (_section<0 ? 6 : 0)+_shown.count+1;
+    return _section<0 ? 7+(_shown.count+1)/2 : _shown.count+1;
 }
 - (CGFloat)tableView:(UITableView *)table heightForRowAtIndexPath:(NSIndexPath *)path {
     if (_section<0 && path.row<=5) return path.row==5 ? 63 : 50;
-    return path.row==(_section<0 ? 6 : 0)+(NSInteger)_shown.count ? 54 : 72;
+    if (_section<0) return path.row == 6+(NSInteger)(_shown.count+1)/2 ? 54 : floor((table.bounds.size.width-54)/2)+59;
+    return path.row==(NSInteger)_shown.count ? 54 : 72;
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
+    if (_section<0 && path.row>=6 && (path.row-6)*2 < (NSInteger)_shown.count) {
+        SGMusicShelfCell *pair = [table dequeueReusableCellWithIdentifier:@"shelf"] ?:
+            [[SGMusicShelfCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"shelf"];
+        [pair render:_shown first:(path.row-6)*2 target:self];
+        return pair;
+    }
     UITableViewCell *cell = [table dequeueReusableCellWithIdentifier:@"music"] ?:
         [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"music"];
     cell.backgroundColor = UIColor.blackColor;
@@ -332,7 +420,7 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
     c.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0,20,0,12);
     NSInteger i = path.row-(_section<0 ? 6 : 0);
     if (i == -1) {
-        c.text = SGModText(@"Recently added");
+        c.text = SGModText(@"Recents");
         c.textProperties.font = [UIFont systemFontOfSize:23 weight:UIFontWeightBold];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     } else if (i<0) {
@@ -340,7 +428,7 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
         c.image = [UIImage systemImageNamed:_symbols[path.row] withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:20]];
         c.imageProperties.reservedLayoutSize = CGSizeMake(27,27);
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else if (i < (NSInteger)_shown.count) {
+    } else if (_section>=0 && i < (NSInteger)_shown.count) {
         SGMusicEntry *entry = _shown[i];
         c.text = entry.title;
         c.secondaryText = entry.detail;
@@ -374,7 +462,15 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
         else if (path.row==4) SLOpenDownloads();
         return;
     }
-    if (i >= (NSInteger)_shown.count) { [self original]; return; }
+    if (_section<0 && i*2<(NSInteger)_shown.count) return;
+    if (_section<0 || i >= (NSInteger)_shown.count) { [self original]; return; }
+    [self selectMusicEntry:i];
+}
+- (void)openMusicTile:(UIButton *)button {
+    if (_section<0) [self selectMusicEntry:button.tag];
+}
+- (void)selectMusicEntry:(NSInteger)i {
+    if (i<0 || i >= (NSInteger)_shown.count || _moving) return;
     SGMusicEntry *entry = _shown[i];
     UICollectionView *list = self.source;
     if (_reading) {
@@ -424,6 +520,9 @@ void SGMusicWatchLibrary(UIView *page, UIView *header, UILabel *title, NSArray<U
     }
     if (!CGRectEqualToRect(library.frame,page.bounds)) library.frame = page.bounds;
     if (library.hidden || !page.window) return;
+    if (page.subviews.lastObject != library && (page.subviews.lastObject == header ||
+        [header isDescendantOfView:page.subviews.lastObject] || page.subviews.lastObject == library.source))
+        [page bringSubviewToFront:library];
     if (!library.source || ![library.source isDescendantOfView:page]) {
         library.source = primaryList(page,header);
         if (library.source) [library refresh];

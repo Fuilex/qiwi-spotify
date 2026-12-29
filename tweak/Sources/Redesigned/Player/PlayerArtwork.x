@@ -325,39 +325,48 @@ static void watchHold(UIView *tilt) {
 }
 %end
 
-// The single optional line belongs to SGRTrackActions. Spotify can
-// unhide its own caption after layout when a timed line is delivered.
+// Spotify can embed both the cover and a preview in LyricsContainerView.
+// Keep the container visible and suppress only compact text descendants.
 static NSHashTable<UIView *> *lyricPreviews;
-static BOOL suppressCaption(UIView *host) {
-    return SGRMusicStyle() || (!SGFlag(SGRKeyInlineLyrics, NO) && host.bounds.size.height <= 160);
+static char captionMaskKey;
+
+static void updateCaption(UIView *host) {
+    BOOL suppress = SGRMusicStyle() || !SGFlag(SGRKeyInlineLyrics, NO);
+    SGForEachView(host, ^(UIView *v) {
+        CALayer *mask = objc_getAssociatedObject(v,&captionMaskKey);
+        NSString *name = NSStringFromClass(v.class);
+        BOOL text = [v isKindOfClass:UILabel.class] || [v isKindOfClass:UITextView.class] ||
+            [name containsString:@"LyricsLine"] || [name containsString:@"LyricPreview"];
+        if (!text && !mask) return;
+        BOOL caption = text && v.bounds.size.height > 0 && v.bounds.size.height <= 120;
+        if (suppress && caption && !v.layer.mask) {
+            if (!mask) {
+                mask = [CALayer layer];
+                objc_setAssociatedObject(v,&captionMaskKey,mask,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            v.layer.mask = mask;
+        } else if ((!suppress || !caption) && mask && v.layer.mask == mask) v.layer.mask = nil;
+    });
 }
 void SGRRefreshLyricPreviews(void) {
-    for (UIView *host in lyricPreviews.allObjects) {
-        host.hidden = suppressCaption(host);
-        [host.superview setNeedsLayout];
-    }
+    for (UIView *host in lyricPreviews.allObjects) updateCaption(host);
 }
 BOOL SGRUseArtistLyricPreview(void) {
     return SGRMusicStyle() && SGFlag(SGRKeyInlineLyrics, NO);
 }
 
 %hook _TtC22Lyrics_NPVContainerKit19LyricsContainerView
-- (void)setHidden:(BOOL)hidden {
-    BOOL hide = hidden || suppressCaption((UIView *)self);
-    %orig(hide);
-}
 - (void)didMoveToWindow {
     %orig;
     UIView *host = (UIView *)self;
     if (host.window) {
         [lyricPreviews addObject:host];
-        if (suppressCaption(host)) host.hidden = YES;
+        updateCaption(host);
     }
 }
 - (void)layoutSubviews {
     %orig;
-    UIView *host = (UIView *)self;
-    if (suppressCaption(host) && !host.hidden) host.hidden = YES;
+    updateCaption((UIView *)self);
 }
 %end
 
