@@ -455,6 +455,10 @@ UIViewController *SGRPlayerSettingsPage(NSArray *more) {
                       }, refreshBlurOpacity),
     ];
 
+    SGModRow *caption = SGOptionRow(@"Lyrics under artwork",
+        @"When off, only the Lyrics button opens the full lyrics", SGRKeyInlineLyrics);
+    caption.changed = ^(__unused BOOL on) { SGRRefreshLyricPreviews(); };
+
     SGModRow *headerGlass = SGSwitchRow(@"Liquid Glass header buttons",
                                         @"Show glass circles behind the player's top buttons",
                                         SGRKeyPlayerHeaderGlass);
@@ -465,7 +469,7 @@ UIViewController *SGRPlayerSettingsPage(NSArray *more) {
 
     NSMutableArray<SGModSection *> *sections = [NSMutableArray arrayWithObjects:
         SGSection(@"Player design", @[SGChoiceRow(@"Player style", @"Restart Spotify after changing the style",
-            SGRKeyPlayerStyle, @[@"Music", @"Classic (0.60.77)"], 0)]),
+            SGRKeyPlayerStyle, @[@"Music", @"Classic (0.60.77)"], 0), caption]),
         SGNotedSection(@"This song", @[lyricsBlur, lyricsSource],
                        @"Lyrics blur and source are remembered separately for each song."),
         SGSection(nil, @[animatedFallback, sources, lowData]),
@@ -474,7 +478,6 @@ UIViewController *SGRPlayerSettingsPage(NSArray *more) {
         SGNotedSection(@"Background opacity", blur, @"Lower opacity makes each background layer more transparent. "
                     @"Canvas and lyrics sliders reduce blur strength directly; at 0% the blur is fully transparent."),
         SGNotedSection(@"Controls", @[
-                       SGOptionRow(@"Inline lyrics", @"In Music style, show the current line below the artist", SGRKeyInlineLyrics),
                        headerGlass,
                        SGSwitchRow(@"Dark system menu", @"Use the dark appearance for the More menu",
                                    SGRKeyPlayerMenuDarkFilm),

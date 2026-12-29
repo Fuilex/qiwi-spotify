@@ -332,13 +332,61 @@ static void watchHold(UIView *tilt) {
 // time, or one with no lyrics at all, leaves it hidden and Spotify's line is back. A tap on the
 // preview still goes to Spotify, whose view remains the one under ours to receive it.
 static const void *kPreviewKey;
+static char previewHiddenKey;
+static NSHashTable<UIView *> *lyricPreviews;
+
+// This is Spotify's one-line artwork caption, separate from the full
+// lyrics stage. Don't suppress a container used for a full-page presentation.
+static BOOL compactCaption(UIView *host) {
+    CGSize size = host.bounds.size;
+    return size.width >= kCoverMinWidth && size.height > 0 && size.height <= 112;
+}
+
+static BOOL applyCaptionVisibility(UIView *host) {
+    BOOL ours = objc_getAssociatedObject(host, &previewHiddenKey) != nil;
+    BOOL compact = compactCaption(host);
+    BOOL suppress = !SGFlag(SGRKeyInlineLyrics, NO) &&
+        (compact || (ours && host.bounds.size.height == 0));
+    if (suppress && !host.hidden) {
+        objc_setAssociatedObject(host, &previewHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        host.hidden = YES;
+    } else if (!suppress && ours) {
+        objc_setAssociatedObject(host, &previewHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        host.hidden = NO;
+    }
+    return compact && !suppress;
+}
+
+void SGRRefreshLyricPreviews(void) {
+    for (UIView *host in lyricPreviews.allObjects) {
+        applyCaptionVisibility(host);
+        [host setNeedsLayout];
+        [host.superview setNeedsLayout];
+    }
+}
+
+BOOL SGRUseArtistLyricPreview(void) {
+    if (!SGFlag(SGRKeyInlineLyrics, NO)) return NO;
+    for (UIView *host in lyricPreviews) {
+        if (host.window && !host.hidden && host.alpha > .01 && compactCaption(host)) return NO;
+    }
+    return YES;
+}
 
 %hook _TtC22Lyrics_NPVContainerKit19LyricsContainerView
+- (void)didMoveToWindow {
+    %orig;
+    UIView *host = (UIView *)self;
+    if (host.window) {
+        [lyricPreviews addObject:host];
+        applyCaptionVisibility(host);
+    }
+}
 - (void)layoutSubviews {
     %orig;
     UIView *host = (UIView *)self;
     CGRect bounds = host.bounds;
-    if (bounds.size.width < kCoverMinWidth || bounds.size.height <= 0) return;
+    if (!applyCaptionVisibility(host)) return;
     SGRKaraokeView *preview = objc_getAssociatedObject(host, &kPreviewKey);
     if (!preview) {
         preview = [[SGRKaraokeView alloc] initWithFrame:bounds];
@@ -486,6 +534,7 @@ static SGRPlayerArtworkWatcher *sg_artworkWatcher;
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
+    lyricPreviews = [NSHashTable weakObjectsHashTable];
     sg_tilts = [NSHashTable weakObjectsHashTable];
     sg_covers = [NSMapTable weakToWeakObjectsMapTable];
     sg_artworkWatcher = [SGRPlayerArtworkWatcher new];

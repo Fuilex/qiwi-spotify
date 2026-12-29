@@ -377,7 +377,7 @@ static void placeTitleRow(SGRLyricsLayout l) {
     BOOL music = SGRMusicStyle();
     if (music && !sg_open) shift = MAX(0, round(info.bounds.size.width * 0.08) - CGRectGetMinX(original));
     if (queueView) shift += 82;
-    if (music && !queueView && !sg_open && SGFlag(SGRKeyInlineLyrics, NO) && !SGLyricsStandAsideForEevee() &&
+    if (music && !queueView && !sg_open && SGRUseArtistLyricPreview() && !SGLyricsStandAsideForEevee() &&
         CGRectGetHeight(original) + 18 <= CGRectGetHeight(info.bounds)) {
         dy = MIN(0, CGRectGetHeight(info.bounds) - 20 - CGRectGetMaxY(original));
         dy = MAX(-MAX(0, CGRectGetMinY(original)), dy);

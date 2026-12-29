@@ -214,7 +214,7 @@ static BOOL isSaved(UIView *slot, UIControl *button) {
                 withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightMedium]];
         }
     }
-    if (_expanded || !_space || !SGFlag(SGRKeyInlineLyrics, NO) || SGLyricsStandAsideForEevee()) {
+    if (_expanded || !_space || !SGRUseArtistLyricPreview() || SGLyricsStandAsideForEevee()) {
         _preview.hidden = YES;
         _line = nil;
         return;

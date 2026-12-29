@@ -9,6 +9,8 @@ FOUNDATION_EXPORT BOOL SGRNativePlayerOpening(id<UIViewControllerContextTransiti
 // The field behind the player.
 #define SGRKeyPlayerStyle @"qiwi.player.style"
 BOOL SGRMusicStyle(void);
+void SGRRefreshLyricPreviews(void);
+BOOL SGRUseArtistLyricPreview(void);
 // Use the same playing size in the cover carousel and the row layout.
 // On a short screen the gap above the title limits the square first.
 static inline CGFloat SGMusicArtSide(CGSize screen, CGFloat top) {
