@@ -68,9 +68,9 @@ static void scaleCover(UIView *tilt, CGFloat scale) {
     if (!cover) return;
     SGRShadowPlate *plate = SGRShadowPlateIn(tilt, &kPlateKey);
     if (SGRMusicStyle() && tilt.window && tilt.window.bounds.size.height > tilt.window.bounds.size.width) {
-        CGFloat width = tilt.window.bounds.size.width;
-        CGFloat inset = round(width * .06);
-        scale *= MIN(1, (width - 2*inset) / MAX(1, tilt.bounds.size.width));
+        CGSize screen = tilt.window.bounds.size;
+        CGFloat top = MAX(tilt.window.safeAreaInsets.top+32,round(screen.height*.109));
+        scale *= MIN(1, SGMusicArtSide(screen,top) / MAX(1, tilt.bounds.size.width));
     }
     CGAffineTransform transform = CGAffineTransformMakeScale(scale, scale);
     cover.transform = transform;

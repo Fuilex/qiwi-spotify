@@ -325,7 +325,7 @@ static void musicLayout(UIView *host) {
     if (list && !sg_open) {
         CGRect cover = SGRPlayerCoverFrameIn(host);
         if (!CGRectIsNull(cover) && cover.size.width > 100) {
-            CGFloat center = MIN(top+width*.44,height*.591-width*.44-36);
+            CGFloat center = top + SGMusicArtSide(host.bounds.size,top)*.5;
             CGFloat y = round(center-CGRectGetMidY(cover)+list.transform.ty);
             if (fabs(y)<height*.21 && fabs(y-list.transform.ty)>.25)
                 list.transform = CGAffineTransformMakeTranslation(0,y);

@@ -294,11 +294,12 @@ static void playGlyph(UIView *host) {
         host.window.bounds.size.height > 0) {
         BOOL queueAvailable = host.window.bounds.size.height >= 700 && host.window.bounds.size.height > host.window.bounds.size.width;
         SGForEachView(host, ^(UIView *v) {
-            if (![v isKindOfClass:UIControl.class] || v.bounds.size.width > 85) return;
+            if (v.bounds.size.width > 85 || v.bounds.size.width < 8) return;
+            BOOL actionable = [v isKindOfClass:UIControl.class];
             NSString *key = [NSString stringWithFormat:@"%@ %@ %@", v.accessibilityIdentifier ?: @"", NSStringFromClass(v.class), v.accessibilityLabel ?: @""].lowercaseString;
             CGFloat x = CGRectGetMidX(SGFrameIn(v,host)) / host.bounds.size.width;
             if ([key containsString:@"shuffle"] || [key containsString:@"repeat"] ||
-                [key containsString:@"повтор"] || [key containsString:@"перемеш"] || x < .135 || x > .865) {
+                [key containsString:@"повтор"] || [key containsString:@"перемеш"] || (actionable && (x < .135 || x > .865))) {
                 static char movedKey;
                 NSNumber *previous = objc_getAssociatedObject(v,&movedKey);
                 if (queueAvailable) {
