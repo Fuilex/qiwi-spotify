@@ -77,7 +77,24 @@ jobs:
 
       - name: Install tools
         run: |
-          brew install make dpkg ldid
+          if [[ "$RUNNER_ARCH" == X64 ]]; then
+            # Use a snapshot with prebuilt Intel bottles for these build tools.
+            export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1
+            export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+            core="$(brew --repo)/Library/Taps/homebrew/homebrew-core"
+            rev=404bf05dee174314cbaacca2163cc5be387ae99b
+            if [[ ! -d "$core/.git" ]]; then
+              git init --quiet "$core"
+              git -C "$core" remote add origin https://github.com/Homebrew/homebrew-core.git
+            fi
+            git -C "$core" fetch -q --depth=1 origin "$rev"
+            git -C "$core" checkout -q --detach "$rev"
+            brew install --force-bottle make dpkg ldid
+          else
+            brew install make dpkg ldid
+          fi
+      - name: Install IPA packager
+        run: |
           python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
 
       - name: Cache Spotify IPA
