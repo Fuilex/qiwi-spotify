@@ -290,6 +290,24 @@ static void playGlyph(UIView *host) {
     skipGlyph(host, @"SPTNowPlayingPreviousTrackButton", &kPreviousKey, @"backward.fill");
     skipGlyph(host, @"SPTNowPlayingNextTrackButton", &kNextKey, @"forward.fill");
     playGlyph(host);
+    // The row may replace its edge glyphs asynchronously after a state update.
+    // Keep a stable aperture on the parent, including during lyrics transitions.
+    static char apertureKey;
+    CALayer *aperture = objc_getAssociatedObject(host,&apertureKey);
+    BOOL compactQueue = SGRMusicStyle() && host.bounds.size.width > 270 &&
+        host.window.bounds.size.height >= 700 && host.window.bounds.size.height > host.window.bounds.size.width;
+    if (compactQueue && (!host.layer.mask || host.layer.mask == aperture)) {
+        if (!aperture) {
+            aperture = [CALayer layer];
+            aperture.backgroundColor = UIColor.blackColor.CGColor;
+            objc_setAssociatedObject(host,&apertureKey,aperture,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        aperture.frame = CGRectInset(host.bounds,round(host.bounds.size.width*.145),-40);
+        host.layer.mask = aperture;
+        [CATransaction commit];
+    } else if (aperture && host.layer.mask == aperture) host.layer.mask = nil;
     if (SGRMusicStyle() && host.bounds.size.width > 270 && host.window &&
         host.window.bounds.size.height > 0) {
         BOOL queueAvailable = host.window.bounds.size.height >= 700 && host.window.bounds.size.height > host.window.bounds.size.width;

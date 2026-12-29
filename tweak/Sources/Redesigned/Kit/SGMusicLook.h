@@ -7,4 +7,5 @@ BOOL SGMusicLibrary(void);
 BOOL SGMusicDock(void);
 UIColor *SGMusicTabTint(void);
 void SGMusicAvatar(UIView *photo);
-void SGMusicWatchLibrary(UIView *page,UIView *header,UILabel *title,UIView *face);
+void SGMusicWatchLibrary(UIView *page,UIView *header,UILabel *title,NSArray<UIView *> *actions);
+void SGMusicWatchScroll(UIView *page,UIView *header,void (^update)(UIScrollView *));

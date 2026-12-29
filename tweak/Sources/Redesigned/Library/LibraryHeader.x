@@ -184,7 +184,7 @@ static void layoutRoot(UIView *page) {
     if (!trailing.count) return;
 
     UIView *face = isFace(trailing.lastObject) ? trailing.lastObject : nil;
-    SGMusicWatchLibrary(page,header,titleIn(header),face);
+    SGMusicWatchLibrary(page,header,titleIn(header),trailing);
     static BOOL logged;
     if (!logged && header.window && face) {
         logged = YES;

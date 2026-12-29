@@ -354,6 +354,7 @@ static UIViewController *modSettingsPage(void) {
                 SGSection(nil, @[
                     SGPageRow(@"Soulseek account", ^UIViewController *{ return [SLSoulseekAccountPage new]; }),
                     SGPageRow(@"Lossless downloads", ^UIViewController *{ return [SLDownloadsPage new]; }),
+                    SGSwitchRow(@"Prefer downloaded Lossless", @"Use the matching local file in any playlist", SGPreferDownloaded),
                     SGOptionRow(@"Lossless files", @"Restart Spotify to enable playback and track downloads", SGKeyLossless)
                 ])
             ] footer:@"Hold the download button on a playlist to download its tracks in Lossless."];

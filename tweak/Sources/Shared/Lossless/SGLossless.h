@@ -7,6 +7,7 @@
 #import <Foundation/Foundation.h>
 #import "Shared/Player/PlayerSource.h"
 
+#define SGPreferDownloaded @"spotifyglass.lossless.overwriteOfficial"
 #define SGKeyLossless @"spotifyglass.lossless"   // off unless set
 
 NS_ASSUME_NONNULL_BEGIN

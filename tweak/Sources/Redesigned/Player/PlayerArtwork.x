@@ -325,81 +325,39 @@ static void watchHold(UIView *tilt) {
 }
 %end
 
-// The lyric preview under the cover (Lyrics_NPVContainerKit.LyricsContainerView, 01.txt:35): Spotify's
-// one line is replaced with ours, the page's own view (Redesigned/Lyrics/SGRKaraokeView.h) at the size
-// of the room, so the line sweeps word by word under the artwork as it does on the full screen. The
-// view dims the rest of its host while it has lines, which is Spotify's own line; a song it cannot
-// time, or one with no lyrics at all, leaves it hidden and Spotify's line is back. A tap on the
-// preview still goes to Spotify, whose view remains the one under ours to receive it.
-static const void *kPreviewKey;
-static char previewHiddenKey;
+// The single optional line belongs to SGRTrackActions. Spotify can
+// unhide its own caption after layout when a timed line is delivered.
 static NSHashTable<UIView *> *lyricPreviews;
-
-// This is Spotify's one-line artwork caption, separate from the full
-// lyrics stage. Don't suppress a container used for a full-page presentation.
-static BOOL compactCaption(UIView *host) {
-    CGSize size = host.bounds.size;
-    return size.width >= kCoverMinWidth && size.height > 0 && size.height <= 112;
+static BOOL suppressCaption(UIView *host) {
+    return SGRMusicStyle() || (!SGFlag(SGRKeyInlineLyrics, NO) && host.bounds.size.height <= 160);
 }
-
-static BOOL applyCaptionVisibility(UIView *host) {
-    BOOL ours = objc_getAssociatedObject(host, &previewHiddenKey) != nil;
-    BOOL compact = compactCaption(host);
-    BOOL suppress = !SGFlag(SGRKeyInlineLyrics, NO) &&
-        (compact || (ours && host.bounds.size.height == 0));
-    if (suppress && !host.hidden) {
-        objc_setAssociatedObject(host, &previewHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        host.hidden = YES;
-    } else if (!suppress && ours) {
-        objc_setAssociatedObject(host, &previewHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        host.hidden = NO;
-    }
-    return compact && !suppress;
-}
-
 void SGRRefreshLyricPreviews(void) {
     for (UIView *host in lyricPreviews.allObjects) {
-        applyCaptionVisibility(host);
-        [host setNeedsLayout];
+        host.hidden = suppressCaption(host);
         [host.superview setNeedsLayout];
     }
 }
-
 BOOL SGRUseArtistLyricPreview(void) {
-    if (!SGFlag(SGRKeyInlineLyrics, NO)) return NO;
-    for (UIView *host in lyricPreviews) {
-        if (host.window && !host.hidden && host.alpha > .01 && compactCaption(host)) return NO;
-    }
-    return YES;
+    return SGRMusicStyle() && SGFlag(SGRKeyInlineLyrics, NO);
 }
 
 %hook _TtC22Lyrics_NPVContainerKit19LyricsContainerView
+- (void)setHidden:(BOOL)hidden {
+    BOOL hide = hidden || suppressCaption((UIView *)self);
+    %orig(hide);
+}
 - (void)didMoveToWindow {
     %orig;
     UIView *host = (UIView *)self;
     if (host.window) {
         [lyricPreviews addObject:host];
-        applyCaptionVisibility(host);
+        if (suppressCaption(host)) host.hidden = YES;
     }
 }
 - (void)layoutSubviews {
     %orig;
     UIView *host = (UIView *)self;
-    CGRect bounds = host.bounds;
-    if (!applyCaptionVisibility(host)) return;
-    SGRKaraokeView *preview = objc_getAssociatedObject(host, &kPreviewKey);
-    if (!preview) {
-        preview = [[SGRKaraokeView alloc] initWithFrame:bounds];
-        preview.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [host addSubview:preview];
-        objc_setAssociatedObject(host, &kPreviewKey, preview, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        static dispatch_once_t once;
-        dispatch_once(&once, ^{ SGLog(@"redesign player: lyric preview at %.0fx%.0f taken by the mod", bounds.size.width, bounds.size.height); });
-    }
-    preview.frame = bounds;
-    // One line reads at about half the room's height; a room that grows or shrinks takes the font with it.
-    [preview useCompactFontSize:MAX(13, MIN(22, bounds.size.height * 0.5))];
-    [preview syncSiblings];   // a line Spotify puts in after ours was built is dimmed too
+    if (suppressCaption(host) && !host.hidden) host.hidden = YES;
 }
 %end
 

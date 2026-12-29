@@ -252,6 +252,11 @@ static void layoutHeader(UIViewController *page) {
     %orig;
     CFTimeInterval began = SGRHomeProbeBegin();
     layoutHeader((UIViewController *)self);
+    if (SGMusicTheme() && sg_header) {
+        SGMusicWatchScroll(((UIViewController *)self).viewIfLoaded, sg_header, ^(UIScrollView *list){
+            if (list.window && list.window == sg_header.window) applyScroll(list);
+        });
+    }
     SGRHomeProbeEnd(SGRHomeProbeHeader, began);
 }
 

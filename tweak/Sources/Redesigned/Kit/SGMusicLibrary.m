@@ -1,141 +1,434 @@
 #import "SGMusicLook.h"
 #import "Core/SGCore.h"
-#import "Redesigned/Navbar/Navbar.h"
 #import "Shared/Navigation/Links.h"
 #import "Shared/Lossless/SLDownloadsPage.h"
 #import "Settings/SGModLanguage.h"
+#import <objc/runtime.h>
 
-static void *progressContext = &progressContext;
-static const CGFloat sectionHeight = 5*49+50;
-@interface SGMusicLibraryHeader : UIView
-@property(nonatomic,weak) UIScrollView *scroll;
-@property(nonatomic,weak) UILabel *title;
-@property(nonatomic,weak) UIView *face;
-@property(nonatomic) CGFloat topBefore;
-@property(nonatomic) BOOL inserted;
+// Observe only the primary list. Nested shelves scroll independently.
+@interface SGMusicScrollObserver : NSObject
+@property(nonatomic,weak) UIScrollView *list;
+@property(nonatomic,copy) void (^update)(UIScrollView *);
+@end
+@implementation SGMusicScrollObserver
+- (void)dealloc {
+    [_list removeObserver:self forKeyPath:@"contentOffset" context:(__bridge void *)self];
+}
+- (void)observeValueForKeyPath:(NSString *)key ofObject:(id)obj change:(NSDictionary *)change context:(void *)context {
+    if (context == (__bridge void *)self) self.update(obj);
+    else [super observeValueForKeyPath:key ofObject:obj change:change context:context];
+}
+@end
+
+static UICollectionView *primaryList(UIView *page,UIView *header) {
+    __block UICollectionView *best = nil;
+    SGForEachView(page, ^(UIView *v){
+        if (![v isKindOfClass:UICollectionView.class] || v.hidden || [v isDescendantOfView:header] ||
+            v.bounds.size.width < page.bounds.size.width*.7) return;
+        if (v.bounds.size.height > MAX(150,best.bounds.size.height)) best = (UICollectionView *)v;
+    });
+    return best;
+}
+void SGMusicWatchScroll(UIView *page,UIView *header,void (^update)(UIScrollView *)) {
+    static char key;
+    SGMusicScrollObserver *observer = objc_getAssociatedObject(page,&key);
+    UIScrollView *list = observer.list;
+    if (!list || ![list isDescendantOfView:page] || list.hidden) {
+        list = primaryList(page,header);
+        if (!list) return;
+        observer = [SGMusicScrollObserver new];
+        observer.list = list;
+        objc_setAssociatedObject(page,&key,observer,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        observer.update = update;
+        [list addObserver:observer forKeyPath:@"contentOffset" options:0 context:(__bridge void *)observer];
+    }
+    observer.update = update;
+    update(list);
+}
+
+@interface SGMusicEntry : NSObject
+@property(nonatomic,copy) NSString *title, *detail;
+@property(nonatomic,strong) UIImage *image;
+@property(nonatomic,strong) NSIndexPath *index;
+@property(nonatomic) NSInteger kind;
+@end
+@implementation SGMusicEntry
+@end
+
+// Read the rendered library instead of assuming a particular private model
+// version. Keep its selection delegate as the authority for opening an item.
+static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
+    UIView *cell = [list cellForItemAtIndexPath:index];
+    if (!cell) return nil;
+    NSMutableArray *labels = [NSMutableArray array];
+    __block UIView *art = nil;
+    __block UIImage *image = nil;
+    SGForEachView(cell, ^(UIView *v) {
+        if (v.hidden) return;
+        if ([v.accessibilityIdentifier isEqual:@"Artwork.Row.Library"] ||
+            [v.accessibilityIdentifier isEqual:@"Components.UI.CardLibrary.Artwork"]) art = v;
+        if ([v isKindOfClass:UIImageView.class] && v.bounds.size.width >= 40 && !image)
+            image = ((UIImageView *)v).image;
+        if ([v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length)
+            [labels addObject:((UILabel *)v).text];
+    });
+    if ((!art && !image) || !labels.count) return nil;
+    SGMusicEntry *entry = [SGMusicEntry new];
+    entry.index = index;
+    entry.title = labels.firstObject;
+    [labels removeObjectAtIndex:0];
+    entry.detail = [labels componentsJoinedByString:@" · "];
+    entry.image = image;
+    NSString *type = [entry.detail.lowercaseString componentsSeparatedByString:@"·"].firstObject;
+    entry.kind = -1;
+    NSArray *terms = @[@[@"playlist",@"плейлист"],@[@"artist",@"исполнитель",@"артист"],
+                       @[@"album",@"альбом",@"ep",@"single",@"сингл"]];
+    for (NSInteger i=0;i<3;i++) for (NSString *term in terms[i])
+        if ([type containsString:term]) entry.kind = i;
+    return entry;
+}
+
+@interface SGMusicLibraryHeader : UIView <UITableViewDelegate,UITableViewDataSource>
+@property(nonatomic,weak) UICollectionView *source;
+@property(nonatomic,weak) UIView *stockHeader;
+@property(nonatomic,copy) NSArray<UIView *> *actions;
+@property(nonatomic,copy) NSString *heading;
+- (void)refresh;
+- (void)loadIfEmpty;
 @end
 
 @implementation SGMusicLibraryHeader {
-    NSMutableArray<UIButton *> *_buttons;
-    UILabel *_collection;
+    UITableView *_table;
+    NSMutableArray<SGMusicEntry *> *_items;
+    NSArray<SGMusicEntry *> *_shown;
+    NSArray *_names, *_symbols;
+    NSInteger _section;
+    CGFloat _rootOffset;
+    BOOL _reading, _moving;
+    CGPoint _origin;
+    NSUInteger _generation;
+    NSMutableSet *_seen;
+    UIActivityIndicatorView *_spinner;
+    UIView *_toolbar;
+    NSMutableArray<UIView *> *_icons;
+    UILabel *_headingLabel;
+    UIButton *_back;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
-    _buttons = [NSMutableArray array];
-    NSArray *names = @[@"Playlists",@"Artists",@"Albums",@"Liked Songs",@"Downloads"];
-    NSArray *symbols = @[@"music.note.list",@"music.mic",@"square.stack",@"music.note",@"arrow.down.circle"];
-    for (NSInteger i=0;i<5;i++) {
-        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-        btn.tag = i;
-        btn.tintColor = UIColor.whiteColor;
-        btn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
-        UIButtonConfiguration *config = [UIButtonConfiguration plainButtonConfiguration];
-        config.baseForegroundColor = UIColor.whiteColor;
-        config.contentInsets = NSDirectionalEdgeInsetsMake(0,0,0,20);
-        config.attributedTitle = [[NSAttributedString alloc] initWithString:SGModText(names[i])
-            attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:20 weight:UIFontWeightRegular]}];
-        config.image = [UIImage systemImageNamed:symbols[i] withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:20]];
-        config.imagePadding = 15;
-        btn.configuration = config;
-        UIImageView *arrow = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right" withConfiguration:
-            [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightSemibold]]];
-        arrow.tintColor = [UIColor colorWithWhite:1 alpha:.42];
-        arrow.tag = 71;
-        [btn addSubview:arrow];
-        UIView *line = [UIView new];
-        line.tag = 72;
-        line.backgroundColor = [UIColor colorWithWhite:1 alpha:.16];
-        line.userInteractionEnabled = NO;
-        [btn addSubview:line];
-        [btn addTarget:self action:@selector(open:) forControlEvents:UIControlEventTouchUpInside];
-        [_buttons addObject:btn];
-        [self addSubview:btn];
-    }
-    _collection = [UILabel new];
-    _collection.text = SGModText(@"Your Library");
-    _collection.textColor = UIColor.whiteColor;
-    _collection.font = [UIFont systemFontOfSize:22 weight:UIFontWeightBold];
-    [self addSubview:_collection];
+    _names = @[@"Playlists",@"Artists",@"Albums",@"Liked Songs",@"Downloads"];
+    _symbols = @[@"music.note.list",@"music.mic",@"square.stack",@"music.note",@"arrow.down.circle"];
+    self.backgroundColor = UIColor.blackColor;
+    self.clipsToBounds = YES;
+    _section = -1;
+    _table = [[UITableView alloc] initWithFrame:self.bounds style:UITableViewStylePlain];
+    _table.backgroundColor = UIColor.blackColor;
+    _table.separatorColor = [UIColor colorWithWhite:1 alpha:.16];
+    _table.separatorInset = UIEdgeInsetsMake(0,60,0,20);
+    _table.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    _table.delegate = self;
+    _table.dataSource = self;
+    _table.alwaysBounceVertical = YES;
+    _table.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _table.refreshControl = [UIRefreshControl new];
+    [_table.refreshControl addTarget:self action:@selector(refresh) forControlEvents:UIControlEventValueChanged];
+    [self addSubview:_table];
+    _icons = [NSMutableArray array];
+    _toolbar = [UIView new];
+    _headingLabel = [UILabel new];
+    _headingLabel.font = [UIFont systemFontOfSize:34 weight:UIFontWeightBold];
+    _headingLabel.adjustsFontSizeToFitWidth = YES;
+    _headingLabel.minimumScaleFactor = .6;
+    _headingLabel.textColor = UIColor.whiteColor;
+    [_toolbar addSubview:_headingLabel];
+    _back = [UIButton buttonWithType:UIButtonTypeSystem];
+    _back.tintColor = UIColor.whiteColor;
+    [_back setImage:[UIImage systemImageNamed:@"chevron.left"] forState:UIControlStateNormal];
+    _back.accessibilityLabel = SGModText(@"Back");
+    [_back addTarget:self action:@selector(back) forControlEvents:UIControlEventTouchUpInside];
+    [_toolbar addSubview:_back];
+    [self addSubview:_toolbar];
+    _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    _spinner.color = UIColor.whiteColor;
+    [self addSubview:_spinner];
+    UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(back)];
+    swipe.direction = UISwipeGestureRecognizerDirectionRight;
+    [self addGestureRecognizer:swipe];
     return self;
-}
-- (void)open:(UIButton *)button {
-    if (button.tag==4) { SLOpenDownloads(); return; }
-    NSString *uri = @[@"spotify:playlists",@"spotify:collection:artists",@"spotify:collection:albums",@"spotify:collection:tracks"][button.tag];
-    SGOpenSpotifyURI([NSURL URLWithString:uri]);
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat width = self.bounds.size.width - 40;
-    for (UIButton *btn in _buttons) {
-        btn.bounds = CGRectMake(0,0,width,49);
-        btn.center = CGPointMake(20+width/2,btn.tag*49+24.5);
-        [btn viewWithTag:71].center = CGPointMake(width-8,24);
-        [btn viewWithTag:72].frame = CGRectMake(0,48.5,width,.5);
-    }
-    _collection.frame = CGRectMake(20,250,width,45);
-}
-- (void)progress {
-    UIScrollView *list = self.scroll;
-    CGFloat distance = list.contentOffset.y+list.adjustedContentInset.top;
-    CGFloat t = MIN(1,MAX(0,distance/56));
-    CGFloat a = 1-t*t*(3-2*t);
-    self.title.alpha = a;
-    self.title.transform = CGAffineTransformMakeTranslation(0, -t*9);
-    if (self.face && self.face.window) {
-        self.face.alpha = SGFlag(SGRKeyNavbarProfilePhoto,YES) ? a : 0;
-        SGMusicAvatar(self.face);
-    }
-    if (SGMusicLibrary() && !UIAccessibilityIsReduceMotionEnabled()) {
-        for (UIButton *btn in _buttons) {
-            CGFloat fraction = MAX(0,MIN(1,(distance-btn.tag*49)/48));
-            btn.alpha = 1-fraction*fraction;
-            btn.transform = CGAffineTransformMakeTranslation(0,-fraction*5);
+    CGFloat width = self.bounds.size.width;
+    CGFloat top = MAX(self.safeAreaInsets.top, [self convertRect:self.window.bounds fromView:self.window].origin.y + self.window.safeAreaInsets.top);
+    BOOL root = _section < 0;
+    _toolbar.frame = CGRectMake(0,top,width,60);
+    _back.hidden = root;
+    _back.frame = CGRectMake(10,8,44,44);
+    CGFloat right = width-18;
+    if (_icons.count != self.actions.count || (_icons.count && _icons.firstObject.tag != (NSInteger)self.actions.firstObject.hash)) {
+        for (UIView *icon in _icons) [icon removeFromSuperview];
+        [_icons removeAllObjects];
+        for (UIView *action in self.actions) {
+            UIView *icon = [action snapshotViewAfterScreenUpdates:NO] ?: [UIView new];
+            icon.tag = (NSInteger)action.hash;
+            icon.isAccessibilityElement = YES;
+            icon.accessibilityLabel = action.accessibilityLabel;
+            icon.accessibilityTraits = UIAccessibilityTraitButton;
+            [_icons addObject:icon];
+            [_toolbar addSubview:icon];
         }
     }
+    for (NSInteger i=0;i<(NSInteger)_icons.count;i++) {
+        UIView *icon = _icons[i];
+        icon.hidden = !root;
+        icon.bounds = self.actions[i].bounds;
+        icon.center = CGPointMake(width-35-46*(_icons.count-i-1),30);
+        right = MIN(right,CGRectGetMinX(icon.frame)-5);
+    }
+    if (!root) right = width-20;
+    if (root) for (UIView *action in self.actions) {
+        CGRect f = [action convertRect:action.bounds toView:self];
+        if (f.origin.x > width*.34) right = MIN(right,f.origin.x-6);
+    }
+    CGFloat left = root ? 20 : 56;
+    _headingLabel.frame = CGRectMake(left,4,MAX(90,right-left),50);
+    _headingLabel.text = root ? self.heading : SGModText(_names[_section]);
+    _spinner.center = CGPointMake(width-35,top+30);
+    _table.bounds = (CGRect){_table.bounds.origin,CGSizeMake(width,MAX(0,self.bounds.size.height-top-60))};
+    _table.center = CGPointMake(width/2,top+60+_table.bounds.size.height/2);
+    if (_table.contentInset.bottom != 158) _table.contentInset = UIEdgeInsetsMake(0,0,158,0);
+    [self scrollViewDidScroll:_table];
 }
-- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
-    if (context == progressContext) { [self progress]; return; }
-    [super observeValueForKeyPath:path ofObject:object change:change context:context];
+- (void)scrollViewDidScroll:(UIScrollView *)scroll {
+    CGFloat t = MIN(1,MAX(0,scroll.contentOffset.y / 54));
+    CGFloat a = 1-t*t*(3-2*t);
+    _headingLabel.alpha = a;
+    for (UIView *icon in _icons) icon.alpha = a;
+
+    _toolbar.userInteractionEnabled = _section >= 0;
+    _headingLabel.transform = CGAffineTransformMakeTranslation(0,-10*t);
+    CGFloat top = CGRectGetMinY(_toolbar.frame)+60-55*MAX(0,t*2-1);
+    // Uncover more of the list without changing its scroll coordinate system.
+    _table.transform = CGAffineTransformMakeTranslation(0,top-CGRectGetMinY(_toolbar.frame)-60);
 }
-- (void)dealloc {
-    [_scroll removeObserver:self forKeyPath:@"contentOffset" context:progressContext];
+- (void)updateRows {
+    if (_section < 0) _shown = [_items copy];
+    else _shown = [_items filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(SGMusicEntry *item, NSDictionary *bindings){
+        return item.kind == self->_section;
+    }]];
+    [_table reloadData];
+}
+- (void)finishReading {
+    if (!_reading) return;
+    _reading = NO;
+    [self.source setContentOffset:_origin animated:NO];
+    [_spinner stopAnimating];
+    [_table.refreshControl endRefreshing];
+    [self updateRows];
+}
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window) { [self finishReading]; _generation++; self.hidden = NO; }
+    else if (self.source) [self refresh];
+}
+- (void)readPage:(NSUInteger)generation remaining:(NSInteger)count {
+    if (!_reading || generation != _generation) return;
+    UICollectionView *list = self.source;
+    if (!list.window || !self.window) { [self finishReading]; return; }
+    [list layoutIfNeeded];
+    for (NSIndexPath *path in [list.indexPathsForVisibleItems sortedArrayUsingSelector:@selector(compare:)]) {
+        if ([_seen containsObject:path]) continue;
+        SGMusicEntry *entry = entryAt(list,path);
+        if (entry) { [_items addObject:entry]; [_seen addObject:path]; }
+    }
+    CGFloat end = list.contentSize.height-list.bounds.size.height+list.adjustedContentInset.bottom;
+    CGFloat offset = list.contentOffset.y;
+    if (offset >= end-.5 || count<=0 || list.bounds.size.height<100) { [self finishReading]; return; }
+    if (_items.count && !_shown.count) [self updateRows];
+    [list setContentOffset:CGPointMake(0,MIN(end,offset+list.bounds.size.height*.65)) animated:NO];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,35*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        [self readPage:generation remaining:count-1];
+    });
+}
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.hidden || !self.userInteractionEnabled || self.alpha<.01) return nil;
+    if (_section<0 && !_moving && _icons.count==self.actions.count) {
+        for (NSInteger i=0;i<(NSInteger)_icons.count;i++) {
+            UIView *icon = _icons[i];
+            if (icon.alpha<.2 || !CGRectContainsPoint(CGRectInset(icon.frame,-5,-5),[self convertPoint:point toView:_toolbar])) continue;
+            UIView *action = self.actions[i];
+            UIView *hit = [action hitTest:CGPointMake(CGRectGetMidX(action.bounds),CGRectGetMidY(action.bounds)) withEvent:event];
+            if (hit) return hit;
+        }
+    }
+    return [super hitTest:point withEvent:event];
+}
+- (void)loadIfEmpty { if (!_items && !_reading) [self refresh]; }
+- (void)refresh {
+    if (_reading || !self.source.window) return;
+    if (!self.source.numberOfSections || !self.source.indexPathsForVisibleItems.count) {
+        [_table.refreshControl endRefreshing];
+        return;
+    }
+    _origin = self.source.contentOffset;
+    _reading = YES;
+    _items = [NSMutableArray array];
+    _seen = [NSMutableSet set];
+    if (_section >= 0) [_spinner startAnimating];
+    [self.source setContentOffset:CGPointMake(0,-self.source.adjustedContentInset.top) animated:NO];
+    NSUInteger generation = ++_generation;
+    dispatch_async(dispatch_get_main_queue(),^{ [self readPage:generation remaining:300]; });
+}
+- (void)show:(NSInteger)section {
+    if (_moving || section == _section) return;
+    if (_section < 0) _rootOffset = MAX(0,_table.contentOffset.y);
+    BOOL back = section < 0;
+    UIView *old = UIAccessibilityIsReduceMotionEnabled() ? nil : [self snapshotViewAfterScreenUpdates:NO];
+    _section = section;
+    [self updateRows];
+    [_table layoutIfNeeded];
+    _table.contentOffset = CGPointMake(0,back ? _rootOffset : 0);
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+    if (!old) return;
+    _moving = YES;
+    [self addSubview:old];
+    CGFloat shift = self.bounds.size.width*(back ? -1 : 1);
+    _table.alpha = _toolbar.alpha = 0;
+    _table.transform = CGAffineTransformMakeTranslation(shift*.3,_table.transform.ty);
+    [UIView animateWithDuration:.35 delay:0 usingSpringWithDamping:1 initialSpringVelocity:0
+        options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+            old.transform = CGAffineTransformMakeTranslation(-shift*.35,0);
+            old.alpha = 0;
+            self->_toolbar.alpha = self->_table.alpha = 1;
+            [self scrollViewDidScroll:self->_table];
+        } completion:^(__unused BOOL done){
+            [old removeFromSuperview];
+            self->_moving = NO;
+            UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,self->_headingLabel);
+        }];
+}
+- (void)back { [self show:-1]; }
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
+    return (_section<0 ? 6 : 0)+_shown.count+1;
+}
+- (CGFloat)tableView:(UITableView *)table heightForRowAtIndexPath:(NSIndexPath *)path {
+    if (_section<0 && path.row<=5) return path.row==5 ? 63 : 50;
+    return path.row==(_section<0 ? 6 : 0)+(NSInteger)_shown.count ? 54 : 72;
+}
+- (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
+    UITableViewCell *cell = [table dequeueReusableCellWithIdentifier:@"music"] ?:
+        [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"music"];
+    cell.backgroundColor = UIColor.blackColor;
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    UIListContentConfiguration *c = [UIListContentConfiguration subtitleCellConfiguration];
+    c.textProperties.color = UIColor.whiteColor;
+    c.textProperties.font = [UIFont systemFontOfSize:20];
+    c.textProperties.numberOfLines = 1;
+    c.secondaryTextProperties.numberOfLines = 1;
+    c.secondaryTextProperties.color = [UIColor colorWithWhite:1 alpha:.58];
+    c.imageProperties.tintColor = UIColor.whiteColor;
+    c.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0,20,0,12);
+    NSInteger i = path.row-(_section<0 ? 6 : 0);
+    if (i == -1) {
+        c.text = SGModText(@"Recently added");
+        c.textProperties.font = [UIFont systemFontOfSize:23 weight:UIFontWeightBold];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    } else if (i<0) {
+        c.text = SGModText(_names[path.row]);
+        c.image = [UIImage systemImageNamed:_symbols[path.row] withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:20]];
+        c.imageProperties.reservedLayoutSize = CGSizeMake(27,27);
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else if (i < (NSInteger)_shown.count) {
+        SGMusicEntry *entry = _shown[i];
+        c.text = entry.title;
+        c.secondaryText = entry.detail;
+        c.textProperties.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+        c.image = entry.image ?: [UIImage systemImageNamed:@"music.note"];
+        c.imageProperties.maximumSize = CGSizeMake(58,58);
+        c.imageProperties.reservedLayoutSize = CGSizeMake(58,58);
+        c.imageProperties.cornerRadius = entry.kind==1 ? 29 : 7;
+        c.imageProperties.tintColor = nil;
+    } else {
+        c.text = SGModText(@"Open Spotify library");
+        c.textProperties.font = [UIFont systemFontOfSize:16];
+        c.textProperties.color = UIColor.secondaryLabelColor;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    }
+    cell.contentConfiguration = c;
+    return cell;
+}
+- (void)original {
+    [self finishReading];
+    self.stockHeader.alpha = 1;
+    self.stockHeader.userInteractionEnabled = YES;
+    self.hidden = YES;
+}
+- (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
+    [table deselectRowAtIndexPath:path animated:YES];
+    NSInteger i = path.row-(_section<0 ? 6 : 0);
+    if (i<0) {
+        if (path.row<3) [self show:path.row];
+        else if (path.row==3) SGOpenSpotifyURI([NSURL URLWithString:@"spotify:collection:tracks"]);
+        else if (path.row==4) SLOpenDownloads();
+        return;
+    }
+    if (i >= (NSInteger)_shown.count) { [self original]; return; }
+    SGMusicEntry *entry = _shown[i];
+    UICollectionView *list = self.source;
+    if (_reading) {
+        _generation++;
+        [self finishReading];
+        _items = nil;
+    }
+    NSIndexPath *index = entry.index;
+    if (index.section >= list.numberOfSections || index.item >= [list numberOfItemsInSection:index.section]) {
+        [self refresh]; return;
+    }
+    [list scrollToItemAtIndexPath:index atScrollPosition:UICollectionViewScrollPositionCenteredVertically animated:NO];
+    [list layoutIfNeeded];
+    SGMusicEntry *current = entryAt(list,index);
+    if (![current.title isEqual:entry.title] || ![current.detail isEqual:entry.detail]) {
+        [self refresh]; return;
+    }
+    id<UICollectionViewDelegate> delegate = list.delegate;
+    if ([delegate respondsToSelector:@selector(collectionView:didSelectItemAtIndexPath:)])
+        [delegate collectionView:list didSelectItemAtIndexPath:index];
+    else if (![[list cellForItemAtIndexPath:index] accessibilityActivate]) [self original];
 }
 @end
 
-void SGMusicWatchLibrary(UIView *page,UIView *header,UILabel *title,UIView *face) {
-    if (!SGMusicLibrary() && !SGMusicTheme()) return;
-    static char watchKey;
-    SGMusicLibraryHeader *watch = objc_getAssociatedObject(page,&watchKey);
-    UIScrollView *list = watch.scroll;
-    if (!list || ![list isDescendantOfView:page]) {
-        __block UIScrollView *best = nil;
-        SGForEachView(page, ^(UIView *v){
-            if (![v isKindOfClass:UICollectionView.class] || [v isDescendantOfView:header] ||
-                v.hidden || v.bounds.size.width < page.bounds.size.width*.75) return;
-            if (v.bounds.size.height > MAX(150,best.bounds.size.height)) best = (UIScrollView *)v;
+void SGMusicWatchLibrary(UIView *page, UIView *header, UILabel *title, NSArray<UIView *> *actions) {
+    if (!SGMusicLibrary()) {
+        if (!SGMusicTheme()) return;
+        __weak UIView *weakHeader = header;
+        SGMusicWatchScroll(page,header,^(UIScrollView *list){
+            CGFloat t = MIN(1,MAX(0,(list.contentOffset.y+list.adjustedContentInset.top)/55));
+            weakHeader.alpha = 1-t*t*(3-2*t);
         });
-        if (!best) return;
-        [watch removeFromSuperview];
-        list = best;
-        watch = [[SGMusicLibraryHeader alloc] initWithFrame:CGRectZero];
-        watch.scroll = list;
-        objc_setAssociatedObject(page,&watchKey,watch,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [list addObserver:watch forKeyPath:@"contentOffset" options:0 context:progressContext];
-        if (SGMusicLibrary()) [list addSubview:watch];
+        return;
     }
-    watch.title = title;
-    watch.face = face;
-    if (SGMusicLibrary()) {
-        UIEdgeInsets insets = list.contentInset;
-        if (!watch.inserted || fabs(insets.top-watch.topBefore)<.5) {
-            BOOL atTop = list.contentOffset.y + list.adjustedContentInset.top < 2;
-            watch.inserted = YES;
-            watch.topBefore = insets.top;
-            insets.top += sectionHeight;
-            list.contentInset = insets;
-            if (atTop && !list.dragging) list.contentOffset = CGPointMake(list.contentOffset.x,-list.adjustedContentInset.top);
-        }
-        watch.frame = CGRectMake(0,-sectionHeight,list.bounds.size.width,sectionHeight);
+    static char key;
+    SGMusicLibraryHeader *library = objc_getAssociatedObject(page,&key);
+    if (!library) {
+        library = [[SGMusicLibraryHeader alloc] initWithFrame:page.bounds];
+        objc_setAssociatedObject(page,&key,library,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [page addSubview:library];
     }
-    [watch progress];
+    library.stockHeader = header;
+    library.heading = title.text.length ? title.text : SGModText(@"Library");
+    if (![library.actions isEqualToArray:actions]) {
+        library.actions = actions;
+        [library setNeedsLayout];
+    }
+    if (!CGRectEqualToRect(library.frame,page.bounds)) library.frame = page.bounds;
+    if (library.hidden || !page.window) return;
+    if (!library.source || ![library.source isDescendantOfView:page]) {
+        library.source = primaryList(page,header);
+        if (library.source) [library refresh];
+        else { [library removeFromSuperview]; objc_setAssociatedObject(page,&key,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    } else if (library.source.indexPathsForVisibleItems.count) {
+        [library loadIfEmpty];
+    }
 }

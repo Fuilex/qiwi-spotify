@@ -1,3 +1,4 @@
+#import "Settings/SGModLanguage.h"
 #import "SLDownloadsPage.h"
 #import "Core/SGCore.h"
 #import "Settings/SGPageStyle.h"
@@ -160,14 +161,18 @@ static NSString *slSize(unsigned long long bytes) {
     _search.leftViewMode = UITextFieldViewModeAlways;
 
     UILabel *overwriteTitle = [UILabel new];
-    overwriteTitle.text = @"Overwrite Official Song";
+    overwriteTitle.text = SGModText(@"Prefer downloaded Lossless");
+    overwriteTitle.numberOfLines = 2;
+    overwriteTitle.adjustsFontSizeToFitWidth = YES;
+    overwriteTitle.minimumScaleFactor = .85;
     overwriteTitle.textColor = UIColor.whiteColor;
     overwriteTitle.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
     overwriteTitle.tag = 801;
     _overwrite = [UISwitch new];
     _overwrite.tag = 802;
+    _overwrite.accessibilityLabel = overwriteTitle.text;
     _overwrite.onTintColor = SGGreen();
-    _overwrite.on = [[[NSUserDefaults standardUserDefaults] objectForKey:@"spotifyglass.lossless.overwriteOfficial"] ?: @YES boolValue];
+    _overwrite.on = [[[NSUserDefaults standardUserDefaults] objectForKey:SGPreferDownloaded] ?: @YES boolValue];
     [_overwrite addTarget:self action:@selector(overwriteChanged:) forControlEvents:UIControlEventValueChanged];
 
     _searchStatus = [UILabel new];
@@ -193,21 +198,23 @@ static NSString *slSize(unsigned long long bytes) {
     [super viewDidLayoutSubviews];
     SGInsetForBars(self.tableView);
     CGFloat width = self.tableView.bounds.size.width;
-    if (fabs(_header.frame.size.width - width) > 0.5) {
-        _header.frame = CGRectMake(0, 0, width, 168);
+    if (width > 100 && (fabs(_header.frame.size.height - 202) > .5 || fabs(_search.frame.size.width - (width - 40)) > .5)) {
+        _header.frame = CGRectMake(0, 0, width, 202);
         _total.frame = CGRectMake(20, 14, width - 40, 36);
         _count.frame = CGRectMake(20, 52, width - 40, 20);
         _search.frame = CGRectMake(20, 82, width - 40, 44);
         UILabel *overwriteTitle = [_header viewWithTag:801];
-        overwriteTitle.frame = CGRectMake(20, 134, width - 90, 24);
-        _overwrite.frame = CGRectMake(width - 66, 130, 51, 31);
-        _searchStatus.frame = CGRectMake(20, 154, width - 40, 14);
+        overwriteTitle.frame = CGRectMake(20, 131, width - 116, 44);
+        [_overwrite sizeToFit];
+        _overwrite.center = CGPointMake(width - 20 - _overwrite.bounds.size.width/2,153);
+        _searchStatus.frame = CGRectMake(20, 177, width - 40, 18);
         self.tableView.tableHeaderView = _header;
     }
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    _overwrite.on = SGFlag(SGPreferDownloaded, YES);
     [self reloadFiles];
 }
 
@@ -224,7 +231,7 @@ static NSString *slSize(unsigned long long bytes) {
 }
 
 - (void)overwriteChanged:(UISwitch *)sender {
-    [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"spotifyglass.lossless.overwriteOfficial"];
+    [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:SGPreferDownloaded];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {

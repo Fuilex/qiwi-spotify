@@ -290,7 +290,9 @@ static void applyHero(UIView *header, UIView *cover, CGFloat bottom) {
         objc_setAssociatedObject(hero, &kHeroHeightKey, @(height), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         SGLog(@"redesign album: hero %.0fpt across the top of the header", height);
     }
-    if (height < kMinHero) return;
+    if (SGMusicTheme()) height = bottom;
+    if (height < kMinHero) { hero.hidden = YES; return; }
+    hero.hidden = NO;
     if (SGMusicTheme()) {
         CGFloat width = header.bounds.size.width;
         CGFloat side = MIN(round(width * .662), height - 24);
@@ -436,6 +438,14 @@ static void applyHeader(UIView *header, UIView *page) {
     objc_setAssociatedObject(header, &kHeaderHeightKey, @(rest), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CGFloat bottom = rest - SGRHeaderInfoBottom - [info contentHeightForWidth:header.bounds.size.width] + SGRHeaderInfoTitleRise;
     UIView *cover = SGRFindByIdentifier(header, @"CreativeWorkPlatform.Components.UI.ArtWorkElement.WithCoverArt", &kCoverKey);
+    if (SGMusicTheme()) {
+        [info layoutIfNeeded];
+        bottom = header.bounds.size.height - SGRHeaderInfoBottom - [info contentHeightForWidth:header.bounds.size.width];
+        for (UIView *label in info.subviews) {
+            if ([label isKindOfClass:UILabel.class] && !label.hidden && label.bounds.size.height > 0)
+                bottom = MIN(bottom,CGRectGetMinY(label.frame));
+        }
+    }
     if (cover) applyHero(header, cover, bottom);
 }
 

@@ -194,8 +194,15 @@ static SGRLyricsLayout layoutIn(UIView *host) {
     l.cover = cover;
     l.thumb = CGRectMake(leading, CGRectGetMinY(area) + kThumbTop, kThumbSide, kThumbSide);
     // Beside the thumbnail when the title can be moved clear of it, under it when it cannot be found.
+    if (SGRMusicStyle() && host.bounds.size.height >= 700 && host.bounds.size.height > host.bounds.size.width) {
+        l.thumb.origin.y = MAX(host.safeAreaInsets.top+32,round(host.bounds.size.height*.109));
+        bar = SGFrameIn(duration,host);
+    }
     CGFloat top = title ? CGRectGetMidY(l.thumb) - row.size.height / 2 : CGRectGetMaxY(l.thumb) + SGRGrid;
     l.lift = top - CGRectGetMinY(row);
+    if (title && SGRMusicStyle()) {
+        l.lift = CGRectGetMidY(l.thumb) - (CGRectGetMidY(untransformed(title,host)) - info.transform.ty);
+    }
     l.shift = title ? kThumbSide + kThumbGap : 0;
     CGFloat lines = MAX(CGRectGetMaxY(l.thumb), top + row.size.height) + kLyricsTop;
     l.stage = CGRectMake(CGRectGetMinX(area), lines, area.size.width, CGRectGetMinY(bar) - kLyricsBottom - lines);
@@ -282,10 +289,11 @@ static void musicLayout(UIView *host) {
     UIView *info = sg_info.viewIfLoaded, *duration = sg_duration.viewIfLoaded;
     UIView *list = SGRPlayerCoverList();
     if (!info || !duration || !SGRMusicStyle()) return;
-    static char reachKey, sliderKey;
+    static char reachKey, sliderKey, cropKey;
     SGMusicReach *reach = objc_getAssociatedObject(host,&reachKey);
     if (!musicPortrait(host)) {
         reach.hidden = YES;
+        if (list.layer.mask == objc_getAssociatedObject(list,&cropKey)) list.layer.mask = nil;
         duration.transform = CGAffineTransformIdentity;
         list.transform = CGAffineTransformIdentity;
         if (queueView) { [queueView removeFromSuperview]; queueView = nil; list.alpha = 1; SGMusicQueueIndicator(NO); }
@@ -329,6 +337,23 @@ static void musicLayout(UIView *host) {
             CGFloat y = round(center-CGRectGetMidY(cover)+list.transform.ty);
             if (fabs(y)<height*.21 && fabs(y-list.transform.ty)>.25)
                 list.transform = CGAffineTransformMakeTranslation(0,y);
+        }
+    }
+    // Cut off the carousel's own timed caption without touching the full lyrics stage.
+    if (list && !sg_open && !SGRPlayerIsTransitioning()) {
+        CALayer *crop = objc_getAssociatedObject(list,&cropKey);
+        if (!crop && !list.layer.mask) {
+            crop = [CALayer layer];
+            crop.backgroundColor = UIColor.blackColor.CGColor;
+            objc_setAssociatedObject(list,&cropKey,crop,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (crop && (!list.layer.mask || list.layer.mask == crop)) {
+            CGFloat edge = [list convertPoint:CGPointMake(0,height*.591-29) fromView:host].y;
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            crop.frame = CGRectMake(-5000,-5000,10000,MAX(0,5000+edge));
+            list.layer.mask = crop;
+            [CATransaction commit];
         }
     }
     if (queueView) {

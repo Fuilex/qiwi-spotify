@@ -315,9 +315,16 @@ static BOOL isSaved(UIView *slot, UIControl *button) {
         [self restoreSlot];
         SGRPlayerMenuAnchor(nil);
     }
-    _space = height - CGRectGetMaxY(labels) >= 17 && width - left >= 130;
+    CGFloat lineTop = height - 19;
+    if (SGRUseArtistLyricPreview() && !_expanded && host.window) {
+        CGFloat desired = CGRectGetMaxY(labels) + 2;
+        CGFloat bottom = [host convertPoint:CGPointMake(0,desired+19) toView:host.window].y;
+        if (bottom < host.window.bounds.size.height*.66-6 && (desired+19 <= height || !host.clipsToBounds))
+            lineTop = desired;
+    }
+    _space = lineTop >= CGRectGetMaxY(labels) && width - left >= 130;
     CGFloat lineRight = mid + 21 <= height - 19 ? right : MIN(right, limit);
-    _preview.frame = CGRectMake(left, height - 19, MAX(0, lineRight - left), 19);
+    _preview.frame = CGRectMake(left, lineTop, MAX(0, lineRight - left), 19);
     [self refresh];
     return limit;
 }

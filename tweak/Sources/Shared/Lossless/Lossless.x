@@ -32,7 +32,20 @@ static const double kRetrySeconds = 2;
 - (void)tick {
     SPTPlayerState *state = SGPlayerState();
     NSString *track = SGURIString(state.track.URI);
+    if (!SGFlag(SGPreferDownloaded, YES) || !SGHidden(SGKeyLossless)) {
+        if (_path || _busy) SGLosslessStop(YES);
+        _path = _track = _next = nil;
+        _looked = _nextHas = NO;
+        SGLosslessLowerQuality(NO);
+        return;
+    }
+    NSDate *changed = [NSFileManager.defaultManager attributesOfItemAtPath:SGLosslessStoreDirectory() error:NULL].fileModificationDate;
+    if (changed && ![changed isEqualToDate:_folderChanged] && !_busy && !SGLosslessPlaying()) {
+        _looked = NO;
+        _gaveUpEpoch = _failures = 0;
+    }
     if (![track isEqualToString:_track]) {
+        _retryAt = 0;
         if (_path) SGLosslessStop(YES);
         _track = track;
         _path = nil;
@@ -53,7 +66,6 @@ static const double kRetrySeconds = 2;
     SPTPlayerTrack *next = [upcoming isKindOfClass:objc_getClass("SPTPlayerTrack")] ? upcoming : nil;
     NSString *nextURI = SGURIString(next.URI);
     // Again when the folder changes: a file can arrive while the song before plays.
-    NSDate *changed = [NSFileManager.defaultManager attributesOfItemAtPath:SGLosslessStoreDirectory() error:NULL].fileModificationDate;
     if (![nextURI isEqualToString:_next] || ![changed isEqualToDate:_folderChanged]) {
         _next = nextURI;
         _folderChanged = changed;
@@ -76,7 +88,11 @@ static const double kRetrySeconds = 2;
         NSDictionary *anchored = SGLosslessAnchor(path, hint, &error);
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_busy = NO;
-            if (![track isEqualToString:self->_track]) return;
+            if (!SGFlag(SGPreferDownloaded, YES) || !SGHidden(SGKeyLossless) ||
+                ![track isEqualToString:self->_track] || ![track isEqualToString:SGURIString(SGPlayerState().track.URI)]) {
+                if (anchored) SGLosslessStop(YES);
+                return;
+            }
             if (anchored) {
                 self->_failures = 0;
                 SGLosslessStoreRemember(track, path);
