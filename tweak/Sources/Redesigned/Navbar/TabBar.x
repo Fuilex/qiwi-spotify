@@ -1,3 +1,4 @@
+#import "Settings/SGModLanguage.h"
 #import "Redesigned/Kit/SGMusicLook.h"
 #import "Core/SGCore.h"
 #import "Navbar.h"
@@ -191,6 +192,14 @@ static UIImage *stockGlyph(NSString *name, BOOL active) {
     UIImage *image = renderLayer(view.layer, view.bounds.size);
     if (image) [cache setObject:image forKey:key];
     return image;
+}
+
+static NSString *musicTabTitle(NSString *title) {
+    if (!SGMusicDock() && !SGMusicLibrary()) return title;
+    NSString *key = [title.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([key isEqual:@"your library"] || [key isEqual:@"library"] || [key isEqual:@"моя медиатека"] ||
+        [key isEqual:@"медиатека"] || [key isEqual:@"ваша медиатека"]) return SGModText(@"Library");
+    return title;
 }
 
 static NSString *appleMusicSymbolForTab(NSString *title) {
@@ -644,7 +653,7 @@ static CGRect layoutDock(UIView *stockBar, UIView *host, UITabBar *bar, CGRect c
         if (button.glyph.image != image) button.glyph.image = image;
         UIColor *tint = active ? accent : [UIColor colorWithWhite:1 alpha:0.92];
         if (![button.glyph.tintColor isEqual:tint]) button.glyph.tintColor = tint;
-        button.accessibilityLabel = labelIn(source).text;
+        button.accessibilityLabel = musicTabTitle(labelIn(source).text);
     }
     // One tab alone has no second button to stand at the right.
     if (sources.count < 2) buttons[1].hidden = YES;
@@ -992,9 +1001,9 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
                 UIFont *font = nil;
                 NSString *text = nil;
                 CGRect lr = barLabelRect(bar, s, i, ic, host, pillInHost, &font, &text);
-                if (SGMusicDock()) {
+                if (SGMusicDock() || SGMusicLibrary()) {
                     font = [UIFont systemFontOfSize:10 weight:UIFontWeightMedium];
-                    if ([text.lowercaseString isEqual:@"your library"]) text = @"Library";
+                    text = musicTabTitle(text);
                     lr.size.width = MAX(lr.size.width,ceil([text sizeWithAttributes:@{NSFontAttributeName:font}].width));
                 }
                 l.font = font;
@@ -1528,7 +1537,7 @@ static void syncBar(UIView *stockBar) {
 
     if (![sources isEqualToArray:bar.sources]) {
         NSMutableArray<UITabBarItem *> *items = [NSMutableArray array];
-        for (UIView *source in sources) [items addObject:[[UITabBarItem alloc] initWithTitle:hideLabels ? nil : labelIn(source).text image:nil tag:items.count]];
+        for (UIView *source in sources) [items addObject:[[UITabBarItem alloc] initWithTitle:hideLabels ? nil : musicTabTitle(labelIn(source).text) image:nil tag:items.count]];
         bar.sources = sources;
         [bar setItems:items animated:NO];
         NSMutableString *out = [NSMutableString stringWithString:@"tab bar icons"];
@@ -1565,7 +1574,7 @@ static void syncBar(UIView *stockBar) {
         UIImage *active = selectedImage ?: image;
         if (normal && item.image != normal) item.image = normal;
         if (active && item.selectedImage != active) item.selectedImage = active;
-        NSString *title = hideLabels ? nil : labelIn(sources[i]).text;
+        NSString *title = hideLabels ? nil : musicTabTitle(labelIn(sources[i]).text);
         if (hideLabels ? item.title != nil : title.length && ![title isEqualToString:item.title]) item.title = title;
         if (!selected && isActive(sources[i])) selected = item;
     }

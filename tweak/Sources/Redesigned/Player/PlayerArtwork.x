@@ -1,6 +1,5 @@
 // Player redesign: the cover sits on the field with continuous corners and a soft shadow, and shrinks
-// back while playback is paused, the way the Music app's does; the lyric preview under it is the
-// page's own view at the size of Spotify's room, so the line sweeps word by word.
+// back while playback is paused. The full lyrics stage lives outside the cover cell.
 //
 // Tree (trees/clean/player/01.txt:36-43): CoverArtCellImpl > ... > CoverArtTiltView 354x354 > an
 // ElementView the same size > ImageViewProxy > Encore.ImageView (clips) > UIImageView, with
@@ -52,6 +51,38 @@ static UIView *coverIn(UIView *tilt) {
         }
     }
     return nil;
+}
+
+// Work in the cell's local coordinates. Its lower band can draw the
+// native timed line directly, after all UIView layout callbacks have run.
+static void limitArtworkBand(UIView *tilt) {
+    static char clipKey;
+    UIView *cell = tilt.superview;
+    Class cls = NSClassFromString(@"_TtC28NowPlaying_ContentLayersImpl16CoverArtCellImpl");
+    while (cell && ![cell isKindOfClass:cls]) cell = cell.superview;
+    if (!cell) return;
+    CALayer *clip = objc_getAssociatedObject(cell,&clipKey);
+    if (!SGRMusicStyle() || cell.window.bounds.size.height <= cell.window.bounds.size.width) {
+        if (clip && cell.layer.mask == clip) cell.layer.mask = nil;
+        return;
+    }
+    CGRect art = [tilt convertRect:tilt.bounds toView:cell];
+    if (art.size.width < kCoverMinWidth || !CGRectIntersectsRect(art,cell.bounds)) return;
+    if (cell.layer.mask && cell.layer.mask != clip) return;
+    if (!clip) {
+        clip = [CALayer layer];
+        clip.backgroundColor = UIColor.blackColor.CGColor;
+        objc_setAssociatedObject(cell,&clipKey,clip,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGFloat start = MIN(CGRectGetMinY(cell.bounds),CGRectGetMinY(art))-20;
+    CGRect box = CGRectMake(CGRectGetMinX(cell.bounds)-24,start,
+        cell.bounds.size.width+48,CGRectGetMaxY(art)+12-start);
+    if (cell.layer.mask == clip && CGRectEqualToRect(clip.frame,box)) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    clip.frame = box;
+    cell.layer.mask = clip;
+    [CATransaction commit];
 }
 
 static BOOL inCoverCell(UIView *tilt) {
@@ -298,6 +329,7 @@ static void watchHold(UIView *tilt) {
     [sg_tilts addObject:tilt];
     enforceCustomCoverInTilt(tilt);
     watchHold(tilt);
+    limitArtworkBand(tilt);
     SGRPlayerMotionCoverLaidOut();
     // The cover fills the tilt view (01.txt:37); bounds and center, unlike a frame, hold under the scale.
     CGRect bounds = tilt.bounds;
@@ -325,28 +357,26 @@ static void watchHold(UIView *tilt) {
 }
 %end
 
-// Spotify can embed both the cover and a preview in LyricsContainerView.
-// Keep the container visible and suppress only compact text descendants.
+// A lyric preview may be a drawn layer, a label, or a sibling of the
+// artwork. Never mask a container that owns the tilt view.
 static NSHashTable<UIView *> *lyricPreviews;
 static char captionMaskKey;
-
 static void updateCaption(UIView *host) {
     BOOL suppress = SGRMusicStyle() || !SGFlag(SGRKeyInlineLyrics, NO);
-    SGForEachView(host, ^(UIView *v) {
-        CALayer *mask = objc_getAssociatedObject(v,&captionMaskKey);
-        NSString *name = NSStringFromClass(v.class);
-        BOOL text = [v isKindOfClass:UILabel.class] || [v isKindOfClass:UITextView.class] ||
-            [name containsString:@"LyricsLine"] || [name containsString:@"LyricPreview"];
-        if (!text && !mask) return;
-        BOOL caption = text && v.bounds.size.height > 0 && v.bounds.size.height <= 120;
-        if (suppress && caption && !v.layer.mask) {
-            if (!mask) {
-                mask = [CALayer layer];
-                objc_setAssociatedObject(v,&captionMaskKey,mask,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-            v.layer.mask = mask;
-        } else if ((!suppress || !caption) && mask && v.layer.mask == mask) v.layer.mask = nil;
-    });
+    CALayer *mask = objc_getAssociatedObject(host,&captionMaskKey);
+    BOOL compact = host.bounds.size.height > 0 && host.bounds.size.height <= 150;
+    if (compact) {
+        for (UIView *tilt in sg_tilts) {
+            if ([tilt isDescendantOfView:host]) { compact = NO; break; }
+        }
+    }
+    if (compact && suppress && !host.layer.mask) {
+        if (!mask) {
+            mask = [CALayer layer];
+            objc_setAssociatedObject(host,&captionMaskKey,mask,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        host.layer.mask = mask;
+    } else if ((!compact || !suppress) && mask && host.layer.mask == mask) host.layer.mask = nil;
 }
 void SGRRefreshLyricPreviews(void) {
     for (UIView *host in lyricPreviews.allObjects) updateCaption(host);

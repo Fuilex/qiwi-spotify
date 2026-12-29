@@ -384,10 +384,14 @@ static UIImage *customCardCover(void) {
 
 static void togglePlayback(void);
 @interface SGMusicMiniControls : UIView <SGPlayerStateObserver>
+- (void)syncArtwork:(UIImage *)image;
 @end
 @implementation SGMusicMiniControls {
     UIButton *_play, *_skip;
     UILabel *_song, *_by;
+    UIImageView *_art;
+    __weak UIView *_masked;
+    CALayer *_clearMask;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
@@ -405,6 +409,13 @@ static void togglePlayback(void);
         btn.tintColor = UIColor.whiteColor;
         [self addSubview:btn];
     }
+    _art = [UIImageView new];
+    _art.contentMode = UIViewContentModeScaleAspectFill;
+    _art.clipsToBounds = YES;
+    _art.layer.cornerCurve = kCACornerCurveContinuous;
+    _art.backgroundColor = [UIColor colorWithWhite:1 alpha:.12];
+    _clearMask = [CALayer layer];
+    [self addSubview:_art];
     _song = [UILabel new];
     _by = [UILabel new];
     _song.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
@@ -416,7 +427,25 @@ static void togglePlayback(void);
     [self playerStateDidChange:SGPlayerState()];
     return self;
 }
+- (void)syncArtwork:(UIImage *)image {
+    UIView *source = sg_cardArtwork;
+    BOOL usable = source && image && source != self && ![self isDescendantOfView:source] &&
+        ![source isDescendantOfView:self] && (!source.layer.mask || source.layer.mask == _clearMask);
+    if (_masked && (_masked != source || !usable)) {
+        if (_masked.layer.mask == _clearMask) _masked.layer.mask = nil;
+        _masked = nil;
+    }
+    _art.hidden = !usable;
+    if (!usable) return;
+    if (_art.image != image) _art.image = image;
+    if (source.layer.mask != _clearMask) source.layer.mask = _clearMask;
+    _masked = source;
+}
+- (void)dealloc {
+    if (_masked.layer.mask == _clearMask) _masked.layer.mask = nil;
+}
 - (void)playerStateDidChange:(SPTPlayerState *)state {
+    [self syncArtwork:SGRNowPlayingTransitionArtwork()];
     _song.text = state.track.trackTitle;
     _by.text = state.track.artistName;
     _play.accessibilityLabel = SGModText(state.isPaused ? @"Play":@"Pause");
@@ -430,6 +459,8 @@ static void togglePlayback(void);
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w=self.bounds.size.width, y=CGRectGetMidY(self.bounds);
+    _art.frame = CGRectMake(15,y-SGRMiniCoverSide/2,SGRMiniCoverSide,SGRMiniCoverSide);
+    _art.layer.cornerRadius = SGRMiniArtworkRadius(SGRMiniCoverSide,SGFlag(SGRKeyNowPlayingRoundedArtwork,YES));
     _play.frame=CGRectMake(w-98,y-22,44,44);
     _skip.frame=CGRectMake(w-54,y-22,44,44);
     _song.frame=CGRectMake(54,y-15,MAX(0,w-156),16);
@@ -441,6 +472,7 @@ static void togglePlayback(void);
 }
 @end
 
+static __weak SGMusicMiniControls *musicControls;
 static void installMusicMini(UIView *card) {
     static char key;
     if (!SGMusicDock() || card.bounds.size.width<250 || !sg_cardArtwork || ![sg_cardArtwork isDescendantOfView:card]) return;
@@ -450,6 +482,8 @@ static void installMusicMini(UIView *card) {
         objc_setAssociatedObject(card,&key,buttons,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [card addSubview:buttons];
     }
+    musicControls = buttons;
+    [buttons syncArtwork:SGRNowPlayingTransitionArtwork()];
     CGRect frame = visibleCard(card.bounds);
     if (!CGRectEqualToRect(buttons.frame,frame)) buttons.frame=frame;
     SGForEachView(card, ^(UIView *v) {
@@ -663,15 +697,15 @@ static void togglePlayback(void);
     // Keep the compact artwork centred in its leading inset. On narrow
     // phones trade the outside margin for the title, not for the play target.
     CGFloat dockedSide = SGRMiniCoverSide;
-    CGFloat side = dockedSide + (sg_cardCoverSide - dockedSide) * expandT;
+    CGFloat side = SGMusicDock() ? SGRMiniCoverSide : dockedSide + (sg_cardCoverSide - dockedSide) * expandT;
     CGFloat dockedCoverY = (bounds.size.height - side) / 2;
     CGFloat targetCoverY = sg_cardCoverY >= 0 ? sg_cardCoverY : dockedCoverY;
-    CGFloat coverY = dockedCoverY + (targetCoverY - dockedCoverY) * expandT;
+    CGFloat coverY = SGMusicDock() ? dockedCoverY : dockedCoverY + (targetCoverY - dockedCoverY) * expandT;
     _open.frame = bounds;
     _progressBar.frame = bounds;
     _progressBar.layer.cornerRadius = MIN(kCardRadius, bounds.size.height / 2);
     CGFloat dockedCoverX = SGMusicDock() ? 15 : MIN(15, MAX(9, (sg_pillRefWidth - 160) * 0.25));
-    CGFloat coverX = dockedCoverX + (sg_cardCoverX - dockedCoverX) * expandT;
+    CGFloat coverX = SGMusicDock() ? 15 : dockedCoverX + (sg_cardCoverX - dockedCoverX) * expandT;
     _cover.frame = CGRectMake(coverX, coverY, side, side);
     _cover.layer.cornerRadius = SGRMiniArtworkRadius(side, rounded);
     _cover.layer.cornerCurve = kCACornerCurveContinuous;
@@ -1008,7 +1042,9 @@ static void refreshMiniContent(void) {
         if ([edit[@"title"] isKindOfClass:NSString.class] && ((NSString *)edit[@"title"]).length) title = edit[@"title"];
         if ([edit[@"artist"] isKindOfClass:NSString.class] && ((NSString *)edit[@"artist"]).length) artist = edit[@"artist"];
     }
-    [mini showTitle:title artist:artist cover:SGRNowPlayingTransitionArtwork() paused:state.isPaused];
+    UIImage *image = SGRNowPlayingTransitionArtwork();
+    if (SGMusicDock()) [musicControls syncArtwork:image];
+    [mini showTitle:title artist:artist cover:image paused:state.isPaused];
 }
 
 static void togglePlayback(void) {

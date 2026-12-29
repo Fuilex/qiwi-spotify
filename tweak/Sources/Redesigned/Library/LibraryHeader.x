@@ -105,7 +105,7 @@ static UILabel *titleIn(UIView *header) {
 static void layoutTitle(UIView *header, UIView *spotifyTitle, CGFloat leading, CGFloat trailing, CGFloat middle) {
     UILabel *title = titleIn(header);
     NSString *text = textIn(spotifyTitle);
-    if (SGMusicLibrary() && [text isEqual:@"Your Library"]) text = SGModText(@"Library");
+    if ((SGMusicLibrary() || SGMusicDock()) && ([text.lowercaseString isEqual:@"your library"] || [text.lowercaseString isEqual:@"моя медиатека"])) text = SGModText(@"Library");
     if (text.length && ![title.text isEqualToString:text]) {
         title.text = text;
         title.accessibilityLabel = text;

@@ -1,3 +1,4 @@
+#import "Redesigned/Kit/SGRKit.h"
 #import "SGMusicLook.h"
 #import "Core/SGCore.h"
 #import "Shared/Navigation/Links.h"
@@ -135,6 +136,7 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
     for (NSInteger i=0;i<2;i++) {
         _tiles[i].frame = CGRectMake(20+i*(side+14),0,side,side+44);
         _covers[i].frame = CGRectMake(0,0,side,side);
+        _covers[i].layer.cornerRadius = _covers[i].tag ? side/2 : 10;
         _titles[i].frame = CGRectMake(0,side+5,side,18);
         _artists[i].frame = CGRectMake(0,side+23,side,18);
     }
@@ -148,8 +150,11 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
         if (button.hidden) { _covers[i].image = nil; continue; }
         SGMusicEntry *entry = items[index];
         _titles[i].text = entry.title;
-        _artists[i].text = entry.detail;
+        NSArray *details = [entry.detail componentsSeparatedByString:@" · "];
+        _artists[i].text = details.count > 1 ? details.lastObject : entry.detail;
         _covers[i].image = entry.image ?: [UIImage systemImageNamed:@"music.note"];
+        _covers[i].tag = entry.kind==1 ? 1 : 0;
+        [self setNeedsLayout];
         _covers[i].contentMode = entry.image ? UIViewContentModeScaleAspectFill : UIViewContentModeCenter;
         button.accessibilityLabel = [NSString stringWithFormat:@"%@, %@",entry.title,entry.detail];
         button.tag = index;
@@ -194,6 +199,7 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
     _table = [[UITableView alloc] initWithFrame:self.bounds style:UITableViewStylePlain];
     _table.backgroundColor = UIColor.blackColor;
     _table.estimatedRowHeight = 0;
+    _table.showsVerticalScrollIndicator = NO;
     _table.separatorColor = [UIColor colorWithWhite:1 alpha:.16];
     _table.separatorInset = UIEdgeInsetsMake(0,60,0,20);
     _table.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
@@ -240,8 +246,20 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
         for (UIView *icon in _icons) [icon removeFromSuperview];
         [_icons removeAllObjects];
         for (UIView *action in self.actions) {
-            UIView *icon = [action snapshotViewAfterScreenUpdates:NO] ?: [UIView new];
+            NSString *key = action.accessibilityIdentifier.lowercaseString;
+            NSString *symbol = [key containsString:@"search"] ? @"magnifyingglass" :
+                               [key containsString:@"plus"] ? @"plus" :
+                               [key containsString:@"recents"] ? @"clock" : @"person.fill";
+            UIVisualEffectView *icon = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
             icon.tag = (NSInteger)action.hash;
+            icon.bounds = CGRectMake(0,0,40,40);
+            SGShapeGlass(icon,20,YES);
+            UIImageView *glyph = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol
+                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium]]];
+            glyph.tintColor = UIColor.whiteColor;
+            glyph.contentMode = UIViewContentModeCenter;
+            glyph.frame = icon.bounds;
+            [icon.contentView addSubview:glyph];
             icon.isAccessibilityElement = YES;
             icon.accessibilityLabel = action.accessibilityLabel;
             icon.accessibilityTraits = UIAccessibilityTraitButton;
@@ -252,14 +270,8 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
     for (NSInteger i=0;i<(NSInteger)_icons.count;i++) {
         UIView *icon = _icons[i];
         icon.hidden = !root;
-        icon.bounds = self.actions[i].bounds;
-        icon.center = CGPointMake(width-35-46*(_icons.count-i-1),30);
-        right = MIN(right,CGRectGetMinX(icon.frame)-5);
-    }
-    if (!root) right = width-20;
-    if (root) for (UIView *action in self.actions) {
-        CGRect f = [action convertRect:action.bounds toView:self];
-        if (f.origin.x > width*.34) right = MIN(right,f.origin.x-6);
+        icon.center = CGPointMake(width-40-48*(_icons.count-i-1),30);
+        if (root) right = MIN(right,CGRectGetMinX(icon.frame)-8);
     }
     CGFloat left = root ? 20 : 56;
     _headingLabel.frame = CGRectMake(left,4,MAX(90,right-left),50);
@@ -409,14 +421,15 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
         [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"music"];
     cell.backgroundColor = UIColor.blackColor;
     cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.separatorInset = UIEdgeInsetsMake(0, _section < 0 && path.row >= 5 ? table.bounds.size.width : 60, 0, 20);
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     UIListContentConfiguration *c = [UIListContentConfiguration subtitleCellConfiguration];
     c.textProperties.color = UIColor.whiteColor;
-    c.textProperties.font = [UIFont systemFontOfSize:20];
+    c.textProperties.font = [UIFont systemFontOfSize:19 weight:UIFontWeightRegular];
     c.textProperties.numberOfLines = 1;
     c.secondaryTextProperties.numberOfLines = 1;
     c.secondaryTextProperties.color = [UIColor colorWithWhite:1 alpha:.58];
-    c.imageProperties.tintColor = UIColor.whiteColor;
+    c.imageProperties.tintColor = [UIColor colorWithWhite:1 alpha:.94];
     c.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0,20,0,12);
     NSInteger i = path.row-(_section<0 ? 6 : 0);
     if (i == -1) {
@@ -436,7 +449,7 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
         c.image = entry.image ?: [UIImage systemImageNamed:@"music.note"];
         c.imageProperties.maximumSize = CGSizeMake(58,58);
         c.imageProperties.reservedLayoutSize = CGSizeMake(58,58);
-        c.imageProperties.cornerRadius = entry.kind==1 ? 29 : 7;
+        c.imageProperties.cornerRadius = entry.kind==1 ? 29 : 9;
         c.imageProperties.tintColor = nil;
     } else {
         c.text = SGModText(@"Open Spotify library");
@@ -513,7 +526,7 @@ void SGMusicWatchLibrary(UIView *page, UIView *header, UILabel *title, NSArray<U
         [page addSubview:library];
     }
     library.stockHeader = header;
-    library.heading = title.text.length ? title.text : SGModText(@"Library");
+    library.heading = SGModText(@"Library");
     if (![library.actions isEqualToArray:actions]) {
         library.actions = actions;
         [library setNeedsLayout];
