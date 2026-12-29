@@ -1,4 +1,5 @@
 #import "SGMusicLook.h"
+#import "SGRTokens.h"
 #import "Core/SGCore.h"
 
 static BOOL theme, libraryStyle, dock;
@@ -15,7 +16,9 @@ void SGMusicAvatar(UIView *photo) {
     if (!parent || CGRectIsEmpty(photo.bounds)) return;
     UIVisualEffectView *disc = objc_getAssociatedObject(photo,&glassKey);
     if (!disc) {
-        disc = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+        disc = [[UIVisualEffectView alloc] initWithEffect:SGRReduceTransparency() ? nil : SGGlassEffect()];
+        disc.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        if (SGRReduceTransparency()) disc.backgroundColor = SGRSolidGlassFill();
         disc.userInteractionEnabled = NO;
         disc.accessibilityElementsHidden = YES;
         objc_setAssociatedObject(photo,&glassKey,disc,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -38,6 +41,9 @@ static UIFont *systemFace(UIFont *font) {
     UIFontWeight weight = [name containsString:@"black"] || [name containsString:@"heavy"] ? UIFontWeightHeavy :
         [name containsString:@"semibold"] ? UIFontWeightSemibold : [name containsString:@"bold"] ? UIFontWeightBold :
         [name containsString:@"medium"] ? UIFontWeightMedium : UIFontWeightRegular;
+    if (font.fontDescriptor.fontAttributes[UIFontDescriptorFeatureSettingsAttribute]) {
+        return [UIFont monospacedDigitSystemFontOfSize:font.pointSize weight:weight];
+    }
     return [UIFont systemFontOfSize:font.pointSize weight:weight];
 }
 %hook UILabel

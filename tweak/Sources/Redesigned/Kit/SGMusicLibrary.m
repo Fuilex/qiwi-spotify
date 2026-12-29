@@ -7,17 +7,25 @@
 #import <objc/runtime.h>
 
 // Observe only the primary list. Nested shelves scroll independently.
+// Attached to the list itself so deallocation always removes KVO while the list is still valid.
 @interface SGMusicScrollObserver : NSObject
-@property(nonatomic,weak) UIScrollView *list;
+@property(nonatomic,assign) UIScrollView *list;
 @property(nonatomic,copy) void (^update)(UIScrollView *);
+- (void)detach;
 @end
 @implementation SGMusicScrollObserver
+- (void)detach {
+    UIScrollView *list = _list;
+    _list = nil;
+    if (list) [list removeObserver:self forKeyPath:@"contentOffset" context:(__bridge void *)self];
+}
 - (void)dealloc {
-    [_list removeObserver:self forKeyPath:@"contentOffset" context:(__bridge void *)self];
+    [self detach];
 }
 - (void)observeValueForKeyPath:(NSString *)key ofObject:(id)obj change:(NSDictionary *)change context:(void *)context {
-    if (context == (__bridge void *)self) self.update(obj);
-    else [super observeValueForKeyPath:key ofObject:obj change:change context:context];
+    if (context == (__bridge void *)self) {
+        if (self.update) self.update(obj);
+    } else [super observeValueForKeyPath:key ofObject:obj change:change context:context];
 }
 @end
 
@@ -31,18 +39,24 @@ static UICollectionView *primaryList(UIView *page,UIView *header) {
     return best;
 }
 void SGMusicWatchScroll(UIView *page,UIView *header,void (^update)(UIScrollView *)) {
-    static char key;
-    SGMusicScrollObserver *observer = objc_getAssociatedObject(page,&key);
-    UIScrollView *list = observer.list;
-    if (!list || ![list isDescendantOfView:page] || list.hidden) {
-        list = primaryList(page,header);
-        if (!list) return;
+    static char listKey, pageKey;
+    UICollectionView *list = primaryList(page, header);
+    if (!list) return;
+    UIScrollView *prev = objc_getAssociatedObject(page, &pageKey);
+    if (prev && prev != list) {
+        SGMusicScrollObserver *old = objc_getAssociatedObject(prev, &listKey);
+        [old detach];
+        objc_setAssociatedObject(prev, &listKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    SGMusicScrollObserver *observer = objc_getAssociatedObject(list, &listKey);
+    if (!observer) {
         observer = [SGMusicScrollObserver new];
         observer.list = list;
-        objc_setAssociatedObject(page,&key,observer,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         observer.update = update;
+        objc_setAssociatedObject(list, &listKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [list addObserver:observer forKeyPath:@"contentOffset" options:0 context:(__bridge void *)observer];
     }
+    objc_setAssociatedObject(page, &pageKey, list, OBJC_ASSOCIATION_ASSIGN);
     observer.update = update;
     update(list);
 }
@@ -80,12 +94,20 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
     [labels removeObjectAtIndex:0];
     entry.detail = [labels componentsJoinedByString:@" · "];
     entry.image = image;
-    NSString *type = [entry.detail.lowercaseString componentsSeparatedByString:@"·"].firstObject;
+    NSCharacterSet *seps = [NSCharacterSet characterSetWithCharactersInString:@"·•"];
+    NSString *type = [[entry.detail.lowercaseString componentsSeparatedByCharactersInSet:seps].firstObject
+        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     entry.kind = -1;
     NSArray *terms = @[@[@"playlist",@"плейлист"],@[@"artist",@"исполнитель",@"артист"],
                        @[@"album",@"альбом",@"ep",@"single",@"сингл"]];
-    for (NSInteger i=0;i<3;i++) for (NSString *term in terms[i])
-        if ([type containsString:term]) entry.kind = i;
+    for (NSInteger i=0;i<3 && entry.kind<0;i++) {
+        for (NSString *term in terms[i]) {
+            if ([type isEqualToString:term] || (term.length > 2 && [type containsString:term])) {
+                entry.kind = i;
+                break;
+            }
+        }
+    }
     return entry;
 }
 
@@ -250,7 +272,9 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index) {
             NSString *symbol = [key containsString:@"search"] ? @"magnifyingglass" :
                                [key containsString:@"plus"] ? @"plus" :
                                [key containsString:@"recents"] ? @"clock" : @"person.fill";
-            UIVisualEffectView *icon = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+            UIVisualEffectView *icon = [[UIVisualEffectView alloc] initWithEffect:SGRReduceTransparency() ? nil : SGGlassEffect()];
+            icon.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+            if (SGRReduceTransparency()) icon.backgroundColor = SGRSolidGlassFill();
             icon.tag = (NSInteger)action.hash;
             icon.bounds = CGRectMake(0,0,40,40);
             SGShapeGlass(icon,20,YES);

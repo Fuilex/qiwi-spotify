@@ -311,9 +311,8 @@ static BOOL setText(UILabel *label, NSString *text) {
         _length.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
         _length.textColor = [UIColor colorWithWhite:1 alpha:.60];
         for (UIView *v in @[_shuffle,_trailing]) {
-            v.backgroundColor = [UIColor colorWithWhite:1 alpha:.09];
-            v.layer.cornerRadius = 24;
-            v.clipsToBounds = YES;
+            v.backgroundColor = UIColor.clearColor;
+            v.clipsToBounds = NO;
         }
     }
     CGFloat y = round(self.bounds.size.height - SGRHeaderInfoBottom - [self contentHeightForWidth:width] - [self cardBlockForWidth:width]);
@@ -355,7 +354,8 @@ static BOOL setText(UILabel *label, NSString *text) {
         CGFloat limit = MAX(0, size.width - groupWidth);
         if (_albumControls.contentOffset.x > limit) _albumControls.contentOffset = CGPointMake(limit, 0);
     } else {
-        CGFloat playWidth = musicAlbum ? MIN(156, text - 2*side - 2*kRowSpacing) : MAX(kPlayWidth, [_play sgr_width]);
+        CGFloat avail = MAX(0, text - 2*side - 2*kRowSpacing);
+        CGFloat playWidth = musicAlbum ? MIN(MAX(156, [_play sgr_width]), avail) : MAX(kPlayWidth, [_play sgr_width]);
         CGRect play = CGRectMake(round((width - playWidth) / 2), y, playWidth, side);
         _play.frame = play;
         _shuffle.frame = CGRectMake(CGRectGetMinX(play) - kRowSpacing - side, y, side, side);

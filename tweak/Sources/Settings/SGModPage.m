@@ -681,6 +681,9 @@ static void showProgress(UITableViewCell *cell, SGModRow *row, BOOL animated) {
         cell.userInteractionEnabled = NO;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.alpha = 0.4;
+    } else {
+        cell.userInteractionEnabled = YES;
+        cell.alpha = 1.0;
     }
     return cell;
 }

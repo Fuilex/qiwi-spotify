@@ -103,6 +103,7 @@ void SGRPlayerLyricsChanged(void);
 #define SGRKeyHidePlayerVolumeThumb @"spotifyglass.redesign.player.hideVolumeThumb"
 BOOL SGRPlayerVolumeOn(void);
 BOOL SGRPlayerPlaceVolume(UIView *stack, UIView *controls, UIView *row, CGFloat margin);
+void SGRPlayerRefreshFooterLayout(void);
 // PlayerLyrics.x: whether the lyrics fade holds the given bottom-stack view; while it does,
 // the lyrics own that view's alpha and the player's own layout passes leave it be.
 BOOL SGRLyricsFadedView(UIView *view);

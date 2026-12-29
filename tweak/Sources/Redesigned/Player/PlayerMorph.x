@@ -95,24 +95,25 @@ static const SGRMorphConfig kMorphConfig = {
     // and live SGRArtworkField before the spring settling tail ends (zero handoff blink).
     .dimMaxAlpha = 0.40,
     .dimPullMinAlpha = 0.08,
-    .fieldMinAlpha = 0.0,
-    .fieldRiseStart = 0.39,
-    .fieldRiseEnd = 0.93,
-    .bgPlaneStart = 0.52,
-    .bgPlaneEnd = 0.96,
+    .fieldMinAlpha = 0.16,
+    .fieldRiseStart = 0.12,
+    .fieldRiseEnd = 0.72,
+    .bgPlaneStart = 0.30,
+    .bgPlaneEnd = 0.82,
     .rimMaxAlpha = 0.10,
     .rimFadeStart = 0.30,
     .rimFadeEnd = 0.82,
 
-    // Let the mini title ride the top edge until the artwork clears it.
-    .miniFadeStart = 0.19,
-    .miniFadeEnd = 0.62,
-    .headerRevealStart = 0.64,
-    .headerRevealEnd = 0.91,
-    .controlsRevealStart = 0.39,
-    .controlsRevealEnd = 0.90,
+    // Clear the mini-player labels before the expanding cover reaches them,
+    // and reveal controls alongside the sheet to avoid an empty grey shell.
+    .miniFadeStart = 0.04,
+    .miniFadeEnd = 0.25,
+    .headerRevealStart = 0.36,
+    .headerRevealEnd = 0.74,
+    .controlsRevealStart = 0.16,
+    .controlsRevealEnd = 0.70,
     .controlsStaggerSpan = 0.052,
-    .controlsMaxLiftY = 16.0,
+    .controlsMaxLiftY = 14.0,
     .artworkShadowStart = 0.30,
     .artworkShadowEnd = 0.91,
     .screenRadiusFallback = 55.0,
@@ -562,28 +563,41 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     if (!bottomStack) return;
 
     NSMutableArray<SGRSavedViewProp *> *list = [NSMutableArray array];
-    NSArray<UIView *> *children = [bottomStack isKindOfClass:UIStackView.class]
-        ? ((UIStackView *)bottomStack).arrangedSubviews
-        : bottomStack.subviews;
+    NSMutableArray<UIView *> *children = [NSMutableArray array];
+    if ([bottomStack isKindOfClass:UIStackView.class]) {
+        [children addObjectsFromArray:((UIStackView *)bottomStack).arrangedSubviews];
+        for (UIView *sub in bottomStack.subviews) {
+            if (![children containsObject:sub]) [children addObject:sub];
+        }
+    } else {
+        [children addObjectsFromArray:bottomStack.subviews];
+    }
 
     // Filter to visible, non-lyrics-owned children so we never alter hidden or lyrics-managed views.
     NSMutableArray<UIView *> *eligible = [NSMutableArray array];
     for (UIView *sub in children) {
-        if (sub.hidden || sub.alpha <= 0.01 || SGRLyricsFadedView(sub)) continue;
+        BOOL isVolume = [NSStringFromClass(sub.class) isEqualToString:@"SGRVolumeRow"];
+        if (SGRLyricsFadedView(sub)) continue;
+        if (isVolume && SGRPlayerVolumeOn() && !sub.hidden) {
+            [eligible addObject:sub];
+            continue;
+        }
+        if (sub.hidden || sub.alpha <= 0.01) continue;
         [eligible addObject:sub];
     }
 
-    if (eligible.count >= 2 && eligible.count <= 8) {
-        // Sort top-to-bottom so Track Info -> Timeline -> Playback Controls -> Footer rise coherently.
+    if (eligible.count >= 2 && eligible.count <= 10) {
+        // Sort top-to-bottom so Track Info -> Timeline -> Playback Controls -> Volume -> Footer rise coherently.
         [eligible sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
             return [@(a.frame.origin.y) compare:@(b.frame.origin.y)];
         }];
         NSUInteger count = eligible.count;
         for (NSUInteger i = 0; i < count; i++) {
             UIView *v = eligible[i];
+            BOOL isVolume = [NSStringFromClass(v.class) isEqualToString:@"SGRVolumeRow"];
             SGRSavedViewProp *prop = [SGRSavedViewProp new];
             prop.view = v;
-            prop.alpha = v.alpha;
+            prop.alpha = isVolume ? 1.0 : v.alpha;
             prop.transform = v.transform;
             prop.staggerOffset = count > 1 ? ((CGFloat)i / (CGFloat)(count - 1)) * kMorphConfig.controlsStaggerSpan : 0.0;
             [list addObject:prop];
@@ -979,7 +993,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     CGFloat miniAlpha = 1.0 - smoothstep(kMorphConfig.miniFadeStart, kMorphConfig.miniFadeEnd, p);
     // A release can start much closer to the dock. Give the artwork room
     // before showing the compact labels on top of it.
-    if (_useCustomMorphOrigin) miniAlpha = 1.0 - smoothstep(0.18, 0.55, p);
+    if (_useCustomMorphOrigin) miniAlpha = 1.0 - smoothstep(0.06, 0.30, p);
     CGFloat headerAlpha = smoothstep(kMorphConfig.headerRevealStart, kMorphConfig.headerRevealEnd, p);
 
     _currentSheetRect = sheet;
@@ -1035,7 +1049,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
                                     p);
             v.alpha = prop.alpha * gT;
             // Allow the lower controls to finish moving after becoming opaque.
-            CGFloat lift = smoothstep(0.54 + prop.staggerOffset, 1.0, p);
+            CGFloat lift = smoothstep(0.28 + prop.staggerOffset, 0.92, p);
             CGFloat liftY = kMorphConfig.controlsMaxLiftY * (1.0 - lift);
             v.transform = CGAffineTransformTranslate(prop.transform, 0.0, liftY);
         }
@@ -1172,6 +1186,11 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
         dispatch_async(dispatch_get_main_queue(), ^{
             SGRPlayerHeaderRefreshGlass(YES);
             SGRPlayerMixPillRefreshGlass();
+            SGRPlayerRefreshFooterLayout();
+        });
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SGRPlayerRefreshFooterLayout();
         });
     }
 }

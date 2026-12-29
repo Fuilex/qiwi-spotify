@@ -24,7 +24,9 @@ static void event(NSString *kind, NSString *evidence) {
     BOOL _known, _paused, _playing;
     double _position, _duration, _at, _speed;
 }
-- (void)playerStateDidChange:(SPTPlayerState *)state {}
+- (void)playerStateDidChange:(SPTPlayerState *)state {
+    [self playerStateDidReport:state];
+}
 - (void)playerStateDidReport:(SPTPlayerState *)state {
     NSString *track = SGURIString(state.track.URI) ?: @"-";
     double now = NSProcessInfo.processInfo.systemUptime;

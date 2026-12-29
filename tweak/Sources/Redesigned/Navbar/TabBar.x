@@ -209,10 +209,14 @@ static NSString *appleMusicSymbolForTab(NSString *title) {
     dispatch_once(&once, ^{
         symbols = @{
             @"home": @"house.fill",
+            @"главная": @"house.fill",
             @"listen now": @"house.fill",
             @"search": @"magnifyingglass",
+            @"поиск": @"magnifyingglass",
             @"your library": @"square.stack.fill",
             @"library": @"square.stack.fill",
+            @"create": @"plus.circle.fill",
+            @"создать": @"plus.circle.fill",
             @"browse": @"square.grid.2x2.fill",
             @"radio": @"dot.radiowaves.left.and.right",
         };
@@ -453,9 +457,7 @@ static void activateDockSource(UIView *source) {
             if (sg_stockBar) syncBar(sg_stockBar);
         } else {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.80 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                // Only roll back an unconfirmed tap. A confirmed controller
-                // remains authoritative until the next navigation event.
-                if (tapID != sg_dockTapID || sg_dockChoiceController) return;
+                if (tapID != sg_dockTapID) return;
                 clearDockChoice();
                 if (sg_stockBar) syncBar(sg_stockBar);
             });

@@ -683,13 +683,15 @@ static void showAudioPanel(void) {
     UIView *panel = SGSpeedPitchPanelMake();
     if (!panel) return;
     panel.translatesAutoresizingMaskIntoConstraints = NO;
+    panel.clipsToBounds = NO;
     [page.view addSubview:panel];
     UILayoutGuide *safe = page.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
         [panel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
         [panel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
         [panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:24],
-        [panel.heightAnchor constraintEqualToConstant:SGSpeedPitchPanelHeight()]
+        [panel.heightAnchor constraintGreaterThanOrEqualToConstant:MAX(280, SGSpeedPitchPanelHeight())],
+        [panel.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-16]
     ]];
     UISheetPresentationController *sheet = page.sheetPresentationController;
     sheet.prefersGrabberVisible = YES;

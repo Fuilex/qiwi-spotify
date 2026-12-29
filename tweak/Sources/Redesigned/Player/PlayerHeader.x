@@ -113,7 +113,15 @@ static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers
             }
             handle.center = CGPointMake(CGRectGetMidX(host.bounds),middle);
             SGForEachView(host, ^(UIView *v) {
-                if ([v isKindOfClass:UILabel.class] && ![v isDescendantOfView:handle]) v.alpha = 0;
+                if ([v isKindOfClass:UILabel.class] && ![v isDescendantOfView:handle]) {
+                    v.alpha = 0;
+                    for (UIView *p = v.superview; p && p != host; p = p.superview) {
+                        if ([p isKindOfClass:UIControl.class] && p != close && p != handle) {
+                            p.userInteractionEnabled = NO;
+                            break;
+                        }
+                    }
+                }
             });
             if (host.subviews.lastObject != handle) [host bringSubviewToFront:handle];
         }

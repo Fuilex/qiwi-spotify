@@ -116,7 +116,9 @@ static void skipGlyph(UIView *host, NSString *identifier, const void *findKey, N
     }
     static Class icon;
     if (!icon) icon = NSClassFromString(@"SPTEncoreIconView");
-    if (SGRMusicStyle() && host.bounds.size.width > 270 && button.superview) {
+    BOOL portraitMusic = SGRMusicStyle() && host.bounds.size.width > 270 && button.superview &&
+        (!host.window || host.window.bounds.size.height >= host.window.bounds.size.width);
+    if (portraitMusic) {
         // Keep the tap target centered on its glyph. Leave room for the
         // outer controls when Spotify supplies a compact layout.
         CGFloat fraction = [symbol isEqualToString:@"backward.fill"] ? .235 : .765;
@@ -128,6 +130,8 @@ static void skipGlyph(UIView *host, NSString *identifier, const void *findKey, N
             placement.tx += delta;
             button.transform = placement;
         }
+    } else if (SGRMusicStyle() && !CGAffineTransformIsIdentity(button.transform)) {
+        button.transform = CGAffineTransformIdentity;
     }
     SGRGlyphView *glyph = glyphFor(button, symbol, SGRMusicStyle() ? 30 : kSkipGlyphSize);
     SGForEachView(content, ^(UIView *view) {
@@ -590,12 +594,14 @@ static const CGFloat kSeekTrackHeight = 7;
 - (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     %orig;
     UISlider *slider = (UISlider *)self;
+    slider.minimumTrackTintColor = SGRMusicStyle() ? [UIColor colorWithWhite:1 alpha:.67] : UIColor.whiteColor;
     slider.thumbTintColor = UIColor.clearColor;
     [slider setNeedsLayout];
 }
 - (void)cancelTrackingWithEvent:(UIEvent *)event {
     %orig;
     UISlider *slider = (UISlider *)self;
+    slider.minimumTrackTintColor = SGRMusicStyle() ? [UIColor colorWithWhite:1 alpha:.67] : UIColor.whiteColor;
     slider.thumbTintColor = UIColor.clearColor;
     [slider setNeedsLayout];
 }

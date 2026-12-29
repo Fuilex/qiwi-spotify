@@ -295,8 +295,12 @@ static void applyHero(UIView *header, UIView *cover, CGFloat bottom) {
     hero.hidden = NO;
     if (SGMusicTheme()) {
         CGFloat width = header.bounds.size.width;
-        CGFloat side = MIN(round(width * .662), height - 24);
-        setFrame(hero, CGRectMake(round((width-side)/2), height-side-18, side, side));
+        CGFloat topInset = header.window ? header.window.safeAreaInsets.top + 48 : 96;
+        CGFloat avail = MAX(0, height - topInset - 18);
+        CGFloat side = MIN(round(width * .662), avail);
+        if (side < kMinCover) { hero.hidden = YES; return; }
+        CGFloat topY = MAX(topInset, height - side - 18);
+        setFrame(hero, CGRectMake(round((width-side)/2), topY, side, side));
         hero.layer.cornerRadius = 9;
         hero.layer.cornerCurve = kCACornerCurveContinuous;
         hero.layer.borderColor = [UIColor colorWithWhite:1 alpha:.12].CGColor;

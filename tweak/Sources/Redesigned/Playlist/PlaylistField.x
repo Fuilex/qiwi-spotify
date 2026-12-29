@@ -7,7 +7,79 @@ NSString *const SGRPlaylistListIdentifier = @"SPTFreeTierPlaylistTableView";
 // Above for the bounce at the top of the list, below for the one at the end of it.
 static const UIEdgeInsets kBleed = {600, 0, 600, 0};
 
-static char kFieldKey;
+static char kFieldKey, kTopFadeKey;
+
+@interface SGRPlaylistTopFade : UIView
+- (void)updateSafeTop:(CGFloat)safeTop;
+@end
+
+@implementation SGRPlaylistTopFade {
+    CAGradientLayer *_gradient;
+    CGFloat _safeTop;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.userInteractionEnabled = NO;
+    self.accessibilityElementsHidden = YES;
+    _gradient = [CAGradientLayer layer];
+    _gradient.startPoint = CGPointMake(0.5, 0.0);
+    _gradient.endPoint = CGPointMake(0.5, 1.0);
+    _gradient.colors = @[
+        (id)[UIColor colorWithWhite:0 alpha:0.95].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.78].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.0].CGColor,
+    ];
+    [self.layer addSublayer:_gradient];
+    return self;
+}
+
+- (void)updateSafeTop:(CGFloat)safeTop {
+    _safeTop = safeTop;
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat h = MAX(1.0, self.bounds.size.height);
+    CGFloat stop = MIN(0.85, MAX(0.15, _safeTop / h));
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _gradient.frame = self.bounds;
+    _gradient.locations = @[@0.0, @(stop), @1.0];
+    [CATransaction commit];
+}
+
+@end
+
+static void applyTopFade(UIView *page) {
+    if (!page || !page.window) return;
+    CGFloat safeTop = page.window.safeAreaInsets.top;
+    if (safeTop < 20) return;
+    __block UIView *list = nil;
+    SGForEachView(page, ^(UIView *v) {
+        if (!list && [NSStringFromClass(v.class) containsString:@"FTPTouchCancellingCollectionView"]) list = v;
+    });
+    UIView *parent = list.superview ?: page;
+    SGRPlaylistTopFade *fade = objc_getAssociatedObject(page, &kTopFadeKey);
+    if (!fade) {
+        fade = [[SGRPlaylistTopFade alloc] initWithFrame:CGRectZero];
+        objc_setAssociatedObject(page, &kTopFadeKey, fade, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (list && list.superview == parent) {
+        if (fade.superview != parent) [parent insertSubview:fade aboveSubview:list];
+        else {
+            NSUInteger listIdx = [parent.subviews indexOfObject:list];
+            NSUInteger fadeIdx = [parent.subviews indexOfObject:fade];
+            if (fadeIdx < listIdx) [parent insertSubview:fade aboveSubview:list];
+        }
+    } else if (fade.superview != page) {
+        [page addSubview:fade];
+    }
+    CGRect frame = CGRectMake(0, 0, parent.bounds.size.width, safeTop + 34);
+    if (!CGRectEqualToRect(fade.frame, frame)) fade.frame = frame;
+    [fade updateSafeTop:safeTop];
+}
 
 #pragma mark - the page's field
 
@@ -51,6 +123,7 @@ static SGRArtworkField *fieldIn(UIView *page) {
     if (field.superview != page) [page insertSubview:field atIndex:0];
     else if (page.subviews.firstObject != field) [page sendSubviewToBack:field];
     if (!CGRectEqualToRect(field.frame, page.bounds)) field.frame = page.bounds;
+    applyTopFade(page);
 }
 
 - (void)viewWillAppear:(BOOL)animated {

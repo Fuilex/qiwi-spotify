@@ -28,12 +28,21 @@ SPTPlayerState *SGPlayerState(void) {
 static NSString *keyOf(SPTPlayerState *state) {
     SPTPlayerOptions *options = [state respondsToSelector:@selector(options)] ? state.options : nil;
     BOOL shuffling = [options respondsToSelector:@selector(shufflingContext)] && options.shufflingContext;
+    BOOL repCtx = [options respondsToSelector:@selector(repeatingContext)] && options.repeatingContext;
+    BOOL repTrk = [options respondsToSelector:@selector(repeatingTrack)] && options.repeatingTrack;
     NSDictionary *metadata = [state.track.metadata isKindOfClass:NSDictionary.class] ? state.track.metadata : nil;
     NSString *canvas = [metadata[@"canvas.url"] isKindOfClass:NSString.class] ? metadata[@"canvas.url"] : @"";
     NSString *kind = [metadata[@"canvas.type"] isKindOfClass:NSString.class] ? metadata[@"canvas.type"] : @"";
-    return [NSString stringWithFormat:@"%@|%@|%d%d%d%d|%@|%@", SGURIString(state.track.URI), SGURIString(state.contextURI),
-            state.isPaused, state.isPlaying, [state respondsToSelector:@selector(isLoading)] && state.isLoading, shuffling,
-            canvas, kind];
+    NSArray *future = [state respondsToSelector:@selector(future)] ? state.future : nil;
+    NSMutableString *fKey = [NSMutableString stringWithFormat:@"%lu", (unsigned long)future.count];
+    for (NSUInteger i = 0; i < MIN((NSUInteger)3, future.count); i++) {
+        id item = future[i];
+        NSString *u = [item respondsToSelector:@selector(URI)] ? SGURIString([item URI]) : nil;
+        if (u.length) [fKey appendFormat:@",%@", u];
+    }
+    return [NSString stringWithFormat:@"%@|%@|%d%d%d%d%d%d|%@|%@|%@", SGURIString(state.track.URI), SGURIString(state.contextURI),
+            state.isPaused, state.isPlaying, [state respondsToSelector:@selector(isLoading)] && state.isLoading,
+            shuffling, repCtx, repTrk, canvas, kind, fKey];
 }
 
 static void publish(SPTPlayerState *state) {

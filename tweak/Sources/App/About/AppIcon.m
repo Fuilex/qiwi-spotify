@@ -185,6 +185,7 @@ static void installWebClipProfile(UIImage *icon, NSString *label, void (^onError
     }
     int yes = 1;
     setsockopt(serverFD, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    setsockopt(serverFD, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
@@ -218,11 +219,14 @@ static void installWebClipProfile(UIImage *icon, NSString *label, void (^onError
         for (int served = 0; served < 4; served++) {
             int clientFD = accept(serverFD, NULL, NULL);
             if (clientFD < 0) break;
+            int noSig = 1;
+            setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSig, sizeof(noSig));
             struct timeval ctv = {.tv_sec = 5, .tv_usec = 0};
             setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &ctv, sizeof(ctv));
             setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &ctv, sizeof(ctv));
             char req[1024];
             ssize_t r = recv(clientFD, req, sizeof(req) - 1, 0);
+            if (r <= 0) { close(clientFD); continue; }
             BOOL isHead = (r >= 4 && strncmp(req, "HEAD", 4) == 0);
             const uint8_t *hBytes = headerData.bytes;
             size_t hRem = headerData.length;

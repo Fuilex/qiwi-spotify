@@ -73,6 +73,10 @@ static const double kRetrySeconds = 2;
     }
     SGLosslessLowerQuality(_nextHas);
 
+    if (SGLosslessPlaying() && fabs(state.playbackSpeed - 1) > 0.001) {
+        SGLosslessStop(YES);
+        return;
+    }
     if (!_path || _busy || SGLosslessPlaying()) return;
     if (!state.isPlaying || state.isPaused || fabs(state.playbackSpeed - 1) > 0.001 || SGSingEnabled()) return;
     uint64_t epoch = SGPlayerSourceEpoch();

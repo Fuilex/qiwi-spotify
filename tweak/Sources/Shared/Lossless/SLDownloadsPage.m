@@ -257,6 +257,13 @@ static NSString *slSize(unsigned long long bytes) {
     return YES;
 }
 
+- (BOOL)textFieldShouldClear:(UITextField *)textField {
+    _searchResults = nil;
+    _searchStatus.text = nil;
+    [self.tableView reloadData];
+    return YES;
+}
+
 // The song that plays gets a green title, as in Spotify's own lists.
 - (void)playerStateDidChange:(SPTPlayerState *)state {
     NSString *uri = SGURIString(state.track.URI);
@@ -443,10 +450,10 @@ static NSString *slSize(unsigned long long bytes) {
         dispatch_async(dispatch_get_main_queue(), ^{
             SLDownloadsPage *strong = weak;
             if (!strong) return;
-            if (path && strong->_overwrite.on) {
-                SPTPlayerState *state = SGPlayerState();
-                NSString *uri = SGURIString(state.track.URI);
-                if (uri.length) SGLosslessStoreSetInfo(path.lastPathComponent, @{ @"uri": uri, @"title": title, @"artist": artist });
+            if (path) {
+                SGLosslessStoreSetInfo(path.lastPathComponent, @{ @"title": title ?: @"", @"artist": artist ?: @"" });
+                strong->_searchResults = nil;
+                strong->_search.text = nil;
             }
             strong->_searchStatus.text = path ? [NSString stringWithFormat:@"Downloaded %@", title] : (error ?: @"Download failed");
             [NSUserDefaults.standardUserDefaults setBool:YES forKey:SGKeyLossless];
@@ -471,11 +478,11 @@ static NSString *slSize(unsigned long long bytes) {
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
-    return _entries.count > 0;
+    return !_searchResults && _entries.count > 0;
 }
 
 - (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)style forRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (style != UITableViewCellEditingStyleDelete || indexPath.row >= (NSInteger)_entries.count) return;
+    if (_searchResults || style != UITableViewCellEditingStyleDelete || indexPath.row >= (NSInteger)_entries.count) return;
     [self remove:_entries[(NSUInteger)indexPath.row]];
 }
 

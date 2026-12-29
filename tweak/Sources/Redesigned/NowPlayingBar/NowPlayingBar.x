@@ -67,6 +67,11 @@ static CGFloat sg_cardPlayRightOffset = 28, sg_cardPlayCenterY = -1;
 static BOOL sg_lastWatchedPaused;
 static CFTimeInterval sg_lastPlayStateChangeAt;
 static CGFloat sg_cardRefWidth = 366, sg_pillRefWidth = 246;
+@class SGMusicMiniControls;
+static __weak SGMusicMiniControls *musicControls;
+static void installMusicMini(UIView *card);
+static UIImage *sg_cachedBarContentSnap;
+static NSString *sg_snapshotURI;
 
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) {
     UIVisualEffectView *glass = sg_cardGlass;
@@ -76,8 +81,14 @@ CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) {
 }
 
 CGRect SGRNowPlayingArtworkFrameIn(UIView *host) {
-    UIView *artwork = sg_cardArtwork;
     if (!host) return CGRectNull;
+    UIView *musicArt = nil;
+    if (SGMusicDock() && musicControls) {
+        musicArt = [(UIView *)musicControls valueForKey:@"art"];
+        if (musicArt.window && !musicArt.hidden && !CGRectIsEmpty(musicArt.bounds))
+            return [host convertRect:musicArt.bounds fromView:musicArt];
+    }
+    UIView *artwork = sg_cardArtwork;
     if (artwork.window && !CGRectIsEmpty(artwork.bounds))
         return [host convertRect:artwork.bounds fromView:artwork];
     // On cold presentation Spotify can detach the thumbnail before it
@@ -88,9 +99,6 @@ CGRect SGRNowPlayingArtworkFrameIn(UIView *host) {
     CGFloat y = sg_cardCoverY < 0 ? (card.size.height - side) / 2 : sg_cardCoverY;
     return CGRectMake(card.origin.x + sg_cardCoverX, card.origin.y + y, side, side);
 }
-
-static UIImage *sg_cachedBarContentSnap;
-static NSString *sg_snapshotURI;
 
 UIImage *SGRNowPlayingBarContentSnapshot(void) {
     NSString *uri = SGURIString(SGPlayerState().track.URI);
@@ -106,6 +114,7 @@ UIImage *SGRNowPlayingBarContentSnapshot(void) {
     if (cardRect.size.width < 40 || cardRect.size.height < 24) return sg_cachedBarContentSnap;
 
     UIView *artwork = sg_cardArtwork;
+    UIView *musicArt = (SGMusicDock() && musicControls) ? [(UIView *)musicControls valueForKey:@"art"] : nil;
     UIView *progress = sg_miniProgressView;
     __block UIImage *img = nil;
     [UIView performWithoutAnimation:^{
@@ -113,6 +122,7 @@ UIImage *SGRNowPlayingBarContentSnapshot(void) {
         CGFloat barAlpha = bar.alpha;
         BOOL glassHidden = glass.hidden;
         BOOL artHidden = artwork.hidden;
+        BOOL musicArtHidden = musicArt.hidden;
         BOOL progressHidden = progress.hidden;
         // The moving track is rendered live, never baked into the text snapshot.
         progress.hidden = YES;
@@ -121,6 +131,7 @@ UIImage *SGRNowPlayingBarContentSnapshot(void) {
         bar.alpha = 1.0;
         glass.hidden = YES;
         if (artwork) artwork.hidden = YES;
+        if (musicArt) musicArt.hidden = YES;
 
         UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
         fmt.opaque = NO;
@@ -134,6 +145,7 @@ UIImage *SGRNowPlayingBarContentSnapshot(void) {
         }];
 
         progress.hidden = progressHidden;
+        if (musicArt) musicArt.hidden = musicArtHidden;
         if (artwork) artwork.hidden = artHidden;
         glass.hidden = glassHidden;
         bar.alpha = barAlpha;
@@ -382,8 +394,36 @@ static UIImage *customCardCover(void) {
     return path.length ? [UIImage imageWithContentsOfFile:path] : nil;
 }
 
+static void resolveTrackText(SPTPlayerTrack *track, NSString **titleOut, NSString **artistOut) {
+    NSString *title = track.trackTitle;
+    NSString *artist = track.artistName;
+    if (track) {
+        NSDictionary *metadata = [track.metadata isKindOfClass:NSDictionary.class] ? track.metadata : nil;
+        if (metadata) {
+            // Collect ALL credited artists (artist_name, artist_name:1, artist_name:2, ...) so multi-artist
+            // tracks match identically across expanded and minimized states.
+            NSMutableArray<NSString *> *artists = [NSMutableArray array];
+            NSString *first = [metadata[@"artist_name"] isKindOfClass:NSString.class] ? metadata[@"artist_name"] : nil;
+            if (first.length) [artists addObject:first];
+            for (NSUInteger i = 1; i < 16; i++) {
+                id next = metadata[[NSString stringWithFormat:@"artist_name:%lu", (unsigned long)i]];
+                if (![next isKindOfClass:NSString.class] || !((NSString *)next).length) break;
+                if (![artists containsObject:next]) [artists addObject:next];
+            }
+            if (artists.count) artist = [artists componentsJoinedByString:@", "];
+        }
+        NSString *albumURI = [metadata[@"album_uri"] isKindOfClass:NSString.class] ? metadata[@"album_uri"] : nil;
+        NSDictionary *edit = SGTrackEditFor(SGURIString(track.URI), albumURI);
+        if ([edit[@"title"] isKindOfClass:NSString.class] && ((NSString *)edit[@"title"]).length) title = edit[@"title"];
+        if ([edit[@"artist"] isKindOfClass:NSString.class] && ((NSString *)edit[@"artist"]).length) artist = edit[@"artist"];
+    }
+    if (titleOut) *titleOut = title;
+    if (artistOut) *artistOut = artist;
+}
+
 static void togglePlayback(void);
 @interface SGMusicMiniControls : UIView <SGPlayerStateObserver>
+@property (nonatomic, readonly) UIImageView *art;
 - (void)syncArtwork:(UIImage *)image;
 @end
 @implementation SGMusicMiniControls {
@@ -393,6 +433,7 @@ static void togglePlayback(void);
     __weak UIView *_masked;
     CALayer *_clearMask;
 }
+@synthesize art = _art;
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
     _play = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -420,6 +461,8 @@ static void togglePlayback(void);
     _by = [UILabel new];
     _song.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
     _by.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
+    _song.lineBreakMode = NSLineBreakByTruncatingTail;
+    _by.lineBreakMode = NSLineBreakByTruncatingTail;
     _song.textColor = UIColor.whiteColor;
     _by.textColor = [UIColor colorWithWhite:1 alpha:.86];
     [self addSubview:_song]; [self addSubview:_by];
@@ -446,14 +489,22 @@ static void togglePlayback(void);
 }
 - (void)playerStateDidChange:(SPTPlayerState *)state {
     [self syncArtwork:SGRNowPlayingTransitionArtwork()];
-    _song.text = state.track.trackTitle;
-    _by.text = state.track.artistName;
+    NSString *title = nil, *artist = nil;
+    resolveTrackText(state.track, &title, &artist);
+    BOOL textChanged = ![_song.text isEqualToString:(title ?: @"")] || ![_by.text isEqualToString:(artist ?: @"")];
+    _song.text = title;
+    _by.text = artist;
     _play.accessibilityLabel = SGModText(state.isPaused ? @"Play":@"Pause");
     UIImage *icon = miniPlaybackIcon(state.isPaused);
-    if (_play.currentImage!=icon) {
+    BOOL iconChanged = (_play.currentImage != icon);
+    if (iconChanged) {
         [UIView transitionWithView:_play duration:SGRReduceMotion()?0:.15
             options:UIViewAnimationOptionTransitionCrossDissolve|UIViewAnimationOptionAllowUserInteraction
             animations:^{ [self->_play setImage:icon forState:UIControlStateNormal]; } completion:nil];
+    }
+    if (textChanged || iconChanged) sg_cachedBarContentSnap = nil;
+    if (sg_cardContent && SGIsInside(sg_cardContent, sgr_nowPlayingRoot)) {
+        installMusicMini(sg_cardContent);
     }
 }
 - (void)layoutSubviews {
@@ -472,7 +523,20 @@ static void togglePlayback(void);
 }
 @end
 
-static __weak SGMusicMiniControls *musicControls;
+static char kMusicHideMaskKey;
+static void hideNativeMiniView(UIView *v) {
+    if (!v) return;
+    if (v.alpha != 0) v.alpha = 0;
+    CALayer *mask = objc_getAssociatedObject(v, &kMusicHideMaskKey);
+    if (!mask) {
+        mask = [CALayer layer];
+        objc_setAssociatedObject(v, &kMusicHideMaskKey, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!v.layer.mask || v.layer.mask == mask) {
+        if (v.layer.mask != mask) v.layer.mask = mask;
+    }
+}
+
 static void installMusicMini(UIView *card) {
     static char key;
     if (!SGMusicDock() || card.bounds.size.width<250 || !sg_cardArtwork || ![sg_cardArtwork isDescendantOfView:card]) return;
@@ -487,11 +551,17 @@ static void installMusicMini(UIView *card) {
     CGRect frame = visibleCard(card.bounds);
     if (!CGRectEqualToRect(buttons.frame,frame)) buttons.frame=frame;
     SGForEachView(card, ^(UIView *v) {
-        if (v == card || v == buttons || [v isDescendantOfView:buttons] || v == sg_cardArtwork ||
-            [v isDescendantOfView:sg_cardArtwork] || [sg_cardArtwork isDescendantOfView:v]) return;
-        if ([v isKindOfClass:UILabel.class] || ([v isKindOfClass:UIControl.class] && v.bounds.size.width<120) ||
-            ([v isKindOfClass:UIImageView.class] && v.bounds.size.width<=40 && CGRectGetMidX(SGFrameIn(v,card))>card.bounds.size.width*.55))
-            v.alpha = 0;
+        if (v == card || v == buttons || [v isDescendantOfView:buttons] || [buttons isDescendantOfView:v] ||
+            v == sg_miniProgressView || [v isDescendantOfView:sg_miniProgressView] || [sg_miniProgressView isDescendantOfView:v] ||
+            v == sg_cardArtwork || [v isDescendantOfView:sg_cardArtwork] || [sg_cardArtwork isDescendantOfView:v]) return;
+        NSString *cls = NSStringFromClass(v.class);
+        if ([v isKindOfClass:UILabel.class] ||
+            [v isKindOfClass:UIImageView.class] ||
+            ([v isKindOfClass:UIControl.class] && v.bounds.size.width < 120) ||
+            [cls containsString:@"Marquee"] ||
+            [cls containsString:@"IconView"]) {
+            hideNativeMiniView(v);
+        }
     });
     if (card.subviews.lastObject!=buttons) [card bringSubviewToFront:buttons];
 }
@@ -1019,29 +1089,8 @@ static void refreshMiniContent(void) {
     SGRMiniPlayer *mini = sg_mini;
     if (!mini) return;
     SPTPlayerState *state = SGPlayerState();
-    SPTPlayerTrack *track = state.track;
-    NSString *title = track.trackTitle;
-    NSString *artist = track.artistName;
-    if (track) {
-        NSDictionary *metadata = [track.metadata isKindOfClass:NSDictionary.class] ? track.metadata : nil;
-        if (metadata) {
-            // Collect ALL credited artists (artist_name, artist_name:1, artist_name:2, ...) so multi-artist
-            // tracks match Spotify's card 1:1 and the 2nd artist never pops in abruptly on expand!
-            NSMutableArray<NSString *> *artists = [NSMutableArray array];
-            NSString *first = [metadata[@"artist_name"] isKindOfClass:NSString.class] ? metadata[@"artist_name"] : nil;
-            if (first.length) [artists addObject:first];
-            for (NSUInteger i = 1; i < 16; i++) {
-                id next = metadata[[NSString stringWithFormat:@"artist_name:%lu", (unsigned long)i]];
-                if (![next isKindOfClass:NSString.class] || !((NSString *)next).length) break;
-                if (![artists containsObject:next]) [artists addObject:next];
-            }
-            if (artists.count) artist = [artists componentsJoinedByString:@", "];
-        }
-        NSString *albumURI = [metadata[@"album_uri"] isKindOfClass:NSString.class] ? metadata[@"album_uri"] : nil;
-        NSDictionary *edit = SGTrackEditFor(SGURIString(track.URI), albumURI);
-        if ([edit[@"title"] isKindOfClass:NSString.class] && ((NSString *)edit[@"title"]).length) title = edit[@"title"];
-        if ([edit[@"artist"] isKindOfClass:NSString.class] && ((NSString *)edit[@"artist"]).length) artist = edit[@"artist"];
-    }
+    NSString *title = nil, *artist = nil;
+    resolveTrackText(state.track, &title, &artist);
     UIImage *image = SGRNowPlayingTransitionArtwork();
     if (SGMusicDock()) [musicControls syncArtwork:image];
     [mini showTitle:title artist:artist cover:image paused:state.isPaused];
@@ -1168,13 +1217,15 @@ static NSString *sg_miniTrackURI;
         if (refreshGeneration != sg_miniRefreshGeneration) return;
         // The queue ended with the bar minimized: the pill has nothing left to show, so the whole bar comes back.
         if (!hasTrack() && SGRTabBarMinimized()) SGRSetTabBarMinimized(NO, YES);
+        if (sg_cardContent && SGIsInside(sg_cardContent, sgr_nowPlayingRoot)) installMusicMini(sg_cardContent);
         refreshMini();
     });
     if (!trackChanged) return;
     // A new track's cover and Liked/Connect button state reach the card a little after the state does.
-    for (NSNumber *delay in @[@0.3, @1, @2.5]) {
+    for (NSNumber *delay in @[@0.08, @0.3, @1, @2.5]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (generation != sg_miniTrackGeneration) return;
+            if (sg_cardContent && SGIsInside(sg_cardContent, sgr_nowPlayingRoot)) installMusicMini(sg_cardContent);
             if (sg_cardGlass && !sg_docked && !sg_dockAnimating) {
                 syncCardMetrics(sg_cardGlass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot, YES);
                 refreshMiniContent();
@@ -1566,12 +1617,12 @@ static SGRDockCardRenderer applyDock(BOOL animated) {
         placeMini(mini, CGRectMake(x - w * 0.5, y - h * 0.5, w, h));
         // Bounds changes schedule layout before commit. Let UIKit coalesce it
         // with the two live glass panes instead of flushing inside the tick.
-        CGFloat alpha = SGMusicDock() ? MIN(1, MAX(0, (0.72-squeeze)/0.56)) : MAX(0, MIN(1, 1.0 - squeeze * 1.7));
+        CGFloat alpha = SGMusicDock() ? MIN(1, MAX(0, (0.48 - squeeze) / 0.38)) : MAX(0, MIN(1, 1.0 - squeeze * 1.7));
         alpha = alpha * alpha * (3 - 2 * alpha);
         CGFloat scale = SGMusicDock() ? .48+.52*alpha : .76+.24*alpha;
         mini.accessories.alpha = (SGMusicDock() || sg_cardAccessoriesImage) ? alpha : 0;
         CGAffineTransform appear = CGAffineTransformMakeScale(scale, scale);
-        if (SGMusicDock()) appear.tx = -10*(1-alpha);
+        if (SGMusicDock()) appear.tx = 8*(1-alpha);
         mini.accessories.transform = appear;
         mini.progressBar.alpha = showProgress ? alpha : 0;
     };

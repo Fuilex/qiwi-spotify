@@ -54,7 +54,15 @@
     _empty.text = SGModText(@"There’s no music in the queue.");
     _table.backgroundView = _empty;
     SGAddPlayerStateObserver(self);
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshState) name:SGAutoMixStatusDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshState) name:SGRNowPlayingArtworkDidChangeNotification object:nil];
     return self;
+}
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+- (void)refreshState {
+    if (self.window) [self playerStateDidChange:SGPlayerState()];
 }
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (point.y < 79) return nil;

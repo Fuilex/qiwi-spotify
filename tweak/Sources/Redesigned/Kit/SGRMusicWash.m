@@ -93,15 +93,19 @@ static NSString *const source =
         return;
     }
     __weak SGRMusicWash *weak = self;
-    _timer = [NSTimer scheduledTimerWithTimeInterval:1.0/24 repeats:YES block:^(__unused NSTimer *timer) {
+    _timer = [NSTimer timerWithTimeInterval:1.0/24 repeats:YES block:^(__unused NSTimer *timer) {
         [weak draw];
     }];
+    [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
 }
 
 - (void)resize:(CGRect)bounds {
     if (CGRectEqualToRect(_metal.frame, bounds)) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     _metal.frame = bounds;
     _metal.drawableSize = CGSizeMake(144,312);
+    [CATransaction commit];
 }
 
 - (void)update:(NSArray<UIColor *> *)colors animated:(BOOL)animated {

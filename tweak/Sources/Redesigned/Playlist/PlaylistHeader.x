@@ -113,7 +113,7 @@ static UIView *firstOfClass(UIView *root, Class wanted) {
 
 - (void)takeCover:(UIImageView *)source late:(BOOL)late {
     UIImage *image = source.image;
-    if (!image || source.bounds.size.width < kMinHero || _picture.image == image) return;
+    if (!image || source.bounds.size.width < kMinCover || _picture.image == image) return;
 
     self.coverPixels = image.size.width;
     _picture.image = image;

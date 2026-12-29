@@ -53,6 +53,7 @@ static UIView *coverIn(UIView *tilt) {
     return nil;
 }
 
+static void updateCaption(UIView *host);
 // Work in the cell's local coordinates. Its lower band can draw the
 // native timed line directly, after all UIView layout callbacks have run.
 static void limitArtworkBand(UIView *tilt) {
@@ -61,12 +62,19 @@ static void limitArtworkBand(UIView *tilt) {
     Class cls = NSClassFromString(@"_TtC28NowPlaying_ContentLayersImpl16CoverArtCellImpl");
     while (cell && ![cell isKindOfClass:cls]) cell = cell.superview;
     if (!cell) return;
+    if (SGRMusicStyle() || !SGFlag(SGRKeyInlineLyrics, NO)) {
+        SGForEachView(cell, ^(UIView *v) {
+            if (v == tilt || [v isDescendantOfView:tilt] || [tilt isDescendantOfView:v]) return;
+            if ([NSStringFromClass(v.class) containsString:@"LyricsContainerView"]) updateCaption(v);
+        });
+    }
     CALayer *clip = objc_getAssociatedObject(cell,&clipKey);
     if (!SGRMusicStyle() || cell.window.bounds.size.height <= cell.window.bounds.size.width) {
         if (clip && cell.layer.mask == clip) cell.layer.mask = nil;
         return;
     }
-    CGRect art = [tilt convertRect:tilt.bounds toView:cell];
+    UIView *cover = coverIn(tilt) ?: tilt;
+    CGRect art = [cover convertRect:cover.bounds toView:cell];
     if (art.size.width < kCoverMinWidth || !CGRectIntersectsRect(art,cell.bounds)) return;
     if (cell.layer.mask && cell.layer.mask != clip) return;
     if (!clip) {
@@ -364,19 +372,24 @@ static char captionMaskKey;
 static void updateCaption(UIView *host) {
     BOOL suppress = SGRMusicStyle() || !SGFlag(SGRKeyInlineLyrics, NO);
     CALayer *mask = objc_getAssociatedObject(host,&captionMaskKey);
-    BOOL compact = host.bounds.size.height > 0 && host.bounds.size.height <= 150;
+    CGFloat maxH = host.window ? host.window.bounds.size.height * 0.45 : 260;
+    BOOL compact = host.bounds.size.height > 0 && host.bounds.size.height <= MAX(260, maxH);
     if (compact) {
         for (UIView *tilt in sg_tilts) {
             if ([tilt isDescendantOfView:host]) { compact = NO; break; }
         }
     }
-    if (compact && suppress && !host.layer.mask) {
+    if (compact && suppress && (!host.layer.mask || host.layer.mask == mask)) {
         if (!mask) {
             mask = [CALayer layer];
             objc_setAssociatedObject(host,&captionMaskKey,mask,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         host.layer.mask = mask;
-    } else if ((!compact || !suppress) && mask && host.layer.mask == mask) host.layer.mask = nil;
+        if (host.alpha != 0) host.alpha = 0;
+    } else if ((!compact || !suppress) && mask && host.layer.mask == mask) {
+        host.layer.mask = nil;
+        if (host.alpha == 0) host.alpha = 1;
+    }
 }
 void SGRRefreshLyricPreviews(void) {
     for (UIView *host in lyricPreviews.allObjects) updateCaption(host);
@@ -409,6 +422,10 @@ static UIView *coverOfImage(UIView *image) {
     return box && coverIn(box.superview) == box ? box : nil;
 }
 
+static NSString *sg_cachedCustomCoverPath;
+static NSDate *sg_cachedCustomCoverMtime;
+static UIImage *sg_cachedCustomCoverImage;
+
 static UIImage *currentCustomCover(void) {
     SPTPlayerTrack *track = SGPlayerState().track;
     NSString *uri = SGURIString(track.URI);
@@ -417,23 +434,40 @@ static UIImage *currentCustomCover(void) {
     NSString *albumURI = [metadata[@"album_uri"] isKindOfClass:NSString.class] ? metadata[@"album_uri"] : nil;
     NSDictionary *edit = SGTrackEditFor(uri, albumURI);
     NSString *path = SGTrackArtworkCoverPath(edit);
-    return path.length ? [UIImage imageWithContentsOfFile:path] : nil;
+    if (!path.length) return nil;
+    NSDate *mtime = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil].fileModificationDate;
+    if (sg_cachedCustomCoverImage && [sg_cachedCustomCoverPath isEqualToString:path] &&
+        ((!mtime && !sg_cachedCustomCoverMtime) || [mtime isEqualToDate:sg_cachedCustomCoverMtime])) {
+        return sg_cachedCustomCoverImage;
+    }
+    UIImage *img = [UIImage imageWithContentsOfFile:path];
+    sg_cachedCustomCoverPath = [path copy];
+    sg_cachedCustomCoverMtime = mtime;
+    sg_cachedCustomCoverImage = img;
+    return img;
 }
 
 static BOOL playerCoverImage(UIView *view) {
-    UIView *root = view;
+    static Class tiltClass;
+    if (!tiltClass) tiltClass = NSClassFromString(@"_TtC35CreativeWorkCommons_CoverArtTiltKit16CoverArtTiltView");
+    if (!tiltClass) return NO;
+    UIView *root = nil;
     for (UIView *ancestor = view.superview; ancestor; ancestor = ancestor.superview) {
-        if ([ancestor isKindOfClass:NSClassFromString(@"_TtC35CreativeWorkCommons_CoverArtTiltKit16CoverArtTiltView")]) {
+        if ([ancestor isKindOfClass:tiltClass]) {
             root = ancestor;
             break;
         }
     }
-    return root != view && inCoverCell(root);
+    if (!root || !inCoverCell(root)) return NO;
+    UIView *active = showingTilt();
+    return !active || active == root;
 }
 
 static void enforceCustomCoverInTilt(UIView *tilt) {
     UIImage *custom = currentCustomCover();
     if (!custom || !inCoverCell(tilt)) return;
+    UIView *active = showingTilt();
+    if (active && active != tilt) return;
     SGForEachView(tilt, ^(UIView *view) {
         if ([view isKindOfClass:UIImageView.class]) {
             UIImageView *image = (UIImageView *)view;
@@ -445,15 +479,22 @@ static void enforceCustomCoverInTilt(UIView *tilt) {
 %hook UIImageView
 - (void)setImage:(UIImage *)image {
     UIImageView *view = (UIImageView *)self;
-    UIImage *custom = playerCoverImage(view) ? currentCustomCover() : nil;
-    if (!custom && image) objc_setAssociatedObject(view, &kCustomCoverOfficialImageKey, image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!playerCoverImage(view)) {
+        %orig(image);
+        return;
+    }
+    UIImage *custom = currentCustomCover();
+    if (!custom) {
+        objc_setAssociatedObject(view, &kCustomCoverOfficialImageKey, image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     %orig(custom ?: image);
 }
 
 - (void)layoutSubviews {
     %orig;
     UIImageView *view = (UIImageView *)self;
-    UIImage *custom = playerCoverImage(view) ? currentCustomCover() : nil;
+    if (!playerCoverImage(view)) return;
+    UIImage *custom = currentCustomCover();
     if (custom) {
         if (view.image != custom) view.image = custom;
     } else {

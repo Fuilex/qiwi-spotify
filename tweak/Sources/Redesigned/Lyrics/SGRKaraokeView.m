@@ -789,7 +789,10 @@ static double wholeFrom(SGKaraokeLine *run, BOOL sweepsEstimates) {
     self.layer.anchorPoint = CGPointMake(_right ? 1 : 0, 0.5);
     if (!blurred) return self;
     CAFilter *blur = [NSClassFromString(@"CAFilter") filterWithType:@"gaussianBlur"];
-    if (blur) self.layer.filters = @[blur];
+    if (blur) {
+        [blur setValue:@0 forKey:@"inputRadius"];
+        self.layer.filters = @[blur];
+    }
     return self;
 }
 
@@ -804,6 +807,7 @@ static const NSUInteger kLinesPerFrame = 4;
     _blur = blur;
     if (!self.layer.filters) return;
     [self.layer setValue:@(blur) forKeyPath:kBlurPath];
+    if (!self.window) return;
     CABasicAnimation *ease = [CABasicAnimation animationWithKeyPath:kBlurPath];
     ease.fromValue = @(from);
     ease.toValue = @(blur);

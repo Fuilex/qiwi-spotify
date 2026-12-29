@@ -350,6 +350,16 @@ static void musicLayout(UIView *host) {
         if (queueView.superview != host) [host addSubview:queueView];
     }
 }
+static void closeQueueImmediately(BOOL restoreCover) {
+    if (!queueView) return;
+    UIView *old = queueView;
+    queueView = nil;
+    [old removeFromSuperview];
+    if (restoreCover) SGRPlayerCoverList().alpha = 1;
+    SGMusicQueueIndicator(NO);
+    replace();
+}
+
 void SGMusicToggleQueue(void) {
     UIView *host = sg_host;
     if (sg_moving) return;
@@ -870,7 +880,7 @@ static void setOpen(BOOL open, BOOL animated) {
 }
 
 void SGRPlayerToggleLyrics(void) {
-    if (queueView) SGMusicToggleQueue();
+    if (queueView) closeQueueImmediately(NO);
     if (!sg_open && !SGRPlayerLyricsAvailable()) return;
     setOpen(!sg_open, YES);
 }
@@ -988,7 +998,7 @@ static void replace(void) {
 
 // The bar morphs back out of a full size cover as the player closes, so the thumbnail is put away first.
 - (void)viewWillDisappear:(BOOL)animated {
-    if (queueView) SGMusicToggleQueue();
+    if (queueView) closeQueueImmediately(YES);
     if (sg_open) setOpen(NO, NO);
     %orig;
 }

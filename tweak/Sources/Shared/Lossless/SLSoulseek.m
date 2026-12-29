@@ -35,12 +35,12 @@
 #import "SLSoulseek.h"
 #import "SLSoulseekAccountPage.h"
 
-static const NSInteger kMaxCandidates = 6;                  // best files first, tried in turn
-static const NSTimeInterval kSearchSeconds = 14;            // results keep arriving this long
-static const NSTimeInterval kSearchExtraSeconds = 10;       // extra wait when nothing usable has come yet
-static const NSTimeInterval kWaitSlotFree = 60;             // for a peer that says it has a free slot
-static const NSTimeInterval kWaitQueued = 90;               // for a peer that keeps a queue
-static const NSTimeInterval kStallSeconds = 30;             // a transfer with no byte for this long is dead
+static const NSInteger kMaxCandidates = 8;                  // best files first, tried in turn
+static const NSTimeInterval kSearchSeconds = 10;            // results keep arriving this long
+static const NSTimeInterval kSearchExtraSeconds = 6;        // extra wait when nothing usable has come yet
+static const NSTimeInterval kWaitSlotFree = 18;             // for a peer that says it has a free slot
+static const NSTimeInterval kWaitQueued = 35;               // for a peer that keeps a queue
+static const NSTimeInterval kStallSeconds = 15;             // a transfer with no byte for this long is dead
 static const uint64_t kMaxFileBytes = 500ull * 1000 * 1000; // no song is 500 MB
 static NSString *const kServerHost = @"server.slsknet.org";
 static const int kServerPort = 2242;
@@ -224,9 +224,12 @@ static NSArray<SLResult *> *slCandidates(NSArray<SLResult *> *offered, NSString 
         NSString *haystack = [NSString stringWithFormat:@"%@ %@", result.path, result.title];
         NSInteger score = slScore(result, artists, wantedTitle, variants, duration, haystack);
         if (score == NSIntegerMin) continue;
-        if (result.slotFree) score += 12;                       // starts at once
-        score -= MIN(result.queueLength, 400) / 20;             // a long queue is a long wait
-        if (result.speed > 1000000) score += 4;                 // 1 MB/s and up
+        if (result.slotFree) score += 16;                       // starts at once
+        score -= MIN(result.queueLength, 400) / 16;             // a long queue is a long wait
+        if (result.speed >= 5000000) score += 10;               // 5+ MB/s
+        else if (result.speed >= 2000000) score += 7;           // 2+ MB/s
+        else if (result.speed >= 1000000) score += 4;           // 1+ MB/s
+        else if (result.speed > 0 && result.speed < 150000) score -= 6; // very slow peer
         result.score = score;
         [scored addObject:result];
     }
@@ -811,6 +814,13 @@ static NSTimeInterval slNow(void) {
         file.format = extension;
         file.fileSize = (double)size;
         file.title = slashed.lastPathComponent.stringByDeletingPathExtension;
+        NSArray<NSString *> *parts = [slashed pathComponents];
+        if (parts.count >= 3) {
+            file.album = parts[parts.count - 2];
+            file.artist = parts[parts.count - 3];
+        } else if (parts.count == 2) {
+            file.artist = parts[0];
+        }
         [files addObject:file];
     }
     uint8_t slotFree = slGet8(&r);
@@ -839,14 +849,28 @@ static NSTimeInterval slNow(void) {
     slPutString(payload, query);
     [self sendServer:slMessage(26, payload)];
     NSTimeInterval started = slNow();
+    NSTimeInterval lastGrowth = started;
+    NSUInteger lastCount = 0;
     while (![self stopped]) {
-        [NSThread sleepForTimeInterval:0.25];
-        NSTimeInterval elapsed = slNow() - started;
+        [NSThread sleepForTimeInterval:0.10];
+        NSTimeInterval now = slNow();
+        NSTimeInterval elapsed = now - started;
         [_lock lock];
         NSUInteger have = _results.count;
+        NSUInteger fastFreePeers = 0;
+        if (have >= 3 && elapsed >= 2.2) {
+            NSMutableSet *freeUsers = [NSMutableSet set];
+            for (SLResult *res in _results) {
+                if (res.slotFree && res.speed >= 500000) [freeUsers addObject:res.username ?: @""];
+            }
+            fastFreePeers = freeUsers.count;
+        }
         [_lock unlock];
+        if (have > lastCount) { lastCount = have; lastGrowth = now; }
         if (elapsed >= seconds) break;
-        if (elapsed >= 6 && have >= enough) break;
+        if (elapsed >= 2.2 && (have >= enough || fastFreePeers >= 3)) break;
+        if (elapsed >= 4.5 && have >= 8 && (now - lastGrowth) >= 1.2) break;
+        if (elapsed >= 7.0 && have > 0 && (now - lastGrowth) >= 1.5) break;
     }
     [_lock lock];
     _searching = NO;
@@ -867,7 +891,7 @@ static NSTimeInterval slNow(void) {
     NSMutableData *payload = [NSMutableData data];
     slPutString(payload, user);
     [self sendServer:slMessage(3, payload)];
-    dispatch_semaphore_wait(waiter, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+    dispatch_semaphore_wait(waiter, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
     [_lock lock];
     NSDictionary *address = _addresses[user];
     [_waiters removeObjectForKey:user];
@@ -903,9 +927,11 @@ static NSTimeInterval slNow(void) {
         [self finish:user state:3 reason:@"Can't write the file."];
         return;
     }
+    int rcvBuf = 512 * 1024;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
     uint64_t received = 0;
     NSTimeInterval lastByte = slNow();
-    static const size_t kChunk = 64 * 1024;
+    static const size_t kChunk = 256 * 1024;
     NSMutableData *buffer = [NSMutableData dataWithLength:kChunk];
     NSString *failure = nil;
     while (received < expected) {
@@ -913,7 +939,7 @@ static NSTimeInterval slNow(void) {
         size_t want = (size_t)MIN((uint64_t)kChunk, expected - received);
         ssize_t count = recv(fd, buffer.mutableBytes, want, 0);
         if (count > 0) {
-            @try { [handle writeData:[NSData dataWithBytes:buffer.bytes length:(NSUInteger)count]]; }
+            @try { [handle writeData:[NSData dataWithBytesNoCopy:buffer.mutableBytes length:(NSUInteger)count freeWhenDone:NO]]; }
             @catch (NSException *e) { failure = @"The disk refused the file."; break; }
             received += (uint64_t)count;
             lastByte = slNow();
@@ -981,7 +1007,7 @@ static NSTimeInterval slNow(void) {
         failure = self.lost ? @"Soulseek signed this account in somewhere else (another app or device). Close it there and try again."
                             : [NSString stringWithFormat:@"%@ is offline.", result.username];
     } else {
-        int fd = slConnectIP(ip, port, 10, [self stopBlock]);
+        int fd = slConnectIP(ip, port, 5, [self stopBlock]);
         if (fd < 0) {
             failure = [NSString stringWithFormat:@"Couldn't reach %@ (probably behind a firewall).", result.username];
         } else {
@@ -1163,7 +1189,7 @@ void SLSearchSoulseek(NSString *query, void (^completion)(NSArray<NSDictionary *
             dispatch_async(dispatch_get_main_queue(), ^{ completion(@[], loginError); });
             return;
         }
-        NSArray<SLResult *> *found = [session searchFor:query waiting:14 enough:50];
+        NSArray<SLResult *> *found = [session searchFor:query waiting:kSearchSeconds enough:40];
         [session close];
         NSMutableArray<NSDictionary *> *results = [NSMutableArray array];
         for (SLResult *result in found) {

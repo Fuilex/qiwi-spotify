@@ -63,7 +63,25 @@ static NSString *labelIn(UIView *root) {
     while (self.index < (NSInteger)self.tracks.count) {
         NSDictionary *track = self.tracks[self.index++];
         NSString *title = track[@"title"];
-        if (SGLosslessStoreHas(@"", title)) { self.skipped++; continue; }
+        NSString *artist = track[@"artist"] ?: @"";
+        BOOL alreadySaved = NO;
+        if (SGLosslessStoreHas(@"", title)) {
+            NSString *dir = SGLosslessStoreDirectory();
+            for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil] ?: @[]) {
+                if ([name hasPrefix:@"."]) continue;
+                NSDictionary *info = SGLosslessStoreInfo(name);
+                NSString *savedTitle = info[@"title"] ?: name.stringByDeletingPathExtension;
+                NSString *savedArtist = info[@"artist"] ?: @"";
+                if ([savedTitle localizedCaseInsensitiveCompare:title] == NSOrderedSame &&
+                    (!savedArtist.length || !artist.length ||
+                     [savedArtist localizedCaseInsensitiveContainsString:artist] ||
+                     [artist localizedCaseInsensitiveContainsString:savedArtist])) {
+                    alreadySaved = YES;
+                    break;
+                }
+            }
+        }
+        if (alreadySaved) { self.skipped++; continue; }
         self.status.message = [NSString stringWithFormat:@"%ld / %lu\n%@", (long)self.index,(unsigned long)self.tracks.count,title];
         __weak SGPlaylistBatch *weak = self;
         self.operation = SLDownloadLossless(title, track[@"artist"], 0, nil, ^(NSURL *url, NSString *error) {
@@ -172,7 +190,17 @@ static NSString *labelIn(UIView *root) {
 void SGBindPlaylistDownload(UIView *button,UIView *page) {
     if (!button) return;
     SGPlaylistBatch *batch = objc_getAssociatedObject(button,&binding);
-    if (!batch && page) {
+    if (!page) {
+        if (batch && batch != active) {
+            for (UIGestureRecognizer *gr in [button.gestureRecognizers copy]) {
+                if ([gr isKindOfClass:UILongPressGestureRecognizer.class]) [button removeGestureRecognizer:gr];
+            }
+            batch.page = nil;
+            objc_setAssociatedObject(button,&binding,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+    if (!batch) {
         batch = [SGPlaylistBatch new];
         UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc] initWithTarget:batch action:@selector(hold:)];
         hold.minimumPressDuration = .5;

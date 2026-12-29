@@ -53,10 +53,18 @@ static const CGFloat kTextInset = 10;
 
 static void centerText(UIView *card, UIView *holder, BOOL large) {
     SGForEachView(card, ^(UIView *v) {
-        if (![v isKindOfClass:UILabel.class] || [v isDescendantOfView:holder]) return;
+        if (![v isKindOfClass:UILabel.class] || [v isDescendantOfView:holder] || !v.superview) return;
         CGFloat shift = large ? kTextInset : 0;
-        if (v.transform.tx == shift) return;
-        v.transform = CGAffineTransformMakeTranslation(shift, 0);
+        CGFloat rightEdge = [v.superview convertPoint:CGPointMake(card.bounds.size.width - kTextInset, 0) fromView:card].x;
+        CGFloat origLeft = CGRectGetMinX(v.frame) - v.transform.tx;
+        CGFloat avail = MAX(0, rightEdge - origLeft - shift);
+        if (large && avail > 20 && v.bounds.size.width > avail + 0.5) {
+            CGFloat diff = v.bounds.size.width - avail;
+            v.bounds = CGRectMake(0, 0, avail, v.bounds.size.height);
+            v.transform = CGAffineTransformMakeTranslation(shift - diff * 0.5, 0);
+        } else if (v.transform.tx != shift) {
+            v.transform = CGAffineTransformMakeTranslation(shift, 0);
+        }
     });
 }
 

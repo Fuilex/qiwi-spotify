@@ -88,9 +88,9 @@ static inline SGRDockPose SGRDockSample(SGRDockPose from, SGRDockPose velocity, 
     double row = SGRDockAxis(from.tabs, velocity.tabs * rate, goal, time, 0,
                             compact ? 20.9 : 24.2, compact ? 0.803 : 0.837);
     double width = SGRDockAxis(from.squeeze, velocity.squeeze * rate, goal, time,
-                              compact ? 0 : 0.044, compact ? 16.4 : 16.1, 0.725);
+                              compact ? 0 : 0.012, compact ? 16.4 : 16.1, 0.725);
     double height = SGRDockAxis(from.drop, velocity.drop * rate, goal, time,
-                               compact ? 0.058 : 0.009, compact ? 16.3 : 21.5,
+                               compact ? 0.024 : 0.009, compact ? 16.3 : 21.5,
                                compact ? 0.834 : 0.736);
     return (SGRDockPose){
         goal + (fmax(-0.027, fmin(1.027, row)) - goal) * tail,

@@ -154,6 +154,7 @@ void SGRHomeProfilePhotoPreferenceChanged(void) {
     sg_face.alpha = visible ? 1 - sg_scrollProgress : 0;
     sg_face.userInteractionEnabled = visible && sg_scrollProgress < 0.5;
     sg_face.accessibilityElementsHidden = !visible;
+    if (SGMusicTheme()) SGMusicAvatar(sg_face);
 }
 
 static void layoutHeader(UIViewController *page) {
@@ -182,6 +183,12 @@ static void layoutHeader(UIViewController *page) {
         vanish(part);
     }
     SGRNavbarSetProfilePhotoVisible(face);
+    if (face && sg_scrollProgress > 0.001) {
+        BOOL visible = SGFlag(SGRKeyNavbarProfilePhoto, YES);
+        face.alpha = visible ? 1 - sg_scrollProgress : 0;
+        face.userInteractionEnabled = visible && sg_scrollProgress < 0.5;
+        if (SGMusicTheme()) SGMusicAvatar(face);
+    }
     if (stack.semanticContentAttribute != UISemanticContentAttributeForceRightToLeft) {
         stack.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
         [stack setNeedsLayout];

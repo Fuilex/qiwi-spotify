@@ -359,8 +359,7 @@ BOOL SGRPlayerPlaceVolume(UIView *stack, UIView *controls, UIView *row, CGFloat 
     // lays the stack out again, and geometry must not re-show the row over the lines nor blink
     // it away while the fade holds it.
     BOOL fits = room >= height * 0.6;
-    if (SGRLyricsFadedView(volume)) volume.alpha = 0;
-    else if (!fits) volume.alpha = 0;
-    else if (volume.alpha < 0.01 && controls.alpha > 0.99) volume.alpha = 1;
+    if (SGRLyricsFadedView(volume) || !fits) volume.alpha = 0;
+    else volume.alpha = controls.alpha > 0.99 ? 1 : controls.alpha;
     return fits;
 }

@@ -159,7 +159,8 @@ static void layoutMore(UICollectionViewCell *cell, UICollectionView *cv) {
         if (previous == cell || CGRectGetMidY(previous.frame) >= initial) continue;
         bottom = MAX(bottom,CGRectGetMaxY(previous.frame));
     }
-    CGFloat dy = MIN(10,MAX(0,bottom+10-initial));
+    CGFloat maxRoom = MAX(0, CGRectGetMaxY(cell.bounds) - (CGRectGetMaxY(SGFrameIn(found, cell)) - found.transform.ty));
+    CGFloat dy = MIN(MIN(10, maxRoom), MAX(0, bottom+10-initial));
     if (fabs(found.transform.ty-dy)>.5)
         found.transform = CGAffineTransformMakeTranslation(0,dy);
 }

@@ -66,6 +66,10 @@ static void refreshFooter(void) {
     [connect layoutIfNeeded];
 }
 
+void SGRPlayerRefreshFooterLayout(void) {
+    refreshFooter();
+}
+
 @interface SGRFooterStateWatcher : NSObject <SGPlayerStateObserver>
 @end
 
@@ -323,7 +327,8 @@ static UIView *rowAbove(UIView *row) {
     UIView *best = nil;
     CGFloat top = row.center.y - row.bounds.size.height / 2, bestBottom = -CGFLOAT_MAX;
     for (UIView *sibling in row.superview.subviews) {
-        if (sibling == row || sibling.hidden || sibling.alpha < 0.01 || sibling.bounds.size.height < 1) continue;
+        if (sibling == row || sibling.hidden || sibling.bounds.size.height < 1) continue;
+        if (sibling.alpha < 0.01 && ![NSStringFromClass(unitOf(sibling).class) containsString:@"PlaybackControlsElementsUnit"]) continue;
         CGFloat bottom = sibling.center.y + sibling.bounds.size.height / 2;
         if (bottom <= top + 1 && bottom > bestBottom) {
             best = sibling;
