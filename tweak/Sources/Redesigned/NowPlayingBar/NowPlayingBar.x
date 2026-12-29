@@ -503,7 +503,7 @@ static void togglePlayback(void);
             animations:^{ [self->_play setImage:icon forState:UIControlStateNormal]; } completion:nil];
     }
     if (textChanged || iconChanged) sg_cachedBarContentSnap = nil;
-    if (sg_cardContent && SGIsInside(sg_cardContent, sgr_nowPlayingRoot)) {
+    if (self.superview && sg_cardContent && SGIsInside(sg_cardContent, sgr_nowPlayingRoot)) {
         installMusicMini(sg_cardContent);
     }
 }
@@ -539,7 +539,9 @@ static void hideNativeMiniView(UIView *v) {
 
 static void installMusicMini(UIView *card) {
     static char key;
-    if (!SGMusicDock() || card.bounds.size.width<250 || !sg_cardArtwork || ![sg_cardArtwork isDescendantOfView:card]) return;
+    static BOOL installing;
+    if (installing || !SGMusicDock() || card.bounds.size.width<250 || !sg_cardArtwork || ![sg_cardArtwork isDescendantOfView:card]) return;
+    installing = YES;
     SGMusicMiniControls *buttons = objc_getAssociatedObject(card,&key);
     if (!buttons) {
         buttons = [[SGMusicMiniControls alloc] initWithFrame:CGRectZero];
@@ -564,6 +566,7 @@ static void installMusicMini(UIView *card) {
         }
     });
     if (card.subviews.lastObject!=buttons) [card bringSubviewToFront:buttons];
+    installing = NO;
 }
 
 static void restyleCardContent(UIView *card) {

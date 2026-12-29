@@ -6,28 +6,13 @@
 #import "Settings/SGModLanguage.h"
 #import <objc/runtime.h>
 
-// Observe only the primary list. Nested shelves scroll independently.
-// Attached to the list itself so deallocation always removes KVO while the list is still valid.
-@interface SGMusicScrollObserver : NSObject
-@property(nonatomic,assign) UIScrollView *list;
-@property(nonatomic,copy) void (^update)(UIScrollView *);
-- (void)detach;
-@end
-@implementation SGMusicScrollObserver
-- (void)detach {
-    UIScrollView *list = _list;
-    _list = nil;
-    if (list) [list removeObserver:self forKeyPath:@"contentOffset" context:(__bridge void *)self];
+// Observe only the primary list via a zero-KVO weak map updated on scroll (no KVO dealloc crashes).
+static NSMapTable<UIScrollView *, void (^)(UIScrollView *)> *sg_scrollWatchers;
+void SGMusicNotifyScroll(UIScrollView *scrollView) {
+    if (!sg_scrollWatchers) return;
+    void (^update)(UIScrollView *) = [sg_scrollWatchers objectForKey:scrollView];
+    if (update) update(scrollView);
 }
-- (void)dealloc {
-    [self detach];
-}
-- (void)observeValueForKeyPath:(NSString *)key ofObject:(id)obj change:(NSDictionary *)change context:(void *)context {
-    if (context == (__bridge void *)self) {
-        if (self.update) self.update(obj);
-    } else [super observeValueForKeyPath:key ofObject:obj change:change context:context];
-}
-@end
 
 static UICollectionView *primaryList(UIView *page,UIView *header) {
     __block UICollectionView *best = nil;
@@ -39,25 +24,10 @@ static UICollectionView *primaryList(UIView *page,UIView *header) {
     return best;
 }
 void SGMusicWatchScroll(UIView *page,UIView *header,void (^update)(UIScrollView *)) {
-    static char listKey, pageKey;
     UICollectionView *list = primaryList(page, header);
-    if (!list) return;
-    UIScrollView *prev = objc_getAssociatedObject(page, &pageKey);
-    if (prev && prev != list) {
-        SGMusicScrollObserver *old = objc_getAssociatedObject(prev, &listKey);
-        [old detach];
-        objc_setAssociatedObject(prev, &listKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    SGMusicScrollObserver *observer = objc_getAssociatedObject(list, &listKey);
-    if (!observer) {
-        observer = [SGMusicScrollObserver new];
-        observer.list = list;
-        observer.update = update;
-        objc_setAssociatedObject(list, &listKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [list addObserver:observer forKeyPath:@"contentOffset" options:0 context:(__bridge void *)observer];
-    }
-    objc_setAssociatedObject(page, &pageKey, list, OBJC_ASSOCIATION_ASSIGN);
-    observer.update = update;
+    if (!list || !update) return;
+    if (!sg_scrollWatchers) sg_scrollWatchers = [NSMapTable weakToStrongObjectsMapTable];
+    [sg_scrollWatchers setObject:[update copy] forKey:list];
     update(list);
 }
 

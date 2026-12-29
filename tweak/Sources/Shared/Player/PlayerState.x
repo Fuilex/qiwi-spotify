@@ -33,7 +33,8 @@ static NSString *keyOf(SPTPlayerState *state) {
     NSDictionary *metadata = [state.track.metadata isKindOfClass:NSDictionary.class] ? state.track.metadata : nil;
     NSString *canvas = [metadata[@"canvas.url"] isKindOfClass:NSString.class] ? metadata[@"canvas.url"] : @"";
     NSString *kind = [metadata[@"canvas.type"] isKindOfClass:NSString.class] ? metadata[@"canvas.type"] : @"";
-    NSArray *future = [state respondsToSelector:@selector(future)] ? state.future : nil;
+    id rawFuture = [state respondsToSelector:@selector(future)] ? state.future : nil;
+    NSArray *future = [rawFuture isKindOfClass:NSArray.class] ? rawFuture : nil;
     NSMutableString *fKey = [NSMutableString stringWithFormat:@"%lu", (unsigned long)future.count];
     for (NSUInteger i = 0; i < MIN((NSUInteger)3, future.count); i++) {
         id item = future[i];

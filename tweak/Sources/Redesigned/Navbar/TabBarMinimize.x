@@ -82,9 +82,12 @@ static void scrolled(UIScrollView *scrollView) {
     SGRSetTabBarMinimized(minimized, YES);
 }
 
+extern void SGMusicNotifyScroll(UIScrollView *scrollView);
+
 %hook UIScrollView
 - (void)setContentOffset:(CGPoint)offset {
     %orig;
+    SGMusicNotifyScroll(self);
     scrolled(self);
 }
 %end
