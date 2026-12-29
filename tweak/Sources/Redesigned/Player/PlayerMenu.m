@@ -55,6 +55,8 @@ static void placeMenu(void) {
         button.layer.mask = mask;
     } else if (!move && mask && button.layer.mask == mask) button.layer.mask = nil;
     if (move && button.alpha > 0) button.alpha = 0;
+    if (move && !button.layer.hidden) button.layer.hidden = YES;
+    if (changed && !move) button.layer.hidden = NO;
     if (changed && !move) button.alpha = sg_savedAlpha;
     if (changed) {
         [sg_anchor.superview.superview setNeedsLayout];
@@ -71,6 +73,7 @@ void SGRPlayerMenuWatch(UIView *button) {
         if (previous.superview == sg_anchor) [previous removeFromSuperview];
         if (sg_moved) {
             if (sg_moreButton.layer.mask == objc_getAssociatedObject(sg_moreButton,&kInvisibleMore)) sg_moreButton.layer.mask = nil;
+            sg_moreButton.layer.hidden = NO;
             sg_moreButton.alpha = sg_savedAlpha;
         }
         sg_moved = NO;

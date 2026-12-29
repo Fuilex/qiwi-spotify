@@ -1,3 +1,4 @@
+#import <objc/runtime.h>
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Artist.h"
@@ -61,6 +62,25 @@ static SGRArtworkField *fieldIn(UIView *page) {
     if (field.superview != page) [page insertSubview:field atIndex:0];
     else if (page.subviews.firstObject != field) [page sendSubviewToBack:field];
     if (!CGRectEqualToRect(field.frame, page.bounds)) field.frame = page.bounds;
+    // Keep the artist tint behind the top rows and ease it into the black
+    // surface before the releases. This also covers solid-color artwork.
+    static char shadeKey;
+    CAGradientLayer *shade = objc_getAssociatedObject(field,&shadeKey);
+    if (!shade) {
+        shade = [CAGradientLayer layer];
+        shade.locations = @[@0,@.38,@.56,@.76,@1];
+        shade.colors = @[(id)UIColor.clearColor.CGColor,(id)UIColor.clearColor.CGColor,
+            (id)[UIColor colorWithWhite:0 alpha:.16].CGColor,
+            (id)[UIColor colorWithWhite:0 alpha:.60].CGColor,(id)UIColor.blackColor.CGColor];
+        [field.layer addSublayer:shade];
+        objc_setAssociatedObject(field,&shadeKey,shade,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!CGRectEqualToRect(shade.frame,field.bounds)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        shade.frame = field.bounds;
+        [CATransaction commit];
+    }
 }
 %end
 

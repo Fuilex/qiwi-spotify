@@ -63,6 +63,8 @@ static BOOL isSaved(UIView *slot, UIControl *button) {
     UIImageView *_star, *_chevron;
     UILabel *_dim, *_bright;
     CALayer *_empty;
+    __weak UIView *_nativeRow;
+    CALayer *_rowClip;
     CGAffineTransform _original, _placed;
     NSTimer *_timer;
     NSString *_track;
@@ -77,6 +79,9 @@ static BOOL isSaved(UIView *slot, UIControl *button) {
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
     _empty = [CALayer layer];
+    _empty.backgroundColor = UIColor.clearColor.CGColor;
+    _rowClip = [CALayer layer];
+    _rowClip.backgroundColor = UIColor.blackColor.CGColor;
     _star = [UIImageView new];
     _star.contentMode = UIViewContentModeCenter;
     _star.tintColor = UIColor.whiteColor;
@@ -126,6 +131,8 @@ static BOOL isSaved(UIView *slot, UIControl *button) {
 }
 
 - (void)restoreSlot {
+    if (_nativeRow.layer.mask == _rowClip) _nativeRow.layer.mask = nil;
+    _nativeRow = nil;
     if (_slot.layer.mask == _empty) _slot.layer.mask = nil;
     if (_slot && CGAffineTransformEqualToTransform(_slot.transform, _placed)) _slot.transform = _original;
     _slot = nil;
@@ -207,6 +214,9 @@ static BOOL isSaved(UIView *slot, UIControl *button) {
         if (v.hidden || v.alpha <= 0.01) return;
     }
     if (_slot) {
+        // The native save animation can rebuild its layers independently of layout.
+        if (!_slot.layer.mask) _slot.layer.mask = _empty;
+        if (_nativeRow && !_nativeRow.layer.mask) _nativeRow.layer.mask = _rowClip;
         BOOL saved = isSaved(_slot, _saveControl);
         if (!_star.image || saved != _saved) {
             _saved = saved;
@@ -307,6 +317,19 @@ static BOOL isSaved(UIView *slot, UIControl *button) {
         _placed.ty += mid - CGRectGetMidY(rect);
         if (!CGAffineTransformEqualToTransform(slot.transform, _placed)) slot.transform = _placed;
         if (slot.layer.mask != _empty) slot.layer.mask = _empty;
+        // Limit the Spotify stack to the metadata. The star and menu are
+        // siblings of the stack and stay interactive through the native slot.
+        UIView *row = title.superview;
+        if (_nativeRow != row && _nativeRow.layer.mask == _rowClip) _nativeRow.layer.mask = nil;
+        if (row != host && ![self isDescendantOfView:row] && (!row.layer.mask || row.layer.mask == _rowClip)) {
+            _nativeRow = row;
+            CGFloat edge = [row convertPoint:CGPointMake(x-22,mid) fromView:host].x;
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            _rowClip.frame = CGRectMake(-64,-60,MAX(0,edge+64),row.bounds.size.height+120);
+            row.layer.mask = _rowClip;
+            [CATransaction commit];
+        }
         _star.frame = CGRectMake(x - 21, mid - 21, 42, 42);
         _star.hidden = NO;
         _star.alpha = slot.alpha;

@@ -125,6 +125,45 @@ static void logOnce(NSString *what) {
     SGLog(@"redesign artist: %@", what);
 }
 
+static char moreKey;
+static void resetMore(UICollectionViewCell *cell) {
+    UIView *old = objc_getAssociatedObject(cell,&moreKey);
+    if (!old) return;
+    old.transform = CGAffineTransformIdentity;
+    objc_setAssociatedObject(cell,&moreKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void layoutMore(UICollectionViewCell *cell, UICollectionView *cv) {
+    if (cell.bounds.size.height > 100) return;
+    __block UIView *found = nil;
+    SGForEachView(cell, ^(UIView *v){
+        if (found || ![v isKindOfClass:UILabel.class]) return;
+        NSString *label = ((UILabel *)v).text.lowercaseString;
+        if (![label isEqual:@"show more"] && ![label isEqual:@"показать ещё"] &&
+            ![label isEqual:@"показать еще"]) return;
+        for (UIView *parent = v.superview; parent && parent != cell.contentView; parent = parent.superview) {
+            if (parent.bounds.size.width > 220) break;
+            if (parent.bounds.size.height >= 28) found = parent;
+            if ([parent isKindOfClass:UIControl.class]) break;
+        }
+    });
+    if (!found) { resetMore(cell); return; }
+    UIView *old = objc_getAssociatedObject(cell,&moreKey);
+    if (old != found) {
+        resetMore(cell);
+        objc_setAssociatedObject(cell,&moreKey,found,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGRect frame = SGFrameIn(found,cv);
+    CGFloat initial = CGRectGetMinY(frame) - found.transform.ty;
+    CGFloat bottom = initial - 2;
+    for (UICollectionViewCell *previous in cv.visibleCells) {
+        if (previous == cell || CGRectGetMidY(previous.frame) >= initial) continue;
+        bottom = MAX(bottom,CGRectGetMaxY(previous.frame));
+    }
+    CGFloat dy = MIN(10,MAX(0,bottom+10-initial));
+    if (fabs(found.transform.ty-dy)>.5)
+        found.transform = CGAffineTransformMakeTranslation(0,dy);
+}
+
 %hook _TtC12Element_List18CollectionViewCell
 - (UICollectionViewLayoutAttributes *)preferredLayoutAttributesFittingAttributes:(UICollectionViewLayoutAttributes *)attributes {
     UICollectionViewCell *cell = (UICollectionViewCell *)self;
@@ -167,6 +206,7 @@ static void logOnce(NSString *what) {
     UIView *page = list && ![listOf(list) isKindOfClass:UICollectionView.class] ? SGRArtistPageOf(cell) : nil;
     if (page) {
         SGRClearCellPaint(cell);
+        layoutMore(cell,list);
         if (SGRRevealWaitsFor(page, SGRRevealList)) {
             UIView *track = SGRFindByIdentifier(cell, @"Components.UI.RetrievalRowElementUI*", &kTrackKey);
             if (track && SGRRevealShowsText(track)) SGRRevealMark(page, SGRRevealList);
@@ -175,6 +215,7 @@ static void logOnce(NSString *what) {
 }
 
 - (void)prepareForReuse {
+    resetMore((UICollectionViewCell *)self);
     %orig;
     if (objc_getAssociatedObject(self, &kSettledKey)) unsettle((UICollectionViewCell *)self);
 }
