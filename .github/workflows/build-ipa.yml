@@ -7,6 +7,11 @@ on:
         description: "Direct link to your decrypted Spotify IPA or cache:<existing IPA cache hash>"
         required: true
         type: string
+      build_host:
+        description: "Mac runner (use Intel if Apple Silicon is at capacity)"
+        type: choice
+        default: macos-latest
+        options: [macos-latest, macos-26-intel, macos-15-intel]
       upload_method:
         description: "Where to put the result"
         default: artifacts
@@ -21,7 +26,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.build_host || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v5
 
