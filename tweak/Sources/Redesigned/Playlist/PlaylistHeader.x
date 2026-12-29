@@ -1,3 +1,4 @@
+#import "Shared/Lossless/SGPlaylistBatch.h"
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Playlist.h"
@@ -258,6 +259,10 @@ static void showPlaylist(SGRHeaderInfo *info, UIView *block, UIView *root, id mo
         [info showShuffle:shuffle play:play trailing:save ?: download
          trailingFallback:[UIImage systemImageNamed:save ? @"plus" : @"arrow.down"] playColor:SGRPlaylistFieldColor(info)];
     }
+    UIView *batchPage = SGRPlaylistPageOf(root);
+    SGBindPlaylistDownload(download, batchPage);
+    SGBindPlaylistDownload([info playlistDownloadControl:independent],
+                           download && (independent || !save) ? batchPage : nil);
     // Only what the button draws goes: a concealed layer still sends the actions the capsule fires.
     conceal(play);
 

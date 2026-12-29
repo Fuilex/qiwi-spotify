@@ -1,3 +1,5 @@
+#import "Redesigned/Kit/SGMusicLook.h"
+#import "Settings/SGModLanguage.h"
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Library.h"
@@ -103,6 +105,7 @@ static UILabel *titleIn(UIView *header) {
 static void layoutTitle(UIView *header, UIView *spotifyTitle, CGFloat leading, CGFloat trailing, CGFloat middle) {
     UILabel *title = titleIn(header);
     NSString *text = textIn(spotifyTitle);
+    if (SGMusicLibrary() && [text isEqual:@"Your Library"]) text = SGModText(@"Library");
     if (text.length && ![title.text isEqualToString:text]) {
         title.text = text;
         title.accessibilityLabel = text;
@@ -181,6 +184,7 @@ static void layoutRoot(UIView *page) {
     if (!trailing.count) return;
 
     UIView *face = isFace(trailing.lastObject) ? trailing.lastObject : nil;
+    SGMusicWatchLibrary(page,header,titleIn(header),face);
     static BOOL logged;
     if (!logged && header.window && face) {
         logged = YES;

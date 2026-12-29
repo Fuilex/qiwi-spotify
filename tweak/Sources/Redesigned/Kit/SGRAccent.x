@@ -1,3 +1,4 @@
+#import "Redesigned/Kit/SGMusicLook.h"
 #import "Core/SGCore.h"
 #import "SGRAccent.h"
 #import "Settings/SGPageStyle.h"
@@ -10,6 +11,7 @@ static NSInteger sg_accent = -1;   // 0xRRGGBB once chosen, read at launch
 static const NSInteger kDefaultAccent = 0x37F200;
 
 static NSInteger chosen(void) {
+    if (SGFlag(SGMusicThemeKey, NO)) return 0xFFFFFF;
     NSInteger rgb = SGInt(SGRKeyAccent, kDefaultAccent);
     return rgb >= 0 && rgb <= 0xFFFFFF ? rgb : -1;
 }

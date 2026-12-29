@@ -17,6 +17,9 @@ static inline BOOL SGLosslessFooterPlace(UITableView *table, UIControl *row, CGF
         } else {
             return NO;
         }
+        for (UIView *old in box.subviews) {
+            if (old != row && old.tag == row.tag && old.class == row.class) [old removeFromSuperview];
+        }
         [box addSubview:row];
     }
     row.frame = CGRectMake(0, 0, width, rowHeight);

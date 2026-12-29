@@ -1,3 +1,4 @@
+#import "Redesigned/Kit/SGMusicLook.h"
 // What minimizes the glass bar and what brings it back (TabBar.x draws it, and NowPlayingBar.x docks the card): a page scrolled down by a
 // finger or the fling after it, and scrolled back up or to its top (MinimizeStep.h). After the bar changes some
 // other way (a tap on its circle, a tab, the player), only a new touch minimizes it again: the fling still
@@ -76,7 +77,7 @@ static void scrolled(UIScrollView *scrollView) {
     }
 
     BOOL minimized = SGRMinimizeStep(&sg_track, offset, top, bottom);
-    if (minimized == SGRTabBarMinimized() || (minimized && !SGEnabled(SGRKeyNavbarMinimize))) return;
+    if (minimized == SGRTabBarMinimized() || (minimized && !SGMusicDock() && !SGEnabled(SGRKeyNavbarMinimize))) return;
     if (minimized && sg_waitForTouch) return;
     SGRSetTabBarMinimized(minimized, YES);
 }

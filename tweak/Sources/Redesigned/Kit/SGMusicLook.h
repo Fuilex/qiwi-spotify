@@ -1,0 +1,10 @@
+#import <UIKit/UIKit.h>
+#define SGMusicThemeKey @"qiwi.music.theme"
+#define SGMusicLibraryKey @"qiwi.music.library"
+#define SGMusicDockKey @"qiwi.music.dock"
+BOOL SGMusicTheme(void);
+BOOL SGMusicLibrary(void);
+BOOL SGMusicDock(void);
+UIColor *SGMusicTabTint(void);
+void SGMusicAvatar(UIView *photo);
+void SGMusicWatchLibrary(UIView *page,UIView *header,UILabel *title,UIView *face);

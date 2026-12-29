@@ -868,7 +868,21 @@ static NSString *storedKey(NSString *kind) {
     }
     NSArray<SGRSheetRow *> *footer = [self modRows:modRowsIn(table.tableFooterView)];
     if (footer.count) [groups addObject:footer];
-    _groups = groups;
+    BOOL seenLossless = NO;
+    NSMutableArray *unique = [NSMutableArray array];
+    for (NSArray *section in groups) {
+        NSMutableArray *kept = [NSMutableArray array];
+        for (SGRSheetRow *entry in section) {
+            NSString *title = [entry.title.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if ([title isEqual:@"download lossless"] || [title isEqual:@"скачать lossless"]) {
+                if (seenLossless) continue;
+                seenLossless = YES;
+            }
+            [kept addObject:entry];
+        }
+        if (kept.count) [unique addObject:kept];
+    }
+    _groups = unique;
     CFTimeInterval now = CACurrentMediaTime(), from = self.touchedAt ?: self.takenAt;
     SGLog(@"system menu: %lu of Spotify's rows and %lu of the mod's read in %.0f ms, %.2f s after the %@", (unsigned long)read,
           (unsigned long)(header.count + footer.count), (now - started) * 1000, now - from, self.touchedAt ? @"⋯ touch" : @"takeover");

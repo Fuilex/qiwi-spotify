@@ -1,3 +1,4 @@
+#import "Redesigned/Kit/SGMusicLook.h"
 // Home redesign: the header the way the Music app has it. The filter pills (All, Music, Podcasts) go and
 // a large title takes their place beside the avatar, which keeps the leading edge the way the Library
 // header has it; the scrim Spotify lays behind the header goes too, the soft scroll edge (Kit/SGREdgeEffect.x)
@@ -143,6 +144,7 @@ static void applyScroll(UIScrollView *list) {
         if (sg_face.alpha != alpha) sg_face.alpha = alpha;
         sg_face.userInteractionEnabled = visible && p < 0.5;
         sg_face.accessibilityElementsHidden = !visible;
+        if (SGMusicTheme()) SGMusicAvatar(sg_face);
     }
 }
 
@@ -199,7 +201,7 @@ static void layoutHeader(UIViewController *page) {
     if (![title.font isEqual:font]) title.font = font;
 
     // Home title sits cleanly on the leading edge; the profile avatar sits on the trailing (right) edge like Apple Music.
-    CGFloat leading = SGRSideMargin;
+    CGFloat leading = SGMusicTheme() ? 20 : SGRSideMargin;
     CGFloat trailing = face ? CGRectGetMinX(SGFrameIn(face, header)) - SGRGrid : (header.bounds.size.width - SGRSideMargin);
     CGFloat height = ceil(font.lineHeight);
     CGRect frame = CGRectMake(leading, round(CGRectGetMidY(stack.frame) - height / 2), MAX(0, trailing - leading), height);
@@ -207,6 +209,7 @@ static void layoutHeader(UIViewController *page) {
 
     sg_title = title;
     sg_face = face;
+    if (SGMusicTheme()) SGMusicAvatar(face);
     UIView *wrapper = header.superview;
     if (wrapper && SGRHomeGlassStyle()) {
         UIVisualEffectView *bar = barIn(wrapper);

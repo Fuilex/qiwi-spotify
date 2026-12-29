@@ -1,3 +1,5 @@
+#import "Settings/SGModLanguage.h"
+#import "Redesigned/Kit/SGMusicLook.h"
 #import "Core/SGCore.h"
 #import "Settings/SGPage.h"
 #import "Settings/SGPageStyle.h"
@@ -243,7 +245,7 @@ typedef NS_ENUM(NSInteger, SGRNavbarSection) {
 }
 
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    if (section == SGRNavbarSectionSwitch) return 3;
+    if (section == SGRNavbarSectionSwitch) return 4;
     return section == SGRNavbarSectionTabs ? (NSInteger)_entries.count : 1;
 }
 
@@ -272,11 +274,15 @@ typedef NS_ENUM(NSInteger, SGRNavbarSection) {
             BOOL labels = path.row == 1, appleIcons = path.row == 2;
             NSString *title = appleIcons ? @"Apple Music tab icons" : labels ? @"Hide labels" : @"Custom navbar";
             NSString *detail = appleIcons ? @"Use Apple's style for built-in tabs" : labels ? @"Icons only" : nil;
-            SGFillCell(cell, title, detail, nil, nil);
+            if (path.row == 3) {
+                title = @"Apple Music Dock";
+                detail = @"48 pt player, tab labels and scroll animation · restart Spotify";
+            }
+            SGFillCell(cell, SGModText(title), SGModText(detail), nil, nil);
             UISwitch *toggle = [UISwitch new];
             toggle.onTintColor = SGGreen();
             toggle.tag = path.row;
-            toggle.on = appleIcons ? SGFlag(SGRKeyNavbarAppleIcons, NO)
+            toggle.on = path.row == 3 ? SGFlag(SGMusicDockKey, NO) : appleIcons ? SGFlag(SGRKeyNavbarAppleIcons, NO)
                 : labels ? SGFlag(SGRKeyNavbarHideLabels, YES) : SGEnabled(SGRKeyNavbar);
             [toggle addTarget:self action:@selector(toggled:) forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = toggle;
@@ -441,6 +447,7 @@ typedef NS_ENUM(NSInteger, SGRNavbarSection) {
 }
 
 - (void)toggled:(UISwitch *)toggle {
+    if (toggle.tag == 3) { SGSetEnabled(SGMusicDockKey, toggle.on); return; }
     if (toggle.tag == 2) {
         SGSetEnabled(SGRKeyNavbarAppleIcons, toggle.on);
     } else {

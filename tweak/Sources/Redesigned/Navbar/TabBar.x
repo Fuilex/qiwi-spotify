@@ -1,3 +1,4 @@
+#import "Redesigned/Kit/SGMusicLook.h"
 #import "Core/SGCore.h"
 #import "Navbar.h"
 #import "DockMotion.h"
@@ -210,7 +211,31 @@ static NSString *appleMusicSymbolForTab(NSString *title) {
     return symbols[title.lowercaseString];
 }
 
+static UIImage *musicLibraryGlyph(void) {
+    static UIImage *symbol;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(24,26)];
+        UIImage *drawing = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [UIColor.whiteColor setFill];
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(6,0,12,1.5) cornerRadius:.75] fill];
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(4,3,16,1.5) cornerRadius:.75] fill];
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(2,6,20,20) cornerRadius:3.6] fill];
+            UIImage *notes = [UIImage systemImageNamed:@"music.note" withConfiguration:
+                [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightBold]];
+            [notes drawInRect:CGRectMake(6,9,12,14) blendMode:kCGBlendModeDestinationOut alpha:1];
+        }];
+        symbol = [drawing imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    });
+    return symbol;
+}
+
 static UIImage *glyphOf(UIView *item, BOOL active) {
+    if (SGMusicDock()) {
+        NSString *tabTitle = labelIn(item).text.lowercaseString;
+        if ([tabTitle isEqual:@"library"] || [tabTitle isEqual:@"your library"] ||
+            [tabTitle containsString:@"медиатек"] || [tabTitle containsString:@"библиотек"]) return musicLibraryGlyph();
+    }
     if ([NSStringFromClass(item.class) isEqualToString:@"SGRTabItemView"]) {
         NSArray<NSString *> *parts = [item.accessibilityIdentifier componentsSeparatedByString:@":"];
         if (parts.count >= 2) return customGlyph(parts[1], [parts[0] isEqualToString:@"symbols"]);
@@ -227,7 +252,7 @@ static UIImage *glyphOf(UIView *item, BOOL active) {
                 break;
             }
         }
-        if (SGFlag(SGRKeyNavbarAppleIcons, NO)) {
+        if ((SGMusicDock() || SGFlag(SGRKeyNavbarAppleIcons, NO))) {
             NSString *symbol = appleMusicSymbolForTab(title);
             if (symbol) return customGlyph(symbol, YES);
         }
@@ -557,8 +582,8 @@ static CGRect layoutDock(UIView *stockBar, UIView *host, UITabBar *bar, CGRect c
     if (glassHostOut) *glassHostOut = glassHost;
     NSArray<SGRDockButton *> *buttons = dockButtons(stockBar);
     CGRect pill = pillIn(host, bar);
-    CGFloat inset = SGRDockInset(pill.size.width, kDockSize);
-    CGFloat gap = 8 + 0.75 * inset;
+    CGFloat inset = SGMusicDock() ? MIN(8,SGRDockInset(pill.size.width,kDockSize)) : SGRDockInset(pill.size.width, kDockSize);
+    CGFloat gap = SGMusicDock() ? 14 : 8 + 0.75 * inset;
     CGFloat middle = CGRectGetMidY(pill);
     CGRect left = CGRectMake(CGRectGetMinX(pill) + inset, middle - kDockSize / 2, kDockSize, kDockSize);
     CGRect right = CGRectOffset(left, pill.size.width - 2 * inset - kDockSize, 0);
@@ -600,7 +625,7 @@ static CGRect layoutDock(UIView *stockBar, UIView *host, UITabBar *bar, CGRect c
         }
     }
 
-    UIColor *accent = SGRAccent();
+    UIColor *accent = ((SGMusicDock() || SGMusicTheme()) ? SGMusicTabTint() : SGRAccent());
     for (NSUInteger i = 0; i < 2; i++) {
         SGRDockButton *button = buttons[i];
         UIView *source = (i == 0) ? leftSource : rightSource;
@@ -874,7 +899,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
     for (UIView *s in allSources) {
         if (s != buttons[0].source && s != buttons[1].source) [midSources addObject:s];
     }
-    BOOL showLabels = !SGFlag(SGRKeyNavbarHideLabels, YES);
+    BOOL showLabels = SGMusicDock() || !SGFlag(SGRKeyNavbarHideLabels, YES);
     UIView *selPill = selectionPillView(stockBar, host);
     NSArray<UIImageView *> *midViews = middleGlyphs(stockBar, host, midSources.count);
     NSArray<UILabel *> *labelViews = tabLabelViews(stockBar, host, showLabels ? allSources.count : 0);
@@ -943,7 +968,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             g.tintColor = b.glyph.tintColor;
             g.bounds = CGRectMake(0, 0, kDockSize, kDockSize);
         }
-        UIColor *accent = SGRAccent();
+        UIColor *accent = ((SGMusicDock() || SGMusicTheme()) ? SGMusicTabTint() : SGRAccent());
         UIColor *inactiveTint = [UIColor colorWithWhite:1 alpha:0.92];
         for (NSUInteger i = 0; i < midViews.count; i++) {
             UIImageView *g = midViews[i];
@@ -967,6 +992,11 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
                 UIFont *font = nil;
                 NSString *text = nil;
                 CGRect lr = barLabelRect(bar, s, i, ic, host, pillInHost, &font, &text);
+                if (SGMusicDock()) {
+                    font = [UIFont systemFontOfSize:10 weight:UIFontWeightMedium];
+                    if ([text.lowercaseString isEqual:@"your library"]) text = @"Library";
+                    lr.size.width = MAX(lr.size.width,ceil([text sizeWithAttributes:@{NSFontAttributeName:font}].width));
+                }
                 l.font = font;
                 l.text = text;
                 l.textColor = (s == activeSrc) ? accent : inactiveTint;
@@ -1409,6 +1439,7 @@ static void logBarOnce(UITabBar *bar) {
 static const CGFloat kStockRow = 49;
 
 static CGFloat glassHeight(UITabBar *bar, UIView *stockBar) {
+    if (SGMusicDock()) return 62;
     if (sg_room < 0.5 || sg_glassHeight <= 0) sg_glassHeight = [bar sizeThatFits:CGSizeMake(stockBar.bounds.size.width, kStockRow)].height;
     return sg_glassHeight;
 }
@@ -1476,7 +1507,7 @@ static void syncBar(UIView *stockBar) {
         [host addSubview:bar];
         objc_setAssociatedObject(stockBar, &kHostKey, host, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    UIColor *accent = SGRAccent();
+    UIColor *accent = ((SGMusicDock() || SGMusicTheme()) ? SGMusicTabTint() : SGRAccent());
     if (![bar.tintColor isEqual:accent]) bar.tintColor = accent;
     UIView *host = objc_getAssociatedObject(stockBar, &kHostKey);
 
@@ -1493,7 +1524,7 @@ static void syncBar(UIView *stockBar) {
             }
         }
     }
-    BOOL hideLabels = SGFlag(SGRKeyNavbarHideLabels, YES);
+    BOOL hideLabels = (!SGMusicDock() && SGFlag(SGRKeyNavbarHideLabels, YES));
 
     if (![sources isEqualToArray:bar.sources]) {
         NSMutableArray<UITabBarItem *> *items = [NSMutableArray array];

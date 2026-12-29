@@ -11,7 +11,7 @@ static __weak UIView *sg_moreButton, *sg_anchor;
 static __weak UIControl *sg_source;
 static BOOL sg_moved;
 static CGFloat sg_savedAlpha;
-static char kProxy;
+static char kProxy, kInvisibleMore;
 
 static NSString *sheetKind(void) {
     NSArray<NSString *> *parts = [SGURIString(SGPlayerState().track.URI) componentsSeparatedByString:@":"];
@@ -44,6 +44,16 @@ static void placeMenu(void) {
     BOOL changed = sg_moved != move;
     if (changed && move) sg_savedAlpha = button.alpha;
     sg_moved = move;
+    // Header reuse can reset alpha mid-transition. Keep a drawing mask
+    // while UIKit's real ellipsis lives in the information row.
+    CALayer *mask = objc_getAssociatedObject(button, &kInvisibleMore);
+    if (move && !button.layer.mask) {
+        if (!mask) {
+            mask = [CALayer layer];
+            objc_setAssociatedObject(button,&kInvisibleMore,mask,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        button.layer.mask = mask;
+    } else if (!move && mask && button.layer.mask == mask) button.layer.mask = nil;
     if (move && button.alpha > 0) button.alpha = 0;
     if (changed && !move) button.alpha = sg_savedAlpha;
     if (changed) {
@@ -59,7 +69,10 @@ void SGRPlayerMenuWatch(UIView *button) {
         // front must not survive as a second button in the title row.
         UIControl *previous = SGRSystemMenuFront(sg_source);
         if (previous.superview == sg_anchor) [previous removeFromSuperview];
-        if (sg_moved) sg_moreButton.alpha = sg_savedAlpha;
+        if (sg_moved) {
+            if (sg_moreButton.layer.mask == objc_getAssociatedObject(sg_moreButton,&kInvisibleMore)) sg_moreButton.layer.mask = nil;
+            sg_moreButton.alpha = sg_savedAlpha;
+        }
         sg_moved = NO;
         sg_moreButton = button;
         __block UIControl *control = [button isKindOfClass:UIControl.class] ? (UIControl *)button : nil;

@@ -1,3 +1,4 @@
+#import "Redesigned/Kit/SGMusicLook.h"
 #import <AVFoundation/AVFoundation.h>
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
@@ -149,6 +150,7 @@ static char kReadyContext;
     CGFloat fade = round(bounds.size.height * kDissolve);
     _dissolve.frame = CGRectMake(0, bounds.size.height - fade, bounds.size.width, fade);
     _motion.frame = bounds;
+    _scrim.hidden = _dissolve.hidden = SGMusicTheme();
     [CATransaction commit];
 }
 
@@ -289,7 +291,15 @@ static void applyHero(UIView *header, UIView *cover, CGFloat bottom) {
         SGLog(@"redesign album: hero %.0fpt across the top of the header", height);
     }
     if (height < kMinHero) return;
-    setFrame(hero, CGRectMake(0, 0, header.bounds.size.width, height));
+    if (SGMusicTheme()) {
+        CGFloat width = header.bounds.size.width;
+        CGFloat side = MIN(round(width * .662), height - 24);
+        setFrame(hero, CGRectMake(round((width-side)/2), height-side-18, side, side));
+        hero.layer.cornerRadius = 9;
+        hero.layer.cornerCurve = kCACornerCurveContinuous;
+        hero.layer.borderColor = [UIColor colorWithWhite:1 alpha:.12].CGColor;
+        hero.layer.borderWidth = .5;
+    } else setFrame(hero, CGRectMake(0, 0, header.bounds.size.width, height));
     hero.fieldColor = SGRAlbumFieldColor(header);
 
     [hero followCover:coverImageIn(cover)];
@@ -370,7 +380,11 @@ static SGRHeaderInfo *applyInfo(UIView *header, UIView *page) {
     UIView *shuffle = floatingIn(page, @"Components.UI.ShuffleButton", &kShuffleKey);
     UIView *add = SGRFindByIdentifier(header, @"Components.UI.AddToButton", &kAddKey);
     UIView *download = SGRFindByIdentifier(header, @"DownloadButton.Granular*", &kDownloadKey);
-    [info showAlbumShuffle:shuffle play:play download:download add:add playColor:SGRAlbumFieldColor(header)];
+    if (SGMusicTheme()) {
+        info.accessibilityIdentifier = @"Qiwi.MusicAlbum";
+        [info showShuffle:shuffle play:play trailing:add ?: download
+            trailingFallback:[UIImage systemImageNamed:add ? @"plus" : @"arrow.down"] playColor:SGRAlbumFieldColor(header)];
+    } else [info showAlbumShuffle:shuffle play:play download:download add:add playColor:SGRAlbumFieldColor(header)];
     // Only what the two floating buttons draw goes: a concealed layer still sends the actions the row fires.
     if (play) conceal(wrapperFor(play, page));
     if (shuffle) conceal(wrapperFor(shuffle, page));

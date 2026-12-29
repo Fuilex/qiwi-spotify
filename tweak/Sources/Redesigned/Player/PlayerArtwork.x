@@ -37,7 +37,7 @@ static void enforceCustomCoverInTilt(UIView *tilt);
 static CGFloat currentScale(void) {
     SPTPlayerState *state = SGPlayerState();
     if (!state.isPaused) return 1;
-    return SGRReduceMotion() ? 1 : kPausedScale;
+    return SGRReduceMotion() ? 1 : (SGRMusicStyle() ? 0.73 : kPausedScale);
 }
 
 // The child of the tilt view the size of the cover.

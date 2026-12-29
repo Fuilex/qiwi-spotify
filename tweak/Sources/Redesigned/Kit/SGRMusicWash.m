@@ -18,8 +18,9 @@ static NSString *const source =
 @" p += 0.08*cos(p.yx*float2(2.4,4.7)+float2(-t*.52,t*.66));\n"
 @" float x=smoothstep(-.22,1.18,p.x); float y=smoothstep(-.1,1.08,p.y);\n"
 @" float3 a=mix(c[0].rgb,c[1].rgb,x),b=mix(c[2].rgb,c[3].rgb,x);\n"
-@" float3 col=mix(mix(a,b,y),c[4].rgb,.40);\n"
-@" col *= 1.-.19*smoothstep(.57,1.,v.uv.y);\n"
+@" float3 col=mix(mix(a,b,y),c[4].rgb,.48);\n"
+@" float bloom = exp(-3.8*dot(p-float2(.36,.40),p-float2(.36,.40)));\n"
+@" col *= (.95+.18*bloom)*(1.-.54*smoothstep(.46,1.08,v.uv.y));\n"
 @" return float4(col,1.); }";
 
 @implementation SGRMusicWash {
@@ -108,8 +109,8 @@ static NSString *const source =
     for (NSUInteger i=0; i<5; i++) {
         CGFloat h=0, s=0, b=0, a=1, r=0, g=0, blue=0;
         [colors[i] getHue:&h saturation:&s brightness:&b alpha:&a];
-        UIColor *tone = [UIColor colorWithHue:h saturation:MIN(.69,s*.78)
-                                  brightness:.12+.26*b alpha:1];
+        UIColor *tone = [UIColor colorWithHue:h saturation:MIN(.76,s*.89)
+                                  brightness:.115+.235*b alpha:1];
         [tone getRed:&r green:&g blue:&blue alpha:&a];
         _from[i] = _to[i];
         _to[i] = (vector_float4){r,g,blue,0};

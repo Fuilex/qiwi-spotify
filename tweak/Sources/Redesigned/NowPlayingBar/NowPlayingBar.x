@@ -1,3 +1,5 @@
+#import "Redesigned/Kit/SGMusicLook.h"
+#import "Settings/SGModLanguage.h"
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRRepaint.h"
 #import "Redesigned/Kit/SGRTokens.h"
@@ -20,6 +22,10 @@ static const CGFloat kCardRadius = 24;
 
 // Inset only the visible surface. Spotify retains the original hit area.
 static CGRect visibleCard(CGRect frame) {
+    if (SGMusicDock() && frame.size.width >= 300) {
+        CGFloat width = MIN(frame.size.width, UIScreen.mainScreen.bounds.size.width-40);
+        return CGRectInset(frame,(frame.size.width-width)/2,MAX(0,(frame.size.height-48)/2));
+    }
     CGFloat dy = MIN(5, MAX(0, (frame.size.height - 48) / 2));
     return CGRectInset(frame, frame.size.width >= 300 ? 4 : 0, dy);
 }
@@ -376,6 +382,86 @@ static UIImage *customCardCover(void) {
     return path.length ? [UIImage imageWithContentsOfFile:path] : nil;
 }
 
+static void togglePlayback(void);
+@interface SGMusicMiniControls : UIView <SGPlayerStateObserver>
+@end
+@implementation SGMusicMiniControls {
+    UIButton *_play, *_skip;
+    UILabel *_song, *_by;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self=[super initWithFrame:frame])) return nil;
+    _play = [UIButton buttonWithType:UIButtonTypeCustom];
+    _skip = [UIButton buttonWithType:UIButtonTypeCustom];
+    _skip.accessibilityLabel = SGModText(@"Next track");
+    [_skip setImage:[UIImage systemImageNamed:@"forward.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium]] forState:UIControlStateNormal];
+    [_skip addAction:[UIAction actionWithHandler:^(__unused UIAction *a){
+        id<SPTPlayer> player = SGKaraokePlayer();
+        if ([player respondsToSelector:@selector(skipToNextTrack)]) [player skipToNextTrack];
+        else if ([player respondsToSelector:@selector(skipToNextTrackWithOptions:)]) [player skipToNextTrackWithOptions:nil];
+    }] forControlEvents:UIControlEventTouchUpInside];
+    [_play addAction:[UIAction actionWithHandler:^(__unused UIAction *a){ togglePlayback(); }] forControlEvents:UIControlEventTouchUpInside];
+    for (UIButton *btn in @[_play,_skip]) {
+        btn.tintColor = UIColor.whiteColor;
+        [self addSubview:btn];
+    }
+    _song = [UILabel new];
+    _by = [UILabel new];
+    _song.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    _by.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
+    _song.textColor = UIColor.whiteColor;
+    _by.textColor = [UIColor colorWithWhite:1 alpha:.86];
+    [self addSubview:_song]; [self addSubview:_by];
+    SGAddPlayerStateObserver(self);
+    [self playerStateDidChange:SGPlayerState()];
+    return self;
+}
+- (void)playerStateDidChange:(SPTPlayerState *)state {
+    _song.text = state.track.trackTitle;
+    _by.text = state.track.artistName;
+    _play.accessibilityLabel = SGModText(state.isPaused ? @"Play":@"Pause");
+    UIImage *icon = miniPlaybackIcon(state.isPaused);
+    if (_play.currentImage!=icon) {
+        [UIView transitionWithView:_play duration:SGRReduceMotion()?0:.15
+            options:UIViewAnimationOptionTransitionCrossDissolve|UIViewAnimationOptionAllowUserInteraction
+            animations:^{ [self->_play setImage:icon forState:UIControlStateNormal]; } completion:nil];
+    }
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w=self.bounds.size.width, y=CGRectGetMidY(self.bounds);
+    _play.frame=CGRectMake(w-98,y-22,44,44);
+    _skip.frame=CGRectMake(w-54,y-22,44,44);
+    _song.frame=CGRectMake(54,y-15,MAX(0,w-156),16);
+    _by.frame=CGRectMake(54,y,MAX(0,w-156),15);
+}
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *v=[super hitTest:point withEvent:event];
+    return v==self ? nil : v;
+}
+@end
+
+static void installMusicMini(UIView *card) {
+    static char key;
+    if (!SGMusicDock() || card.bounds.size.width<250 || !sg_cardArtwork || ![sg_cardArtwork isDescendantOfView:card]) return;
+    SGMusicMiniControls *buttons = objc_getAssociatedObject(card,&key);
+    if (!buttons) {
+        buttons = [[SGMusicMiniControls alloc] initWithFrame:CGRectZero];
+        objc_setAssociatedObject(card,&key,buttons,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [card addSubview:buttons];
+    }
+    CGRect frame = visibleCard(card.bounds);
+    if (!CGRectEqualToRect(buttons.frame,frame)) buttons.frame=frame;
+    SGForEachView(card, ^(UIView *v) {
+        if (v == card || v == buttons || [v isDescendantOfView:buttons] || v == sg_cardArtwork ||
+            [v isDescendantOfView:sg_cardArtwork] || [sg_cardArtwork isDescendantOfView:v]) return;
+        if ([v isKindOfClass:UILabel.class] || ([v isKindOfClass:UIControl.class] && v.bounds.size.width<120) ||
+            ([v isKindOfClass:UIImageView.class] && v.bounds.size.width<=40 && CGRectGetMidX(SGFrameIn(v,card))>card.bounds.size.width*.55))
+            v.alpha = 0;
+    });
+    if (card.subviews.lastObject!=buttons) [card bringSubviewToFront:buttons];
+}
+
 static void restyleCardContent(UIView *card) {
     if (!card || !SGIsInside(card, sgr_nowPlayingRoot)) return;
     sg_cardContent = card;
@@ -451,11 +537,16 @@ static void restyleCardContent(UIView *card) {
             // for the hand-off to the dock and the full player.
             CGFloat scale = MIN(1, SGRMiniCoverSide / MAX(1, outer.bounds.size.width));
             CGAffineTransform compact = CGAffineTransformMakeScale(scale, scale);
-            if (CGAffineTransformIsIdentity(outer.transform)) outer.transform = compact;
+            if (SGMusicDock()) {
+                CGFloat x = CGRectGetMinX(visibleCard(card.bounds))+30;
+                compact.tx = outer.transform.tx + x - CGRectGetMidX(inCard);
+                if (!CGAffineTransformEqualToTransform(outer.transform,compact)) outer.transform = compact;
+            } else if (CGAffineTransformIsIdentity(outer.transform)) outer.transform = compact;
             sg_cardArtwork = outer;
         }
     });
     ensureMiniProgress(card);
+    installMusicMini(card);
 }
 
 
@@ -579,14 +670,14 @@ static void togglePlayback(void);
     _open.frame = bounds;
     _progressBar.frame = bounds;
     _progressBar.layer.cornerRadius = MIN(kCardRadius, bounds.size.height / 2);
-    CGFloat dockedCoverX = MIN(15, MAX(9, (sg_pillRefWidth - 160) * 0.25));
+    CGFloat dockedCoverX = SGMusicDock() ? 15 : MIN(15, MAX(9, (sg_pillRefWidth - 160) * 0.25));
     CGFloat coverX = dockedCoverX + (sg_cardCoverX - dockedCoverX) * expandT;
     _cover.frame = CGRectMake(coverX, coverY, side, side);
     _cover.layer.cornerRadius = SGRMiniArtworkRadius(side, rounded);
     _cover.layer.cornerCurve = kCACornerCurveContinuous;
     CGFloat toggleWidth = MIN(kToggleWidth, bounds.size.width / 3);
     CGFloat dockedToggleCenterX = bounds.size.width - 6 - toggleWidth / 2;
-    CGFloat expandedToggleCenterX = bounds.size.width - sg_cardPlayRightOffset;
+    CGFloat expandedToggleCenterX = bounds.size.width - (SGMusicDock() ? 76 : sg_cardPlayRightOffset);
     CGFloat toggleCenterX = dockedToggleCenterX + (expandedToggleCenterX - dockedToggleCenterX) * expandT;
     CGFloat dockedToggleCenterY = bounds.size.height / 2;
     CGFloat targetToggleCenterY = sg_cardPlayCenterY >= 0 ? sg_cardPlayCenterY : dockedToggleCenterY;
@@ -599,7 +690,13 @@ static void togglePlayback(void);
     CGFloat left = dockedLeft + (sg_cardTextLeft - dockedLeft) * expandT;
     CGFloat toggleMinX = toggleCenterX - toggleWidth / 2;
     CGFloat accReserve = 0;
-    if (sg_cardAccessoriesImage && sg_cardAccessoriesRect.size.width > 14 && sg_cardRefWidth > 100) {
+    if (SGMusicDock()) {
+        _accessories.image = [UIImage systemImageNamed:@"forward.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium]];
+        _accessories.tintColor = UIColor.whiteColor;
+        _accessories.contentMode = UIViewContentModeCenter;
+        _accessories.bounds = CGRectMake(0,0,44,44);
+        _accessories.center = CGPointMake(bounds.size.width-32,CGRectGetMidY(bounds));
+    } else if (sg_cardAccessoriesImage && sg_cardAccessoriesRect.size.width > 14 && sg_cardRefWidth > 100) {
         if (_accessories.image != sg_cardAccessoriesImage) _accessories.image = sg_cardAccessoriesImage;
         CGFloat rightGap = sg_cardRefWidth - CGRectGetMaxX(sg_cardAccessoriesRect);
         CGFloat accX = bounds.size.width - rightGap - sg_cardAccessoriesRect.size.width;
@@ -737,7 +834,7 @@ static UIImage *bluetoothGlyphImage(UIColor *color) {
 - (void)showTitle:(NSString *)title artist:(NSString *)artist cover:(UIImage *)cover paused:(BOOL)paused {
     NSString *titleText = title ?: @"";
     NSString *artistText = artist ?: @"";
-    NSString *deviceText = sg_cardDeviceName ?: @"";
+    NSString *deviceText = SGMusicDock() ? @"" : (sg_cardDeviceName ?: @"");
     BOOL hasRealIcon = sg_cardDeviceIcon != nil && sg_cardDeviceIconSize.width > 4;
     NSString *renderKey = [NSString stringWithFormat:@"%@|%@|%@|%d", titleText, artistText, deviceText, hasRealIcon];
     if (![renderKey isEqualToString:_renderKey]) {
@@ -1203,7 +1300,16 @@ static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL ca
         // when the real card is visible so SGRMiniPlayer fades them smoothly out on collapse and in on expand!
         NSString *currentURI = SGURIString(SGPlayerState().track.URI) ?: @"";
         BOOL accStale = !sg_cardAccessoriesImage || ![currentURI isEqualToString:sg_cardAccessoriesTrackURI];
-        if ((captureAccessories || accStale) && cardRoot.window && sg_container.viewIfLoaded.alpha > 0.5 && !sg_dockAnimating) {
+        if (SGMusicDock()) {
+        sg_cardTitleFont = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+        sg_cardArtistFont = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
+        sg_cardTextLeft = 54;
+        sg_cardDeviceIcon = nil;
+        sg_cardTitleY = CGRectGetMidY(glass.bounds)-15; sg_cardTitleH = 16;
+        sg_cardArtistY = CGRectGetMidY(glass.bounds); sg_cardArtistH = 15;
+        return;
+    }
+    if ((captureAccessories || accStale) && cardRoot.window && sg_container.viewIfLoaded.alpha > 0.5 && !sg_dockAnimating) {
             __block CGRect accRect = CGRectNull;
             SGForEachView(cardRoot, ^(UIView *v) {
                 if (v == cardRoot || [v isKindOfClass:UILabel.class] || v == sg_miniProgressView) return;

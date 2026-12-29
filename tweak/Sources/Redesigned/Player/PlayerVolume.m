@@ -338,6 +338,11 @@ BOOL SGRPlayerPlaceVolume(UIView *stack, UIView *controls, UIView *row, CGFloat 
     CGFloat height = kRowHeight, room = below - above;
     if (SGRMusicStyle()) margin = round(stack.bounds.size.width * .08);
     CGRect frame = CGRectMake(margin, round((above + below - height) / 2), MAX(0, stack.bounds.size.width - 2 * margin), height);
+    if (SGRMusicStyle() && stack.superview.bounds.size.height >= 700 &&
+        stack.superview.bounds.size.height > stack.superview.bounds.size.width) {
+        CGFloat desired = [stack convertPoint:CGPointMake(0,stack.superview.bounds.size.height*.865) fromView:stack.superview].y;
+        if (desired-height/2 >= above && desired+height/2 <= below) frame.origin.y = round(desired-height/2);
+    }
     if (volume.matchTimeSlider) {
         UIView *player = stack.superview;
         UISlider *progress = (UISlider *)SGRFindByIdentifier(player, @"SPTNowPlayingSliderV2", &kProgressSliderKey);

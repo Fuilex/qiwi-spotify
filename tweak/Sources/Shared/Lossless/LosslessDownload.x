@@ -216,6 +216,8 @@ static void install(UIViewController *menu) {
         row = [[SGLosslessDownloadRow alloc] initWithFrame:CGRectMake(0, 0, width, kRowHeight)];
         row.tag = 1;   // sole row in the shared footer box (SGLosslessFooter.h)
         row.menu = menu;
+        // Setting tableFooterView can re-enter layout synchronously.
+        objc_setAssociatedObject(menu, &kRowKey, row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     // The single download row lives in the footer. Called on every layout so it returns when Spotify replaces the footer or the table changes width.
     if (!SGLosslessFooterPlace(table, row, width, kRowHeight)) {
@@ -225,7 +227,7 @@ static void install(UIViewController *menu) {
         }
         return;
     }
-    if (created) objc_setAssociatedObject(menu, &kRowKey, row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
 }
 
 %hook _TtC24ContextMenu_InternalImpl25ContextMenuViewController

@@ -1,3 +1,4 @@
+#import "Redesigned/Kit/SGMusicLook.h"
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
 #import "Settings/SGPageStyle.h"
@@ -32,6 +33,8 @@ NSArray<SGModRow *> *SGRAppearanceRows(void) {
     return @[
         profile,
         gradient,
+        SGWithSymbol(SGOptionRow(@"Apple Music", @"System font, white controls and album layout · restart Spotify", SGMusicThemeKey), @"music.note"),
+        SGWithSymbol(SGOptionRow(@"Library · Apple Music", @"Library shortcuts and collapsing header · restart Spotify", SGMusicLibraryKey), @"music.note.list"),
         SGWithSymbol(SGStatActionRow(@"Accent colour", nil, ^NSString *{ return SGRAccentLabel(); }, ^{ chooseAccent(); }), @"paintpalette"),
     ];
 }

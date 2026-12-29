@@ -1,3 +1,5 @@
+#import <AVKit/AVKit.h>
+#import <AVFoundation/AVFoundation.h>
 // Player redesign: the footer as the Music app's row of three glyphs, lyrics, devices and queue, spread
 // evenly across the player, and no share button.
 //
@@ -162,36 +164,100 @@ static SGRGlyphButton *lyricsGlyphIn(UIView *host) {
 
 #pragma mark - the row
 
-// Leave Spotify's hit targets and accessibility actions in place. Draw
-// the symbols as non-interactive siblings in the same moving element.
-static void footerSymbol(UIView *original, NSString *symbol) {
-    static char key, maskKey;
-    UIView *parent = original.superview;
-    if (!parent || CGRectIsEmpty(original.bounds)) return;
-    UIImageView *icon = objc_getAssociatedObject(original, &key);
-    CALayer *mask = objc_getAssociatedObject(original, &maskKey);
-    if (original.layer.mask && original.layer.mask != mask) {
-        icon.hidden = YES;
-        return;
+static __weak UIView *nativeQueue;
+static __weak UIButton *musicQueueButton;
+void SGMusicQueueIndicator(BOOL on) {
+    UIButton *button = musicQueueButton;
+    button.backgroundColor = on ? [UIColor colorWithWhite:1 alpha:.58] : UIColor.clearColor;
+    button.tintColor = on ? [UIColor colorWithWhite:.06 alpha:.95] : [UIColor colorWithWhite:1 alpha:.56];
+    button.accessibilityTraits = UIAccessibilityTraitButton | (on ? UIAccessibilityTraitSelected : 0);
+}
+void SGMusicOpenNativeQueue(void) {
+    if (SGMusicQueueOpen()) SGMusicToggleQueue();
+    UIView *source = nativeQueue;
+    if ([source isKindOfClass:UIControl.class]) {
+        UIControl *control = (UIControl *)source;
+        [control sendActionsForControlEvents:(control.allControlEvents & UIControlEventTouchUpInside)
+            ? UIControlEventTouchUpInside : UIControlEventPrimaryActionTriggered];
+    } else [source accessibilityActivate];
+}
+
+@interface SGMusicRoute : UIView
+@end
+@implementation SGMusicRoute {
+    UIImageView *_icon;
+    UILabel *_name;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self=[super initWithFrame:frame])) return nil;
+    _icon = [UIImageView new];
+    _icon.tintColor = [UIColor colorWithWhite:1 alpha:.6];
+    _icon.contentMode = UIViewContentModeCenter;
+    [self addSubview:_icon];
+    _name = [UILabel new];
+    _name.textColor = _icon.tintColor;
+    _name.textAlignment = NSTextAlignmentCenter;
+    _name.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    [self addSubview:_name];
+    AVRoutePickerView *picker = [[AVRoutePickerView alloc] initWithFrame:self.bounds];
+    picker.autoresizingMask = UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+    picker.tintColor = picker.activeTintColor = UIColor.clearColor;
+    [self addSubview:picker];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(routeChanged:) name:AVAudioSessionRouteChangeNotification object:nil];
+    return self;
+}
+- (void)routeChanged:(NSNotification *)note {
+    dispatch_async(dispatch_get_main_queue(), ^{ [self updateRoute]; });
+}
+- (void)didMoveToWindow { [super didMoveToWindow]; if (self.window) [self updateRoute]; }
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    _icon.frame = self.bounds;
+    _name.frame = CGRectMake((self.bounds.size.width-224)/2, self.bounds.size.height/2+21,224,19);
+}
+- (void)updateRoute {
+    AVAudioSessionPortDescription *out = AVAudioSession.sharedInstance.currentRoute.outputs.firstObject;
+    NSString *name = out.portName.lowercaseString;
+    BOOL phones = [out.portType isEqual:AVAudioSessionPortHeadphones] || [out.portType isEqual:AVAudioSessionPortBluetoothA2DP] ||
+        [out.portType isEqual:AVAudioSessionPortBluetoothHFP] || [out.portType isEqual:AVAudioSessionPortBluetoothLE];
+    NSString *symbol = @"airplayaudio";
+    if ([name containsString:@"airpods"]) symbol = [name containsString:@"pro"] ? @"airpodspro" :
+        ([name containsString:@"max"] ? @"airpodsmax" : @"airpods");
+    else if (phones) symbol = @"headphones";
+    _icon.image = [UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightMedium]]
+                  ?: [UIImage systemImageNamed:@"airplayaudio"];
+    _name.text = (phones || [out.portType isEqual:AVAudioSessionPortAirPlay] || [name containsString:@"airpods"]) ? out.portName : nil;
+}
+@end
+
+static void musicFooter(UIView *host, UIView *queue, UIView *glyph, CGFloat middleY) {
+    static char qKey, routeKey;
+    UIButton *button = objc_getAssociatedObject(host,&qKey);
+    SGMusicRoute *route = objc_getAssociatedObject(host,&routeKey);
+    if (!button) {
+        button = [UIButton buttonWithType:UIButtonTypeSystem];
+        button.accessibilityLabel = SGModText(@"Queue");
+        button.layer.cornerRadius = 19;
+        [button setImage:[UIImage systemImageNamed:@"list.bullet" withConfiguration:
+            [UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
+        [button addAction:[UIAction actionWithHandler:^(__unused UIAction *a){ SGMusicToggleQueue(); }] forControlEvents:UIControlEventTouchUpInside];
+        [host addSubview:button];
+        route = [[SGMusicRoute alloc] initWithFrame:CGRectMake(0,0,66,44)];
+        [host addSubview:route];
+        objc_setAssociatedObject(host,&qKey,button,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(host,&routeKey,route,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (!icon) {
-        UIImage *image = [UIImage systemImageNamed:symbol withConfiguration:
-            [UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightMedium]];
-        if (!image) return;
-        icon = [[UIImageView alloc] initWithImage:image];
-        icon.contentMode = UIViewContentModeCenter;
-        icon.tintColor = SGRSecondary();
-        icon.isAccessibilityElement = NO;
-        mask = [CALayer layer];
-        objc_setAssociatedObject(original, &key, icon, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(original, &maskKey, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (original.layer.mask != mask) original.layer.mask = mask;
-    if (icon.superview != parent) [parent insertSubview:icon aboveSubview:original];
-    icon.hidden = original.hidden;
-    icon.alpha = original.alpha;
-    icon.bounds = CGRectMake(0, 0, 34, 30);
-    icon.center = original.center;
+    host.clipsToBounds = NO;
+    nativeQueue = queue;
+    musicQueueButton = button;
+    BOOL rtl = host.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    queue.alpha = 0;
+    glyph.alpha = 0;
+    button.bounds = CGRectMake(0,0,38,38);
+    button.center = CGPointMake(round(host.bounds.size.width*(rtl ? .215 : .785)),middleY);
+    route.center = CGPointMake(round(host.bounds.size.width*.5),middleY);
+    if (host.subviews.lastObject != route) { [host bringSubviewToFront:button]; [host bringSubviewToFront:route]; }
+    SGMusicQueueIndicator(SGMusicQueueOpen());
 }
 
 static UIView *connectGlyphIn(UIView *holder) {
@@ -275,7 +341,9 @@ static void lowerRow(UIView *row) {
     CGFloat middle = [stack convertPoint:row.center toView:player].y;
     CGFloat height = player.bounds.size.height;
     CGFloat target = height - MAX(window.safeAreaInsets.bottom + kRowAboveSafeArea, kRowMinBottom);
-    CGFloat move = MAX(0, round(target - middle));
+    BOOL music = SGRMusicStyle() && height >= 700 && height > player.bounds.size.width;
+    if (music) target = MIN(height*.925, height-window.safeAreaInsets.bottom-27);
+    CGFloat move = music ? round(target-middle) : MAX(0, round(target - middle));
     CGAffineTransform down = CGAffineTransformMakeTranslation(0, move);
     if (!CGAffineTransformEqualToTransform(row.transform, down)) row.transform = down;
 
@@ -288,6 +356,12 @@ static void lowerRow(UIView *row) {
     BOOL volume = SGRPlayerVolumeOn() && controls;
     CGFloat share = volume ? 0 : kControlsShare, lift = volume ? kVolumeLift : 0;
     CGAffineTransform follow = CGAffineTransformMakeTranslation(0, controls ? round(move * share) - lift : 0);
+    if (music && controls) {
+        static char playKey;
+        UIView *play = SGRFindByIdentifier(above, @"SPTNowPlayingPlayButton", &playKey);
+        CGFloat origin = play ? CGRectGetMidY(SGFrameIn(play,player))-above.transform.ty : [stack convertPoint:above.center toView:player].y;
+        follow = CGAffineTransformMakeTranslation(0,round(height*.763-origin));
+    }
     if (above && controls && !CGAffineTransformEqualToTransform(above.transform, follow)) above.transform = follow;
     SGRPlayerPaintCover(stack);
     if (volume && !SGRPlayerPlaceVolume(stack, above, row, kVolumeMargin)) {
@@ -345,7 +419,8 @@ static void lowerRow(UIView *row) {
 
     SGRGlyphButton *lyrics = lyricsGlyphIn(host);
     lyrics.bounds = CGRectMake(0, 0, 44, 44);
-    lyrics.center = CGPointMake(round(width * (rtl ? kTrailing : kLeading)), middleY);
+    CGFloat start = SGRMusicStyle() ? .215 : kLeading;
+    lyrics.center = CGPointMake(round(width * (rtl ? 1-start : start)), middleY);
     SGRPlayerLyricsChanged();
 
     UIView *connect = SGRFindByIdentifier(host, @"Components.ConnectButtonOutputSwitcher", &kConnectKey);
@@ -372,8 +447,7 @@ static void lowerRow(UIView *row) {
     CGFloat queueFrom = moveTo(arrangedAround(queue, host), queue, CGPointMake(CGRectGetMidX(queue.bounds), CGRectGetMidY(queue.bounds)), host, round(width * (rtl ? kLeading : kTrailing)));
 
     if (SGRMusicStyle()) {
-        footerSymbol(glyph, @"airplayaudio");
-        footerSymbol(queue, @"list.bullet");
+        musicFooter(host, queue, glyph, middleY);
     }
     lowerRow(host);
     coverConnect(arrangedAround(connect, host), glyph);

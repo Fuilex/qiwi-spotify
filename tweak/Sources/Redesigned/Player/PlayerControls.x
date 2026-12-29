@@ -261,7 +261,7 @@ static void playGlyph(UIView *host) {
     }
 
     // Inside the button, over the disc it replaces, so it follows the button's own press.
-    SGRGlyphView *glyph = glyphFor(play, symbolFor(state.isPaused), SGRMusicStyle() ? 42 : kPlayGlyphSize);
+    SGRGlyphView *glyph = glyphFor(play, symbolFor(state.isPaused), SGRMusicStyle() ? 49 : kPlayGlyphSize);
     keepOnTop(glyph, button);
     if (!objc_getAssociatedObject(button, &kTargetBoundKey) && sg_controlsWatcher) {
         objc_setAssociatedObject(button, &kTargetBoundKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -290,6 +290,27 @@ static void playGlyph(UIView *host) {
     skipGlyph(host, @"SPTNowPlayingPreviousTrackButton", &kPreviousKey, @"backward.fill");
     skipGlyph(host, @"SPTNowPlayingNextTrackButton", &kNextKey, @"forward.fill");
     playGlyph(host);
+    if (SGRMusicStyle() && host.bounds.size.width > 270 && host.window &&
+        host.window.bounds.size.height > 0) {
+        BOOL queueAvailable = host.window.bounds.size.height >= 700 && host.window.bounds.size.height > host.window.bounds.size.width;
+        SGForEachView(host, ^(UIView *v) {
+            if (![v isKindOfClass:UIControl.class] || v.bounds.size.width > 85) return;
+            NSString *key = [NSString stringWithFormat:@"%@ %@ %@", v.accessibilityIdentifier ?: @"", NSStringFromClass(v.class), v.accessibilityLabel ?: @""].lowercaseString;
+            CGFloat x = CGRectGetMidX(SGFrameIn(v,host)) / host.bounds.size.width;
+            if ([key containsString:@"shuffle"] || [key containsString:@"repeat"] ||
+                [key containsString:@"повтор"] || [key containsString:@"перемеш"] || x < .135 || x > .865) {
+                static char movedKey;
+                NSNumber *previous = objc_getAssociatedObject(v,&movedKey);
+                if (queueAvailable) {
+                    if (!previous) objc_setAssociatedObject(v,&movedKey,@(v.alpha),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    v.alpha = 0;
+                } else if (previous) {
+                    v.alpha = previous.doubleValue;
+                    objc_setAssociatedObject(v,&movedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            }
+        });
+    }
 }
 
 - (void)viewDidDisappear:(BOOL)animated {

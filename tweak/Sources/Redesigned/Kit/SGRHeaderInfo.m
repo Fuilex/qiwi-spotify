@@ -1,3 +1,4 @@
+#import "Redesigned/Kit/SGMusicLook.h"
 #import "Core/SGCore.h"
 #import "SGRHeaderInfo.h"
 #import "SGRActionRow.h"
@@ -230,6 +231,8 @@ static BOOL setText(UILabel *label, NSString *text) {
     });
 }
 
+- (UIView *)playlistDownloadControl:(BOOL)independent { return independent ? _albumDownload : _trailing; }
+
 - (void)showAlbumShuffle:(UIView *)shuffle play:(UIView *)play download:(UIView *)download
                     add:(UIView *)add playColor:(UIColor *)playColor {
     if (!_albumControls) {
@@ -301,6 +304,18 @@ static BOOL setText(UILabel *label, NSString *text) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat width = self.bounds.size.width, text = MAX(0, width - 2 * kSide);
+    BOOL musicAlbum = SGMusicTheme() && [self.accessibilityIdentifier isEqual:@"Qiwi.MusicAlbum"];
+    if (musicAlbum) {
+        _title.font = [UIFont systemFontOfSize:21 weight:UIFontWeightBold];
+        _creator.font = [UIFont systemFontOfSize:19 weight:UIFontWeightRegular];
+        _length.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+        _length.textColor = [UIColor colorWithWhite:1 alpha:.60];
+        for (UIView *v in @[_shuffle,_trailing]) {
+            v.backgroundColor = [UIColor colorWithWhite:1 alpha:.09];
+            v.layer.cornerRadius = 24;
+            v.clipsToBounds = YES;
+        }
+    }
     CGFloat y = round(self.bounds.size.height - SGRHeaderInfoBottom - [self contentHeightForWidth:width] - [self cardBlockForWidth:width]);
 
     UILabel *previous = nil;
@@ -319,7 +334,7 @@ static BOOL setText(UILabel *label, NSString *text) {
     }
     if (previous) y += kRowAbove;
 
-    CGFloat side = SGRActionHeight;
+    CGFloat side = musicAlbum ? 48 : SGRActionHeight;
     if (_albumControls) {
         CGFloat playWidth = MIN(MAX(kPlayWidth, [_play sgr_width]), MAX(0, text - side - kRowSpacing));
         BOOL rtl = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
@@ -340,7 +355,7 @@ static BOOL setText(UILabel *label, NSString *text) {
         CGFloat limit = MAX(0, size.width - groupWidth);
         if (_albumControls.contentOffset.x > limit) _albumControls.contentOffset = CGPointMake(limit, 0);
     } else {
-        CGFloat playWidth = MAX(kPlayWidth, [_play sgr_width]);
+        CGFloat playWidth = musicAlbum ? MIN(156, text - 2*side - 2*kRowSpacing) : MAX(kPlayWidth, [_play sgr_width]);
         CGRect play = CGRectMake(round((width - playWidth) / 2), y, playWidth, side);
         _play.frame = play;
         _shuffle.frame = CGRectMake(CGRectGetMinX(play) - kRowSpacing - side, y, side, side);

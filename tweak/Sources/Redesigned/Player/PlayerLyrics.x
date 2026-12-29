@@ -250,11 +250,122 @@ static void clipTitle(UIView *element, CGFloat width) {
 }
 
 // The unit's row lays its arranged views out after the unit's own pass, so the transforms go on after it.
+
+// Shift rows in the player's coordinate space. UIKit's stack still owns the
+// untransformed frames. Relay touches that fall outside those original bounds.
+@interface SGMusicReach : UIView
+@property(nonatomic,weak) UIView *info;
+@property(nonatomic,weak) UIView *duration;
+@end
+@implementation SGMusicReach
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    for (UIView *unit in @[self.info ?: self,self.duration ?: self]) {
+        if (unit == self || unit.hidden || unit.alpha < .01) continue;
+        UIView *hit = [unit hitTest:[unit convertPoint:point fromView:self] withEvent:event];
+        if (hit && hit != unit) return hit;
+    }
+    return nil;
+}
+@end
+
+static UIView *queueView;
+BOOL SGMusicQueueOpen(void) { return queueView != nil; }
+static void replace(void);
+static void setOpen(BOOL open, BOOL animated);
+static BOOL musicPortrait(UIView *host) {
+    return SGRMusicStyle() && host.bounds.size.height >= 700 && host.bounds.size.height > host.bounds.size.width;
+}
+static CGFloat musicTop(UIView *host) {
+    return MAX(host.safeAreaInsets.top+32, round(host.bounds.size.height*.109));
+}
+static void musicLayout(UIView *host) {
+    UIView *info = sg_info.viewIfLoaded, *duration = sg_duration.viewIfLoaded;
+    UIView *list = SGRPlayerCoverList();
+    if (!info || !duration || !SGRMusicStyle()) return;
+    static char reachKey, sliderKey;
+    SGMusicReach *reach = objc_getAssociatedObject(host,&reachKey);
+    if (!musicPortrait(host)) {
+        reach.hidden = YES;
+        duration.transform = CGAffineTransformIdentity;
+        list.transform = CGAffineTransformIdentity;
+        if (queueView) { [queueView removeFromSuperview]; queueView = nil; list.alpha = 1; SGMusicQueueIndicator(NO); }
+        return;
+    }
+    if (!reach) {
+        reach = [SGMusicReach new];
+        [host addSubview:reach];
+        objc_setAssociatedObject(host,&reachKey,reach,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    reach.hidden = NO;
+    reach.info = info;
+    reach.duration = duration;
+    reach.frame = host.bounds;
+    CGFloat height = host.bounds.size.height, width = host.bounds.size.width;
+    CGFloat top = musicTop(host);
+    CGFloat baseline = height*.66;
+    UIView *slider = objc_getAssociatedObject(duration,&sliderKey);
+    if (!slider || ![slider isDescendantOfView:duration]) {
+        __block UIView *found = nil;
+        SGForEachView(duration, ^(UIView *v){ if ([v isKindOfClass:UISlider.class]) found = v; });
+        slider = found;
+        if (slider) objc_setAssociatedObject(duration,&sliderKey,slider,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGFloat origin = slider ? CGRectGetMidY(SGFrameIn(slider,host))-duration.transform.ty :
+        CGRectGetMinY(untransformed(duration,host))+10;
+    CGAffineTransform bar = CGAffineTransformMakeTranslation(0,round(baseline-origin));
+    if (!CGAffineTransformEqualToTransform(duration.transform,bar)) duration.transform = bar;
+    SGForEachView(duration, ^(UIView *v) {
+        if (![v isKindOfClass:UILabel.class]) return;
+        UILabel *label = (UILabel *)v;
+        UIColor *ink = [UIColor colorWithWhite:1 alpha:.43];
+        if (![label.textColor isEqual:ink]) label.textColor = ink;
+        UIFont *font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
+        if (![label.font isEqual:font]) label.font = font;
+    });
+    if (list && !sg_open) {
+        CGRect cover = SGRPlayerCoverFrameIn(host);
+        if (!CGRectIsNull(cover) && cover.size.width > 100) {
+            CGFloat center = MIN(top+width*.44,height*.591-width*.44-36);
+            CGFloat y = round(center-CGRectGetMidY(cover)+list.transform.ty);
+            if (fabs(y)<height*.21 && fabs(y-list.transform.ty)>.25)
+                list.transform = CGAffineTransformMakeTranslation(0,y);
+        }
+    }
+    if (queueView) {
+        list.alpha = 0;
+        queueView.frame = CGRectMake(0,top,width,baseline-top-14);
+        if (queueView.superview != host) [host addSubview:queueView];
+    }
+}
+void SGMusicToggleQueue(void) {
+    UIView *host = sg_host;
+    if (sg_moving) return;
+    if (!queueView && (!musicPortrait(host) || !host.window)) { SGMusicOpenNativeQueue(); return; }
+    if (sg_open) setOpen(NO,NO);
+    UIView *old = queueView;
+    queueView = old ? nil : SGMusicMakeQueue();
+    BOOL animate = host.window && !UIAccessibilityIsReduceMotionEnabled();
+    if (queueView) queueView.alpha = 0;
+    [UIView animateWithDuration:animate ? .38 : 0 delay:0 usingSpringWithDamping:.94 initialSpringVelocity:0
+        options:UIViewAnimationOptionBeginFromCurrentState|UIViewAnimationOptionAllowUserInteraction animations:^{
+            replace();
+            SGRPlayerCoverList().alpha = old ? 1 : 0;
+            queueView.alpha = 1;
+            old.alpha = 0;
+            SGMusicQueueIndicator(queueView != nil);
+        } completion:^(__unused BOOL finished){ [old removeFromSuperview]; }];
+}
+
 static void placeTitleRow(SGRLyricsLayout l) {
     UIView *info = sg_info.viewIfLoaded;
     if (!info) return;
     [SGRowIn(info) layoutIfNeeded];
     CGFloat lift = sg_open ? l.lift : 0, shift = sg_open ? l.shift : 0;
+    if (musicPortrait(sg_host) && !sg_open && sg_titleElement) {
+        CGFloat target = queueView ? musicTop(sg_host)+35 : sg_host.bounds.size.height*.591;
+        CGFloat current = CGRectGetMidY(untransformed(sg_titleElement,sg_host))-info.transform.ty;
+        lift = target-current;
+    }
     CGAffineTransform rise = CGAffineTransformMakeTranslation(0, round(lift));
     if (!CGAffineTransformEqualToTransform(info.transform, rise)) info.transform = rise;
     UIView *title = sg_titleElement;
@@ -265,7 +376,8 @@ static void placeTitleRow(SGRLyricsLayout l) {
     CGFloat dy = 0;
     BOOL music = SGRMusicStyle();
     if (music && !sg_open) shift = MAX(0, round(info.bounds.size.width * 0.08) - CGRectGetMinX(original));
-    if (music && !sg_open && SGFlag(SGRKeyInlineLyrics, NO) && !SGLyricsStandAsideForEevee() &&
+    if (queueView) shift += 82;
+    if (music && !queueView && !sg_open && SGFlag(SGRKeyInlineLyrics, NO) && !SGLyricsStandAsideForEevee() &&
         CGRectGetHeight(original) + 18 <= CGRectGetHeight(info.bounds)) {
         dy = MIN(0, CGRectGetHeight(info.bounds) - 20 - CGRectGetMaxY(original));
         dy = MAX(-MAX(0, CGRectGetMinY(original)), dy);
@@ -275,7 +387,7 @@ static void placeTitleRow(SGRLyricsLayout l) {
     // Closed it reaches as far as Spotify meant it to; moved, only as far as the controls it moved toward.
     CGFloat room = CGFLOAT_MAX;
     if (sg_open) room = trailingEdgeIn(info) - kTitleGap - (CGRectGetMinX(untransformed(title, info)) + shift);
-    CGFloat actionsEdge = music ? SGRLayoutTrackActions(info, title, sg_open) : CGFLOAT_MAX;
+    CGFloat actionsEdge = music ? SGRLayoutTrackActions(info, title, sg_open || queueView != nil) : CGFLOAT_MAX;
     if (actionsEdge < CGFLOAT_MAX) room = MIN(room, MAX(0, actionsEdge - CGRectGetMinX(SGFrameIn(title, info))));
     clipTitle(title, room);
 }
@@ -745,6 +857,7 @@ static void setOpen(BOOL open, BOOL animated) {
 }
 
 void SGRPlayerToggleLyrics(void) {
+    if (queueView) SGMusicToggleQueue();
     if (!sg_open && !SGRPlayerLyricsAvailable()) return;
     setOpen(!sg_open, YES);
 }
@@ -764,12 +877,12 @@ static void refreshPlayerInfoLabels(void) {
     UILabel *artist = (UILabel *)SGRFindByIdentifier(host, @"now-playing-subtitle-label", &kArtistKey);
     if (SGRMusicStyle() && !UIContentSizeCategoryIsAccessibilityCategory(host.traitCollection.preferredContentSizeCategory)) {
         if ([title isKindOfClass:UILabel.class]) {
-            UIFont *bold = [UIFont systemFontOfSize:20 weight:UIFontWeightSemibold];
+            UIFont *bold = [UIFont systemFontOfSize:(queueView || sg_open) ? 17 : 20 weight:UIFontWeightSemibold];
             if (![title.font isEqual:bold]) title.font = bold;
             if (![title.textColor isEqual:UIColor.whiteColor]) title.textColor = UIColor.whiteColor;
         }
         if ([artist isKindOfClass:UILabel.class]) {
-            UIFont *medium = [UIFont systemFontOfSize:19 weight:UIFontWeightRegular];
+            UIFont *medium = [UIFont systemFontOfSize:(queueView || sg_open) ? 15 : 19 weight:UIFontWeightRegular];
             UIColor *secondary = [UIColor colorWithWhite:1 alpha:0.68];
             if (![artist.font isEqual:medium]) artist.font = medium;
             if (![artist.textColor isEqual:secondary]) artist.textColor = secondary;
@@ -803,6 +916,7 @@ static void replace(void) {
     refreshPlayerInfoLabels();
     if (!host || sg_moving) return;   // a pass in the middle of the transition would cut it short
     static NSUInteger lookedAgain;
+    musicLayout(host);
     SGRLyricsLayout l = layoutIn(host);
     if (sg_open && !l.ok) {
         // A new track rebuilds the units' views, and the pass that runs before those have laid out measures
@@ -824,7 +938,7 @@ static void replace(void) {
     }
     lookedAgain = 0;
     placeTitleRow(l);
-    sg_floating.viewIfLoaded.alpha = sg_open ? 0 : 1;
+    sg_floating.viewIfLoaded.alpha = (sg_open || queueView) ? 0 : 1;
     if (!sg_open) return;
     SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(host, &kOverlayKey);
     if (!overlay.superview) return;
@@ -861,6 +975,7 @@ static void replace(void) {
 
 // The bar morphs back out of a full size cover as the player closes, so the thumbnail is put away first.
 - (void)viewWillDisappear:(BOOL)animated {
+    if (queueView) SGMusicToggleQueue();
     if (sg_open) setOpen(NO, NO);
     %orig;
 }

@@ -1,3 +1,6 @@
+#import "Shared/Lossless/SLDownloadsPage.h"
+#import "Shared/Lossless/SLSoulseekAccountPage.h"
+#import "Shared/Lossless/SGLossless.h"
 #import "Core/SGCore.h"
 #import "Settings/SGPage.h"
 #import "Settings/SGPageStyle.h"
@@ -346,6 +349,15 @@ static UIViewController *modSettingsPage(void) {
         pageRow(@"Player", @"play.circle", ^UIViewController *{ return SGPlayerSettingsPage(); }),
         pageRow(@"Lyrics", @"quote.bubble", ^UIViewController *{ return SGLyricsSettingsPage(); }),
         downloads,
+        pageRow(@"Lossless · Soulseek", @"waveform", ^UIViewController *{
+            return [[SGModPage alloc] initWithTitle:@"Lossless · Soulseek" intro:nil sections:@[
+                SGSection(nil, @[
+                    SGPageRow(@"Soulseek account", ^UIViewController *{ return [SLSoulseekAccountPage new]; }),
+                    SGPageRow(@"Lossless downloads", ^UIViewController *{ return [SLDownloadsPage new]; }),
+                    SGOptionRow(@"Lossless files", @"Restart Spotify to enable playback and track downloads", SGKeyLossless)
+                ])
+            ] footer:@"Hold the download button on a playlist to download its tracks in Lossless."];
+        }),
         pageRow(@"Lock Screen", @"lock.iphone", ^UIViewController *{ return SGLockScreenSettingsPage(); }),
         audioEffects,
         autoMix,

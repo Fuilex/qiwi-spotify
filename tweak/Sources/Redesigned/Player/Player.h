@@ -9,6 +9,11 @@ FOUNDATION_EXPORT BOOL SGRNativePlayerOpening(id<UIViewControllerContextTransiti
 // The field behind the player.
 #define SGRKeyPlayerStyle @"qiwi.player.style"
 BOOL SGRMusicStyle(void);
+UIView *SGMusicMakeQueue(void);
+BOOL SGMusicQueueOpen(void);
+void SGMusicToggleQueue(void);
+void SGMusicOpenNativeQueue(void);
+void SGMusicQueueIndicator(BOOL on);
 #define SGRKeyPlayerBackground (SGRMusicStyle() ? @"qiwi.player.music.background" : @"spotifyglass.redesign.player.background")
 #define SGRKeyPlayerAnimatedFallback @"spotifyglass.redesign.player.animatedFallback"
 typedef NS_ENUM(NSInteger, SGRPlayerBackgroundKind) {
