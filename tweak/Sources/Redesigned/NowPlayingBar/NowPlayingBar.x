@@ -472,17 +472,22 @@ static void togglePlayback(void);
 }
 - (void)syncArtwork:(UIImage *)image {
     UIView *source = sg_cardArtwork;
-    BOOL usable = source && image && source != self && ![self isDescendantOfView:source] &&
+    BOOL canMask = source && image && source != self && ![self isDescendantOfView:source] &&
         ![source isDescendantOfView:self] && (!source.layer.mask || source.layer.mask == _clearMask);
-    if (_masked && (_masked != source || !usable)) {
+    if (_masked && (_masked != source || !canMask)) {
         if (_masked.layer.mask == _clearMask) _masked.layer.mask = nil;
         _masked = nil;
     }
-    _art.hidden = !usable;
-    if (!usable) return;
-    if (_art.image != image) _art.image = image;
-    if (source.layer.mask != _clearMask) source.layer.mask = _clearMask;
-    _masked = source;
+    if (image) {
+        if (_art.image != image) _art.image = image;
+        _art.hidden = NO;
+    } else if (!_art.image) {
+        _art.hidden = YES;
+    }
+    if (canMask) {
+        if (source.layer.mask != _clearMask) source.layer.mask = _clearMask;
+        _masked = source;
+    }
 }
 - (void)dealloc {
     if (_masked.layer.mask == _clearMask) _masked.layer.mask = nil;
@@ -1073,7 +1078,14 @@ static BOOL hasTrack(void) {
 }
 
 void SGRNowPlayingBarRefresh(void) {
+    UIView *containerView = sg_container.viewIfLoaded;
+    if (!sg_docked && !sg_dockAnimating && containerView) {
+        if (containerView.hidden) containerView.hidden = NO;
+        if (containerView.alpha < 0.99) containerView.alpha = 1;
+        containerView.userInteractionEnabled = YES;
+    }
     if (sg_cardContent && SGIsInside(sg_cardContent, sgr_nowPlayingRoot)) restyleCardContent(sg_cardContent);
+    if (SGMusicDock()) [musicControls syncArtwork:SGRNowPlayingTransitionArtwork()];
     updateMiniProgress();
     [sg_mini setNeedsLayout];
     if (!sg_dockAnimating) [sg_mini layoutIfNeeded];
@@ -1726,6 +1738,7 @@ static void styleNowPlayingBar(UIViewController *container) {
                                                        queue:NSOperationQueue.mainQueue
                                                   usingBlock:^(NSNotification *note) {
         updateMiniProgress();
+        if (!SGRPlayerIsTransitioning()) SGRNowPlayingBarRefresh();
     }];
     sg_miniWatcher = [SGRMiniPlayerWatcher new];
     SGAddPlayerStateObserver(sg_miniWatcher);

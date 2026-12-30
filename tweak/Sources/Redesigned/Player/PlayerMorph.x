@@ -1149,8 +1149,8 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             v.transform = prop.transform;
         }
         if (bar && self->_follows) {
-            bar.hidden = self->_savedBarHidden;
-            bar.alpha = self->_savedBarAlpha;
+            bar.hidden = self->_opening ? self->_savedBarHidden : NO;
+            bar.alpha = self->_opening ? self->_savedBarAlpha : 1.0;
         }
         if (tabBarSnap) {
             tabBarSnap.alpha = self->_savedTabBarAlpha;
@@ -1187,10 +1187,12 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             SGRPlayerHeaderRefreshGlass(YES);
             SGRPlayerMixPillRefreshGlass();
             SGRPlayerRefreshFooterLayout();
+            SGRNowPlayingBarRefresh();
         });
     } else {
         dispatch_async(dispatch_get_main_queue(), ^{
             SGRPlayerRefreshFooterLayout();
+            SGRNowPlayingBarRefresh();
         });
     }
 }

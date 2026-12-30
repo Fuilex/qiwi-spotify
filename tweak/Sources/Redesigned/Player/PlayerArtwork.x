@@ -54,8 +54,40 @@ static UIView *coverIn(UIView *tilt) {
 }
 
 static void updateCaption(UIView *host);
-// Keep native lyric containers inside the artwork cell suppressed without
-// installing a tight clip mask that slices the cover's drop shadow.
+static char kCellHideMaskKey;
+
+// Hide every sibling of the artwork chain inside CoverArtCellImpl (Spotify 9.1.90
+// mounts inline lyrics directly inside the cell under varying Swift view classes),
+// without masking the cell itself so the cover's drop shadow is never clipped.
+static void suppressCellLyrics(UIView *cell, UIView *tilt) {
+    if (!cell || !tilt || ![tilt isDescendantOfView:cell]) return;
+    BOOL suppress = SGRMusicStyle() || !SGFlag(SGRKeyInlineLyrics, NO);
+    for (UIView *cur = tilt; cur && cur != cell; cur = cur.superview) {
+        UIView *parent = cur.superview;
+        if (!parent) break;
+        for (UIView *sub in parent.subviews) {
+            if (sub == cur || [sub isKindOfClass:SGRShadowPlate.class]) continue;
+            if ([NSStringFromClass(sub.class) containsString:@"LyricsContainerView"]) {
+                updateCaption(sub);
+            }
+            CALayer *mask = objc_getAssociatedObject(sub, &kCellHideMaskKey);
+            if (suppress) {
+                if (!mask) {
+                    mask = [CALayer layer];
+                    objc_setAssociatedObject(sub, &kCellHideMaskKey, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                if (!sub.layer.mask || sub.layer.mask == mask) sub.layer.mask = mask;
+                if (!sub.hidden) sub.hidden = YES;
+                if (sub.alpha != 0) sub.alpha = 0;
+            } else if (mask && sub.layer.mask == mask) {
+                sub.layer.mask = nil;
+                if (sub.hidden) sub.hidden = NO;
+                if (sub.alpha == 0) sub.alpha = 1;
+            }
+        }
+    }
+}
+
 static void limitArtworkBand(UIView *tilt) {
     static char clipKey;
     UIView *cell = tilt.superview;
@@ -64,12 +96,7 @@ static void limitArtworkBand(UIView *tilt) {
     if (!cell) return;
     CALayer *clip = objc_getAssociatedObject(cell, &clipKey);
     if (clip && cell.layer.mask == clip) cell.layer.mask = nil;
-    if (SGRMusicStyle() || !SGFlag(SGRKeyInlineLyrics, NO)) {
-        SGForEachView(cell, ^(UIView *v) {
-            if (v == tilt || [v isDescendantOfView:tilt] || [tilt isDescendantOfView:v]) return;
-            if ([NSStringFromClass(v.class) containsString:@"LyricsContainerView"]) updateCaption(v);
-        });
-    }
+    suppressCellLyrics(cell, tilt);
 }
 
 static BOOL inCoverCell(UIView *tilt) {
@@ -380,6 +407,29 @@ void SGRRefreshLyricPreviews(void) {
 BOOL SGRUseArtistLyricPreview(void) {
     return SGRMusicStyle() && SGFlag(SGRKeyInlineLyrics, NO);
 }
+
+%hook _TtC28NowPlaying_ContentLayersImpl16CoverArtCellImpl
+- (void)layoutSubviews {
+    %orig;
+    UIView *cell = (UIView *)self;
+    for (UIView *tilt in sg_tilts) {
+        if ([tilt isDescendantOfView:cell]) {
+            suppressCellLyrics(cell, tilt);
+            break;
+        }
+    }
+}
+- (void)didAddSubview:(UIView *)subview {
+    %orig;
+    UIView *cell = (UIView *)self;
+    for (UIView *tilt in sg_tilts) {
+        if ([tilt isDescendantOfView:cell]) {
+            suppressCellLyrics(cell, tilt);
+            break;
+        }
+    }
+}
+%end
 
 %hook _TtC22Lyrics_NPVContainerKit19LyricsContainerView
 - (void)didMoveToWindow {
