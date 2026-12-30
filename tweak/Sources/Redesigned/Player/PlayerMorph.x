@@ -78,22 +78,22 @@ typedef struct {
 } SGRMorphConfig;
 
 static const SGRMorphConfig kMorphConfig = {
-    // Calibrated against 25fps/60fps iOS 26 Apple Music open/close recordings:
-    // silky unhurried bloom on open; tactile ~8pt downward cushion dip & rebound on close.
-    .openResponse = 0.405,
-    .openDamping = 0.85,
-    .closeResponse = 0.395,
-    .closeDamping = 0.785,
-    .releaseCloseResponse = 0.385,
-    .releaseCloseDamping = 0.79,
+    // Now that CompactOverlayTransition's transitionDuration is extended to 0.62s
+    // (no longer killing our spring at 0.24s!), these authentic Apple Music springs
+    // play 100% through their silky deceleration & ~9pt close cushion dip.
+    .openResponse = 0.435,
+    .openDamping = 0.86,
+    .closeResponse = 0.425,
+    .closeDamping = 0.77,
+    .releaseCloseResponse = 0.40,
+    .releaseCloseDamping = 0.78,
 
     .settlePosEps = 0.0012,
     .settleVelEps = 0.012,
     .emergencyTimeout = 1.45,
 
-    // Material continuity: stays genuinely translucent frosted blur through the first half
-    // of expansion (matching Apple Music open_sheet), then blooms into full luminous album color
-    // and live SGRArtworkField before the spring settling tail ends (zero handoff blink).
+    // Material continuity: real Liquid Glass card through the first half of expansion,
+    // blooming seamlessly into luminous album wash before spring settle.
     .dimMaxAlpha = 0.44,
     .dimPullMinAlpha = 0.08,
     .fieldMinAlpha = 0.14,
@@ -737,13 +737,12 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
-        // Use fast hardware Gaussian blur during full-screen morph (resizing live UIGlassEffect
-        // refraction to 402x874 at 120 Hz stalls the GPU and drops frames on ProMotion).
+        // Restore genuine iOS 26 Liquid Glass material on the morphing card (matching dock material).
         if (SGRReduceTransparency()) {
             self->_sheet = [[UIView alloc] initWithFrame:initialSheet];
             self->_sheet.backgroundColor = SGRSolidGlassFill();
         } else {
-            UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterialDark]];
+            UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
             blur.frame = initialSheet;
             blur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
             self->_sheet = blur;
@@ -983,7 +982,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     CGRect startCover = _barArtworkRect;
     CGFloat startRadius = _cardRadius;
     CGFloat travel = p;
-    CGFloat travelY = MAX(-0.028, MIN(1.022, pRaw));
+    CGFloat travelY = MAX(-0.032, MIN(1.022, pRaw));
     if (_handoff.valid) {
         CGFloat anchor = clamp01(_handoff.progress);
         if (_opening && anchor < 1.0) {
@@ -1644,11 +1643,11 @@ static SGRMorphCoordinator *sg_activeCoordinator;
     }
 
     CFTimeInterval now = CACurrentMediaTime();
-    // Sample the spring on the display clock. Main-thread callback jitter
-    // should not turn into uneven spacing between consecutive rendered poses.
+    // Sample the spring on the display clock. On frame 0 use a clean single vsync step
+    // so transition setup work never causes a 20% jump on the very first rendered frame.
     CFTimeInterval frameTime = link.targetTimestamp;
-    double dt = _lastTickTime > 0 ? frameTime - _lastTickTime
-                                  : MIN(1.0 / 60.0, frameTime - link.timestamp);
+    double stepNom = MAX(1.0 / 120.0, MIN(1.0 / 60.0, frameTime - link.timestamp));
+    double dt = _lastTickTime > 0 ? frameTime - _lastTickTime : stepNom;
     _lastTickTime = MAX(_lastTickTime, frameTime);
     if (dt < 0.0) dt = 0.0;
 
@@ -1887,8 +1886,28 @@ static void startCompactTransition(id transition, id<UIViewControllerContextTran
     objc_setAssociatedObject(transition, &kTransitionSessionKey, @(sid), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+static void extendCompactDuration(id transition, double minDuration) {
+    if (!transition || SGRReduceMotion()) return;
+    Ivar iv = class_getInstanceVariable(object_getClass(transition), "transitionDuration");
+    if (!iv) return;
+    const char *enc = ivar_getTypeEncoding(iv);
+    if (enc && enc[0] == 'd') {
+        double *ptr = (double *)((char *)(__bridge void *)transition + ivar_getOffset(iv));
+        if (*ptr < minDuration) *ptr = minDuration;
+    }
+}
+
 %hook _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition
+- (NSTimeInterval)transitionDuration:(id<UIViewControllerContextTransitioning>)transitionContext {
+    NSTimeInterval base = %orig;
+    if (SGRReduceMotion()) return base;
+    return MAX(base, 0.64);
+}
+
 - (void)animateTransition:(id<UIViewControllerContextTransitioning>)context {
+    if (!objc_getAssociatedObject(self, &kStartingInteractionKey)) {
+        extendCompactDuration(self, 0.64);
+    }
     %orig;
     if (!objc_getAssociatedObject(self, &kStartingInteractionKey)) startCompactTransition(self, context, NO);
 }

@@ -116,7 +116,59 @@ static char kLaunchStoryboardKey;
 %end
 %end
 
+static BOOL isSlowConnectionSnackbar(UIView *view) {
+    if (!view) return NO;
+    __block BOOL match = NO;
+    SGForEachView(view, ^(UIView *v) {
+        if (match || ![v isKindOfClass:UILabel.class]) return;
+        NSString *txt = ((UILabel *)v).text.lowercaseString;
+        if (!txt.length) return;
+        if ([txt containsString:@"slow connection"] || [txt containsString:@"poor connection"] ||
+            [txt containsString:@"weak connection"] || [txt containsString:@"медленное соединен"] ||
+            [txt containsString:@"медленный интернет"] || [txt containsString:@"слабое соединен"] ||
+            [txt containsString:@"низкая скорость"]) {
+            match = YES;
+        }
+    });
+    return match;
+}
+
+%group SlowConnectionBanner
+%hook SPTSnackbarViewPresenter
+- (void)showSnackbarView:(UIView *)view completion:(void (^)(BOOL))completion {
+    if (isSlowConnectionSnackbar(view)) {
+        if (completion) completion(NO);
+        return;
+    }
+    %orig;
+}
+%end
+
+%hook SPTSnackbarView
+- (void)didMoveToWindow {
+    %orig;
+    UIView *v = (UIView *)self;
+    if (v.window && isSlowConnectionSnackbar(v)) {
+        v.hidden = YES;
+        v.alpha = 0;
+    }
+}
+%end
+
+%hook SPTSnackbarViewFactoryView
+- (void)didMoveToWindow {
+    %orig;
+    UIView *v = (UIView *)self;
+    if (v.window && isSlowConnectionSnackbar(v)) {
+        v.hidden = YES;
+        v.alpha = 0;
+    }
+}
+%end
+%end
+
 %ctor {
+    %init(SlowConnectionBanner);
     if (SGFlag(SGHideLaunchLogoKey, NO)) {
         %init(LaunchLogo);
     }

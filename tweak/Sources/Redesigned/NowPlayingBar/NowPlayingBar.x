@@ -72,6 +72,7 @@ static __weak SGMusicMiniControls *musicControls;
 static void installMusicMini(UIView *card);
 static UIImage *sg_cachedBarContentSnap;
 static NSString *sg_snapshotURI;
+static BOOL sg_snapshotPaused;
 
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) {
     UIVisualEffectView *glass = sg_cardGlass;
@@ -101,11 +102,16 @@ CGRect SGRNowPlayingArtworkFrameIn(UIView *host) {
 }
 
 UIImage *SGRNowPlayingBarContentSnapshot(void) {
-    NSString *uri = SGURIString(SGPlayerState().track.URI);
-    if (!uri.length || ![uri isEqualToString:sg_snapshotURI]) {
+    SPTPlayerState *state = SGPlayerState();
+    NSString *uri = SGURIString(state.track.URI);
+    BOOL paused = state.isPaused;
+    if (!uri.length || ![uri isEqualToString:sg_snapshotURI] || paused != sg_snapshotPaused) {
         sg_cachedBarContentSnap = nil;
         sg_snapshotURI = [uri copy];
+        sg_snapshotPaused = paused;
     }
+    // Return cached snapshot immediately on frame 0 so open/close never stalls 35ms on CPU renderInContext:.
+    if (sg_cachedBarContentSnap) return sg_cachedBarContentSnap;
     UIVisualEffectView *glass = sg_cardGlass;
     UIView *bar = glass.superview;
     if (!bar || !glass || CGRectIsEmpty(glass.bounds)) return sg_cachedBarContentSnap;
@@ -1367,6 +1373,7 @@ static NSString *sg_miniTrackURI;
             if (sg_cardGlass && !sg_docked && !sg_dockAnimating) {
                 syncCardMetrics(sg_cardGlass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot, YES);
                 refreshMiniContent();
+                if (!sg_cachedBarContentSnap && delay.doubleValue >= 0.25) SGRNowPlayingBarContentSnapshot();
             } else refreshMini();
         });
     }

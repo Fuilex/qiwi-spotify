@@ -970,8 +970,28 @@ static void refreshPlayerInfoLabels(void) {
                 foundNativeBadge = YES;
                 if (!v.hidden) v.hidden = YES;
                 if (v.alpha != 0) v.alpha = 0;
+                // Also hide the badge's direct arrangedSubview wrapper inside any UIStackView
+                // so the stack collapses its width & spacing and never leaves artist shifted right.
+                for (UIView *wrap = v; wrap && wrap != container; wrap = wrap.superview) {
+                    if ([wrap.superview isKindOfClass:UIStackView.class]
+                        && ![artistView isDescendantOfView:wrap] && ![titleView isDescendantOfView:wrap]) {
+                        if (!wrap.hidden) wrap.hidden = YES;
+                        break;
+                    }
+                }
             }
         });
+        // Pixel-exact flush-left alignment of artist under title (eliminates any leftover stack spacing).
+        CGRect titleBox = [container convertRect:titleView.bounds fromView:titleView];
+        CGRect artistBox = [container convertRect:artistView.bounds fromView:artistView];
+        CGFloat rawArtistX = CGRectGetMinX(artistBox) - artistView.transform.tx;
+        CGFloat shiftLeft = CGRectGetMinX(titleBox) - rawArtistX;
+        CGAffineTransform targetAlign = (shiftLeft < -0.5 && shiftLeft > -32.0)
+            ? CGAffineTransformMakeTranslation(round(shiftLeft), 0)
+            : CGAffineTransformIdentity;
+        if (!CGAffineTransformEqualToTransform(artistView.transform, targetAlign)) {
+            artistView.transform = targetAlign;
+        }
         id expMeta = metadata[@"is_explicit"];
         BOOL isExplicit = foundNativeBadge || ([expMeta respondsToSelector:@selector(boolValue)] && [expMeta boolValue])
             || ([expMeta isKindOfClass:NSString.class] && [((NSString *)expMeta).lowercaseString isEqualToString:@"true"]);

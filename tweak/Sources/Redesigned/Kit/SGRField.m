@@ -447,7 +447,7 @@ static const CGFloat kLyricsBlur = 0.3;
     if (_flows && palette.flowColors) {
         [_flow setColors:palette.flowColors animated:animated && !_flow.hidden];
         [_wash resize:_flow.bounds];
-        [_wash update:palette.flowColors animated:animated && !_flow.hidden];
+        [_wash update:palette.flowColors animated:animated && (!_flow.hidden || _wash != nil)];
         // When Metal wash owns the palette, keep the brighter Classic flow layer hidden so
         // it never flashes behind the cover before Metal presents its first frame.
         _flow.hidden = (_wash != nil);

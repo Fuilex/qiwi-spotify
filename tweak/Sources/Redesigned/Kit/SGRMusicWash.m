@@ -27,11 +27,12 @@ static NSString *const source =
     CAMetalLayer *_metal;
     id<MTLCommandQueue> _queue;
     id<MTLRenderPipelineState> _pipeline;
-    vector_float4 _from[5], _to[5];
+    vector_float4 _from[5], _to[5], _cur[5];
     BOOL _ready, _busy, _dirty;
     CFTimeInterval _changed, _last;
     float _phase;
     NSTimer *_timer;
+    NSTimer *_fadeTimer;
 }
 
 - (instancetype)initWithLayer:(CALayer *)host {
@@ -75,6 +76,7 @@ static NSString *const source =
 
 - (void)dealloc {
     [_timer invalidate];
+    [_fadeTimer invalidate];
     [_metal removeFromSuperlayer];
 }
 
@@ -101,7 +103,6 @@ static NSString *const source =
     _timer = nil;
     _last = 0;
     if (!moving) {
-        _changed = 0;
         [self draw];
         return;
     }
@@ -130,11 +131,28 @@ static NSString *const source =
         UIColor *tone = [UIColor colorWithHue:h saturation:MIN(.84,s*.98)
                                   brightness:.165+.26*b alpha:1];
         [tone getRed:&r green:&g blue:&blue alpha:&a];
-        _from[i] = _to[i];
+        _from[i] = _ready ? _cur[i] : (vector_float4){r,g,blue,0};
         _to[i] = (vector_float4){r,g,blue,0};
+        if (!_ready) _cur[i] = _to[i];
     }
-    _changed = animated && _ready && _moving ? CACurrentMediaTime() : 0;
+    BOOL shouldFade = animated && _ready && !UIAccessibilityIsReduceMotionEnabled();
+    _changed = shouldFade ? CACurrentMediaTime() : 0;
     _ready = YES;
+    [_fadeTimer invalidate];
+    _fadeTimer = nil;
+    if (shouldFade) {
+        __weak SGRMusicWash *weak = self;
+        _fadeTimer = [NSTimer timerWithTimeInterval:1.0/60.0 repeats:YES block:^(__unused NSTimer *timer) {
+            SGRMusicWash *strong = weak;
+            if (!strong) return;
+            [strong draw];
+            if (strong->_changed == 0) {
+                [strong->_fadeTimer invalidate];
+                strong->_fadeTimer = nil;
+            }
+        }];
+        [NSRunLoop.mainRunLoop addTimer:_fadeTimer forMode:NSRunLoopCommonModes];
+    }
     [self draw];
 }
 
@@ -144,10 +162,14 @@ static NSString *const source =
     CFTimeInterval now = CACurrentMediaTime();
     if (_moving && _last) _phase += MIN(.1,now-_last)*.23;
     _last = now;
-    float f = _changed ? MIN(1.,(now-_changed)/.62) : 1;
-    f = f*f*(3-2*f);
+    float raw = _changed ? (float)MIN(1.0, (now - _changed) / 0.72) : 1.0f;
+    if (_changed && raw >= 1.0f) _changed = 0;
+    float f = raw * raw * (3.0f - 2.0f * raw);
     vector_float4 c[5];
-    for (int i=0; i<5; i++) c[i]=_from[i]+(_to[i]-_from[i])*f;
+    for (int i=0; i<5; i++) {
+        _cur[i] = _from[i] + (_to[i] - _from[i]) * f;
+        c[i] = _cur[i];
+    }
     c[0].w = _phase;
     id<CAMetalDrawable> frame = [_metal nextDrawable];
     if (!frame) return;

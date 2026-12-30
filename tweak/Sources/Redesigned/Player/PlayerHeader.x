@@ -85,7 +85,7 @@ static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers
         UIButton *handle = objc_getAssociatedObject(host, &handleKey);
         if (!handle && close) {
             handle = [UIButton buttonWithType:UIButtonTypeCustom];
-            UIView *line = [[UIView alloc] initWithFrame:CGRectMake(25, 19.5, 46, 5)];
+            UIView *line = [[UIView alloc] initWithFrame:CGRectMake(21, 19.5, 54, 5)];
             line.userInteractionEnabled = NO;
             line.backgroundColor = SGRMusicVibrantColor(0.46);
             line.layer.cornerRadius = 2.5;
