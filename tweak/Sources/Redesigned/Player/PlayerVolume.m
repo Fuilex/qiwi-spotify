@@ -22,7 +22,7 @@ static const CGFloat kButtonsHalf = 24, kGlyphsHalf = 14;
 // they scale (each clamped to the room the row has on that side) — Music's own held numbers.
 static const CGFloat kTrackRest = 7, kTrackHeld = 18, kStretch = 7, kGlyphShift = 9, kGlyphHeldScale = 1.08;
 // White's opacity: the fill at rest and held, the empty part, the glyphs at rest (held they are full white).
-static const CGFloat kFillRest = 0.65, kFillHeld = 1, kEmpty = 0.24, kGlyphRest = 0.68;
+static const CGFloat kFillRest = 0.58, kFillHeld = 1, kEmpty = 0.20, kGlyphRest = 0.48;
 
 static char kSliderContext, kSessionContext;
 
@@ -70,6 +70,7 @@ static UIImageView *glyph(NSString *symbol) {
     _track.userInteractionEnabled = NO;
     _track.layer.cornerCurve = kCACornerCurveContinuous;
     _track.backgroundColor = [UIColor colorWithWhite:1 alpha:kEmpty];
+    if (SGRMusicStyle() && !SGRReduceTransparency()) _track.layer.compositingFilter = @"plusLighter";
     _fill = [UIView new];
     _fill.userInteractionEnabled = NO;
     [_track addSubview:_fill];
@@ -77,6 +78,10 @@ static UIImageView *glyph(NSString *symbol) {
 
     _quiet = glyph(@"speaker.fill");
     _loud = glyph(@"speaker.wave.3.fill");
+    if (SGRMusicStyle() && !SGRReduceTransparency()) {
+        _quiet.layer.compositingFilter = @"plusLighter";
+        _loud.layer.compositingFilter = @"plusLighter";
+    }
     [self addSubview:_quiet];
     [self addSubview:_loud];
 
@@ -263,10 +268,10 @@ static UIImageView *glyph(NSString *symbol) {
     void (^apply)(void) = ^{ [self syncTrack]; [self syncStyle]; };
     UIViewAnimationOptions options = UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction;
     if (held) {
-        [UIView animateWithDuration:0.32 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:options
+        [UIView animateWithDuration:0.34 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0 options:options
                          animations:apply completion:nil];
     } else {
-        [UIView animateWithDuration:0.16 delay:0 options:options | UIViewAnimationOptionCurveEaseOut
+        [UIView animateWithDuration:0.30 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0 options:options
                          animations:apply completion:nil];
     }
 }

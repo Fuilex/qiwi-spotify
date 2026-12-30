@@ -60,9 +60,9 @@ void SGRAnimatePlaybackPress(UIView *glyph, BOOL down) {
         glyph.transform = CGAffineTransformIdentity;
         return;
     }
-    CGAffineTransform target = down ? CGAffineTransformMakeScale(0.90, 0.90) : CGAffineTransformIdentity;
-    [UIView animateWithDuration:down ? 0.115 : 0.30 delay:0
-         usingSpringWithDamping:down ? 1 : 0.76 initialSpringVelocity:0
+    CGAffineTransform target = down ? CGAffineTransformMakeScale(0.86, 0.86) : CGAffineTransformIdentity;
+    [UIView animateWithDuration:down ? 0.10 : 0.38 delay:0
+         usingSpringWithDamping:down ? 0.96 : 0.68 initialSpringVelocity:0
                         options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                      animations:^{ glyph.transform = target; } completion:nil];
 }
@@ -133,7 +133,7 @@ static void skipGlyph(UIView *host, NSString *identifier, const void *findKey, N
     } else if (SGRMusicStyle() && !CGAffineTransformIsIdentity(button.transform)) {
         button.transform = CGAffineTransformIdentity;
     }
-    SGRGlyphView *glyph = glyphFor(button, symbol, SGRMusicStyle() ? 30 : kSkipGlyphSize);
+    SGRGlyphView *glyph = glyphFor(button, symbol, SGRMusicStyle() ? 29 : kSkipGlyphSize);
     SGForEachView(content, ^(UIView *view) {
         if (view != glyph && [view isKindOfClass:icon]) SGRPlayerVanish(view);
     });
@@ -265,7 +265,7 @@ static void playGlyph(UIView *host) {
     }
 
     // Inside the button, over the disc it replaces, so it follows the button's own press.
-    SGRGlyphView *glyph = glyphFor(play, symbolFor(state.isPaused), SGRMusicStyle() ? 49 : kPlayGlyphSize);
+    SGRGlyphView *glyph = glyphFor(play, symbolFor(state.isPaused), SGRMusicStyle() ? 44 : kPlayGlyphSize);
     keepOnTop(glyph, button);
     if (!objc_getAssociatedObject(button, &kTargetBoundKey) && sg_controlsWatcher) {
         objc_setAssociatedObject(button, &kTargetBoundKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -548,9 +548,10 @@ static void watchSlider(UIView *host) {
     }
     tap.slider = slider;
     // Music's look, asked from a pass outside the slider's own layout.
-    slider.minimumTrackTintColor = SGRMusicStyle() && !slider.isTracking ? [UIColor colorWithWhite:1 alpha:.67] : UIColor.whiteColor;
-    slider.maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:0.24];
+    slider.minimumTrackTintColor = SGRMusicStyle() && !slider.isTracking ? [UIColor colorWithWhite:1 alpha:.60] : UIColor.whiteColor;
+    slider.maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:SGRMusicStyle() ? 0.20 : 0.24];
     slider.thumbTintColor = UIColor.clearColor;
+    if (SGRMusicStyle() && !SGRReduceTransparency()) slider.layer.compositingFilter = @"plusLighter";
 }
 
 // Keep the track still during a drag or tap seek. Only the thumb changes.
@@ -576,16 +577,17 @@ static const CGFloat kSeekTrackHeight = 7;
 - (void)didMoveToWindow {
     %orig;
     UISlider *slider = (UISlider *)self;
-    slider.minimumTrackTintColor = SGRMusicStyle() && !slider.isTracking ? [UIColor colorWithWhite:1 alpha:.67] : UIColor.whiteColor;
-    slider.maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:0.24];
+    slider.minimumTrackTintColor = SGRMusicStyle() && !slider.isTracking ? [UIColor colorWithWhite:1 alpha:.60] : UIColor.whiteColor;
+    slider.maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:SGRMusicStyle() ? 0.20 : 0.24];
     slider.thumbTintColor = slider.isTracking ? UIColor.whiteColor : UIColor.clearColor;
+    if (SGRMusicStyle() && !SGRReduceTransparency()) slider.layer.compositingFilter = @"plusLighter";
 }
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     BOOL began = %orig;
     if (began) {
         UISlider *slider = (UISlider *)self;
-        slider.minimumTrackTintColor = SGRMusicStyle() && !slider.isTracking ? [UIColor colorWithWhite:1 alpha:.67] : UIColor.whiteColor;
-        slider.maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:0.24];
+        slider.minimumTrackTintColor = SGRMusicStyle() && !slider.isTracking ? [UIColor colorWithWhite:1 alpha:.60] : UIColor.whiteColor;
+        slider.maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:SGRMusicStyle() ? 0.20 : 0.24];
         slider.thumbTintColor = UIColor.whiteColor;
         [slider setNeedsLayout];
     }
@@ -594,14 +596,14 @@ static const CGFloat kSeekTrackHeight = 7;
 - (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     %orig;
     UISlider *slider = (UISlider *)self;
-    slider.minimumTrackTintColor = SGRMusicStyle() ? [UIColor colorWithWhite:1 alpha:.67] : UIColor.whiteColor;
+    slider.minimumTrackTintColor = SGRMusicStyle() ? [UIColor colorWithWhite:1 alpha:.60] : UIColor.whiteColor;
     slider.thumbTintColor = UIColor.clearColor;
     [slider setNeedsLayout];
 }
 - (void)cancelTrackingWithEvent:(UIEvent *)event {
     %orig;
     UISlider *slider = (UISlider *)self;
-    slider.minimumTrackTintColor = SGRMusicStyle() ? [UIColor colorWithWhite:1 alpha:.67] : UIColor.whiteColor;
+    slider.minimumTrackTintColor = SGRMusicStyle() ? [UIColor colorWithWhite:1 alpha:.60] : UIColor.whiteColor;
     slider.thumbTintColor = UIColor.clearColor;
     [slider setNeedsLayout];
 }

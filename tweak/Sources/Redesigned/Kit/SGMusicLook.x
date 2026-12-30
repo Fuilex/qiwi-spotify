@@ -46,6 +46,59 @@ static UIFont *systemFace(UIFont *font) {
     }
     return [UIFont systemFontOfSize:font.pointSize weight:weight];
 }
+void SGClearLaunchSnapshots(void) {
+    NSString *lib = NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES).firstObject;
+    if (!lib.length) return;
+    NSString *splash = [lib stringByAppendingPathComponent:@"SplashBoard"];
+    [NSFileManager.defaultManager removeItemAtPath:splash error:nil];
+}
+
+static void blackoutLaunchView(UIView *view) {
+    if (!view) return;
+    view.backgroundColor = UIColor.blackColor;
+    for (UIView *sub in view.subviews) {
+        sub.hidden = YES;
+        sub.alpha = 0;
+    }
+}
+
+static char kLaunchStoryboardKey;
+
+%group LaunchLogo
+%hook _TtC30ContainerUI_RootUIInternalImpl20LaunchViewController
+- (void)viewDidLoad {
+    %orig;
+    blackoutLaunchView(((UIViewController *)self).view);
+}
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    blackoutLaunchView(((UIViewController *)self).viewIfLoaded);
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    blackoutLaunchView(((UIViewController *)self).viewIfLoaded);
+}
+%end
+
+%hook UIStoryboard
++ (UIStoryboard *)storyboardWithName:(NSString *)name bundle:(NSBundle *)storyboardBundleOrNil {
+    UIStoryboard *sb = %orig;
+    if (sb && [name isEqualToString:@"LaunchScreen"]) {
+        objc_setAssociatedObject(sb, &kLaunchStoryboardKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return sb;
+}
+- (UIViewController *)instantiateInitialViewController {
+    UIViewController *vc = %orig;
+    if (vc && objc_getAssociatedObject(self, &kLaunchStoryboardKey)) {
+        blackoutLaunchView(vc.view);
+    }
+    return vc;
+}
+%end
+%end
+
+%group MusicTheme
 %hook UILabel
 - (void)setFont:(UIFont *)font { %orig(systemFace(font)); }
 - (void)setAttributedText:(NSAttributedString *)text {
@@ -61,12 +114,17 @@ static UIFont *systemFace(UIFont *font) {
     %orig(copy ?: text);
 }
 %end
+%end
+
 %ctor {
+    if (SGFlag(SGHideLaunchLogoKey, NO)) {
+        %init(LaunchLogo);
+    }
     if (!SGRedesignedUI()) return;
     theme = SGFlag(SGMusicThemeKey, NO);
     if (theme && ![NSUserDefaults.standardUserDefaults objectForKey:SGMusicLibraryKey])
         SGSetEnabled(SGMusicLibraryKey, YES);
     libraryStyle = SGFlag(SGMusicLibraryKey, NO);
     dock = SGFlag(SGMusicDockKey, NO);
-    if (theme) %init;
+    if (theme) %init(MusicTheme);
 }

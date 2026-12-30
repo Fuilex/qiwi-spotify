@@ -30,9 +30,13 @@ NSArray<SGModRow *> *SGRAppearanceRows(void) {
     SGModRow *gradient = SGSwitchRow(@"Bottom navbar gradient", @"Show the black fade behind the bottom of the glass tab bar",
                                      SGRKeyNavbarBottomGradient);
     gradient.changed = ^(BOOL on) { SGRSetTabBarGradientVisible(on); };
+    SGModRow *hideLogo = SGWithSymbol(SGSwitchRow(@"Hide launch logo", @"Show a pure black screen instead of Spotify's logo on launch",
+                                                  SGHideLaunchLogoKey), @"moon.fill");
+    hideLogo.changed = ^(__unused BOOL on) { SGClearLaunchSnapshots(); };
     return @[
         profile,
         gradient,
+        hideLogo,
         SGWithSymbol(SGOptionRow(@"Apple Music", @"System font, white controls and album layout · restart Spotify", SGMusicThemeKey), @"music.note"),
         SGWithSymbol(SGOptionRow(@"Library · Apple Music", @"Library shortcuts and collapsing header · restart Spotify", SGMusicLibraryKey), @"music.note.list"),
         SGWithSymbol(SGStatActionRow(@"Accent colour", nil, ^NSString *{ return SGRAccentLabel(); }, ^{ chooseAccent(); }), @"paintpalette"),

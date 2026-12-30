@@ -464,6 +464,11 @@ static void togglePlayback(void);
     [_play addAction:[UIAction actionWithHandler:^(__unused UIAction *a){ togglePlayback(); }] forControlEvents:UIControlEventTouchUpInside];
     for (UIButton *btn in @[_play,_skip]) {
         btn.tintColor = UIColor.whiteColor;
+        __weak UIButton *weakBtn = btn;
+        [btn addAction:[UIAction actionWithHandler:^(__unused UIAction *a){ SGRAnimatePlaybackPress(weakBtn.imageView, YES); }]
+              forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+        [btn addAction:[UIAction actionWithHandler:^(__unused UIAction *a){ SGRAnimatePlaybackPress(weakBtn.imageView, NO); }]
+              forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
         [self addSubview:btn];
     }
     _art = [UIImageView new];
@@ -1140,9 +1145,13 @@ BOOL SGRNowPlayingAvailable(void) {
     return hasTrack();
 }
 
+static void styleNowPlayingBar(UIViewController *container);
 static void syncCardMetrics(UIVisualEffectView *glass, UIView *cardRoot, BOOL captureAccessories);
 
 static void refreshMini(void) {
+    if (sg_container && hasTrack() && (sg_cardGlass.hidden || (SGMusicDock() && ((UIView *)musicControls).hidden))) {
+        styleNowPlayingBar(sg_container);
+    }
     if (SGMusicDock()) [musicControls syncArtwork:SGRNowPlayingTransitionArtwork()];
     SGRMiniPlayer *mini = sg_mini;
     if (!mini) return;
@@ -1715,16 +1724,29 @@ static void styleNowPlayingBar(UIViewController *container) {
     sgr_nowPlayingRoot = bar;
     sg_container = container;
 
+    if (SGMusicDock() && bar && bar != container.view) {
+        maskNativeView(bar);
+    }
+
     UIView *card = sgr_nowPlayingCard;
     if (!card || !SGIsInside(card, bar)) card = sgr_nowPlayingCard = detectColoredCard(bar);
 
     container.view.layer.backgroundColor = NULL;
     SGStripBackgrounds(bar);
 
-    CGRect frame = card ? SGFrameIn(card, container.view) : contentBounds(bar, container.view);
+    CGRect bounds = container.view.bounds;
+    CGRect frame = CGRectNull;
+    if (SGMusicDock() && bounds.size.width >= 300 && bounds.size.height >= 44) {
+        // Deterministic full-width pill geometry on cold launch so the mini-player
+        // never jumps or flashes a partial contentBounds box while Spotify boots.
+        CGFloat h = MIN(bounds.size.height, 56);
+        frame = CGRectMake(0, MAX(0, (bounds.size.height - h) / 2), bounds.size.width, h);
+    } else {
+        frame = card ? SGFrameIn(card, container.view) : contentBounds(bar, container.view);
+    }
     if (CGRectIsNull(frame)) return;
     frame.size.height = MIN(frame.size.height, 80);
-    if (frame.size.height < 30 || frame.size.width < 100) return;
+    if (frame.size.height < 30 || frame.size.width < MAX(100, bounds.size.width * 0.65)) return;
 
     frame = visibleCard(frame);
     CGFloat radius = MIN(kCardRadius, frame.size.height / 2);
@@ -1736,10 +1758,18 @@ static void styleNowPlayingBar(UIViewController *container) {
     UIVisualEffectView *glass = SGGlassFor(container.view, &kGlassKey);
     if (glass.overrideUserInterfaceStyle != UIUserInterfaceStyleDark) glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     sg_cardGlass = glass;
-    glass.frame = frame;
+    if (!CGRectEqualToRect(glass.frame, frame)) glass.frame = frame;
     SGShapeGlass(glass, radius, NO);
-    if (SGMusicDock()) mountMusicMiniOnContainer(container.view, bar, card, frame);
-    else unmountMusicMiniOnContainer(container.view, bar, card);
+    BOOL ready = hasTrack();
+    glass.hidden = !ready;
+    if (SGMusicDock()) {
+        mountMusicMiniOnContainer(container.view, bar, card, frame);
+        UIView *controls = (UIView *)musicControls;
+        if (controls) controls.hidden = !ready;
+        if (sg_miniProgressView) sg_miniProgressView.hidden = (!ready || progressThickness() <= 0);
+    } else {
+        unmountMusicMiniOnContainer(container.view, bar, card);
+    }
     // A new track can change the card's size and brings its cover; the pill follows them.
     if (sg_dockAnimating) return;
     if (sg_docked) applyDock(NO);
@@ -1770,6 +1800,14 @@ static void styleNowPlayingBar(UIViewController *container) {
 %end
 
 %hook _TtC18NowPlaying_BarImpl27NowPlayingBarViewController
+- (void)viewDidLoad {
+    %orig;
+    if (SGMusicDock()) maskNativeView(((UIViewController *)self).view);
+}
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    if (SGMusicDock()) maskNativeView(((UIViewController *)self).view);
+}
 - (void)viewDidLayoutSubviews {
     %orig;
     UIViewController *parent = ((UIViewController *)self).parentViewController;

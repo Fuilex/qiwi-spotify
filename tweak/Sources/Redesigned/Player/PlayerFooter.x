@@ -147,7 +147,12 @@ void SGRPlayerLyricsChanged(void) {
     [glyph.glyph setSymbol:open ? kLyricsSymbolOpen : kLyricsSymbol animated:animated];
     void (^mark)(void) = ^{
         glyph.enabled = enabled;
-        glyph.glyph.tintColor = open ? SGRPrimary() : SGRSecondary();
+        if (SGRMusicStyle()) {
+            glyph.glyph.tintColor = open ? SGRPrimary() : [UIColor colorWithWhite:1 alpha:enabled ? 0.52 : 0.24];
+            glyph.glyph.layer.compositingFilter = (!open && !SGRReduceTransparency()) ? @"plusLighter" : nil;
+        } else {
+            glyph.glyph.tintColor = open ? SGRPrimary() : SGRSecondary();
+        }
     };
     if (animated) SGRAnimate(SGRMotionFade, mark, nil);
     else mark();
@@ -173,7 +178,8 @@ static __weak UIButton *musicQueueButton;
 void SGMusicQueueIndicator(BOOL on) {
     UIButton *button = musicQueueButton;
     button.backgroundColor = on ? [UIColor colorWithWhite:1 alpha:.58] : UIColor.clearColor;
-    button.tintColor = on ? [UIColor colorWithWhite:.06 alpha:.95] : [UIColor colorWithWhite:1 alpha:.56];
+    button.tintColor = on ? [UIColor colorWithWhite:.06 alpha:.95] : [UIColor colorWithWhite:1 alpha:.52];
+    button.layer.compositingFilter = (!on && !SGRReduceTransparency()) ? @"plusLighter" : nil;
     button.accessibilityTraits = UIAccessibilityTraitButton | (on ? UIAccessibilityTraitSelected : 0);
 }
 void SGMusicOpenNativeQueue(void) {
@@ -195,13 +201,15 @@ void SGMusicOpenNativeQueue(void) {
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
     _icon = [UIImageView new];
-    _icon.tintColor = [UIColor colorWithWhite:1 alpha:.6];
+    _icon.tintColor = [UIColor colorWithWhite:1 alpha:.52];
     _icon.contentMode = UIViewContentModeCenter;
+    if (!SGRReduceTransparency()) _icon.layer.compositingFilter = @"plusLighter";
     [self addSubview:_icon];
     _name = [UILabel new];
     _name.textColor = _icon.tintColor;
     _name.textAlignment = NSTextAlignmentCenter;
     _name.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    if (!SGRReduceTransparency()) _name.layer.compositingFilter = @"plusLighter";
     [self addSubview:_name];
     AVRoutePickerView *picker = [[AVRoutePickerView alloc] initWithFrame:self.bounds];
     picker.autoresizingMask = UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;

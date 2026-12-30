@@ -11,6 +11,13 @@ NSString *SGModText(NSString *text) {
     dispatch_once(&once, ^{
         strings = @{
             @"Library · Apple Music": @"Медиатека · Apple Music",
+            @"Hide launch logo": @"Скрыть логотип при запуске",
+            @"Show a pure black screen instead of Spotify's logo on launch": @"Показывать чёрный экран вместо логотипа Spotify при запуске",
+            @"Recently Added": @"Недавно добавленные",
+            @"Downloaded": @"Загруженные",
+            @"Sort": @"Сортировка",
+            @"Edit sections": @"Изменить разделы",
+            @"Title": @"Название",
             @"System font, white controls and album layout · restart Spotify": @"Системный шрифт, белые кнопки и оформление альбомов. Перезапустите Spotify",
             @"Library shortcuts and collapsing header · restart Spotify": @"Разделы медиатеки и сворачиваемая шапка. Перезапустите Spotify",
             @"Lossless · Soulseek": @"Lossless · Soulseek",

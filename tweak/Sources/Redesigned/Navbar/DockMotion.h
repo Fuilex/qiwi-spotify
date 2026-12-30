@@ -9,7 +9,7 @@ typedef struct {
     double tabs, squeeze, drop;
 } SGRDockPose;
 
-static const double kSGRDockFullDuration = 0.46;
+static const double kSGRDockFullDuration = 0.43;
 
 // Bound a delayed first tick and missed refreshes without stretching
 // ordinary 60/80/120 Hz timelines. Settle after app suspension.
@@ -81,20 +81,19 @@ static inline SGRDockPose SGRDockSample(SGRDockPose from, SGRDockPose velocity, 
     if (t >= 1) return (SGRDockPose){goal, goal, goal};
     double time = t * kSGRDockFullDuration;
     double rate = SGRDockDuration(from, compact) / kSGRDockFullDuration;
-    // Fit to the row centre, artwork X and artwork Y at 59.87 Hz. On
-    // expansion the row bridges Search while the artwork is still rising.
-    // On collapse the card stays up until the middle of the row clears.
-    double tail = 1 - SGRDockRamp(0.78, 1, t);
+    // Fit to iOS 26 Apple Music dock morphs: lively glass pinch/expand with
+    // natural spring settling breath instead of premature tail clamping.
+    double tail = 1 - SGRDockRamp(0.84, 1, t);
     double row = SGRDockAxis(from.tabs, velocity.tabs * rate, goal, time, 0,
-                            compact ? 20.9 : 24.2, compact ? 0.803 : 0.837);
+                            compact ? 22.0 : 25.0, compact ? 0.775 : 0.805);
     double width = SGRDockAxis(from.squeeze, velocity.squeeze * rate, goal, time,
-                              compact ? 0 : 0.012, compact ? 16.4 : 16.1, 0.725);
+                              compact ? 0 : 0.010, compact ? 17.6 : 17.2, 0.70);
     double height = SGRDockAxis(from.drop, velocity.drop * rate, goal, time,
-                               compact ? 0.024 : 0.009, compact ? 16.3 : 21.5,
-                               compact ? 0.834 : 0.736);
+                               compact ? 0.020 : 0.008, compact ? 17.4 : 22.6,
+                               compact ? 0.79 : 0.715);
     return (SGRDockPose){
-        goal + (fmax(-0.027, fmin(1.027, row)) - goal) * tail,
-        goal + (fmax(-0.042, fmin(1.042, width)) - goal) * tail,
-        goal + (fmax(-0.035, fmin(1.035, height)) - goal) * tail
+        goal + (fmax(-0.036, fmin(1.036, row)) - goal) * tail,
+        goal + (fmax(-0.052, fmin(1.052, width)) - goal) * tail,
+        goal + (fmax(-0.044, fmin(1.044, height)) - goal) * tail
     };
 }

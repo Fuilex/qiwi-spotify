@@ -223,9 +223,17 @@ static BOOL isSaved(UIView *slot, UIControl *button) {
         if (_nativeRow && !_nativeRow.layer.mask) _nativeRow.layer.mask = _rowClip;
         BOOL saved = isSaved(_slot, _saveControl);
         if (!_star.image || saved != _saved) {
+            BOOL animatePop = (_star.image != nil && saved != _saved && !UIAccessibilityIsReduceMotionEnabled());
             _saved = saved;
+            _star.tintColor = [UIColor colorWithWhite:1 alpha:0.90];
             _star.image = [UIImage systemImageNamed:saved ? @"star.fill" : @"star"
-                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightMedium]];
+                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightMedium]];
+            if (animatePop) {
+                _star.transform = CGAffineTransformMakeScale(0.76, 0.76);
+                [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.60 initialSpringVelocity:0
+                                    options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                                 animations:^{ self->_star.transform = CGAffineTransformIdentity; } completion:nil];
+            }
         }
     }
     if (_expanded || !_space || !SGRUseArtistLyricPreview() || SGLyricsStandAsideForEevee()) {

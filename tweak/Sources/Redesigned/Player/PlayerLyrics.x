@@ -348,10 +348,12 @@ static void musicLayout(UIView *host) {
     SGForEachView(duration, ^(UIView *v) {
         if (![v isKindOfClass:UILabel.class]) return;
         UILabel *label = (UILabel *)v;
-        UIColor *ink = [UIColor colorWithWhite:1 alpha:.43];
+        UIColor *ink = [UIColor colorWithWhite:1 alpha:.38];
         if (![label.textColor isEqual:ink]) label.textColor = ink;
-        UIFont *font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
+        UIFont *font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightSemibold];
         if (![label.font isEqual:font]) label.font = font;
+        if (!SGRReduceTransparency() && ![label.layer.compositingFilter isEqual:@"plusLighter"])
+            label.layer.compositingFilter = @"plusLighter";
     });
     alignMusicCoverIn(host, NO);
     // A cancelled dismissal or a replaced cell can leave the live art
@@ -385,7 +387,7 @@ void SGMusicToggleQueue(void) {
     queueView = old ? nil : SGMusicMakeQueue();
     BOOL animate = host.window && !UIAccessibilityIsReduceMotionEnabled();
     if (queueView) queueView.alpha = 0;
-    [UIView animateWithDuration:animate ? .38 : 0 delay:0 usingSpringWithDamping:.94 initialSpringVelocity:0
+    [UIView animateWithDuration:animate ? .42 : 0 delay:0 usingSpringWithDamping:.82 initialSpringVelocity:0
         options:UIViewAnimationOptionBeginFromCurrentState|UIViewAnimationOptionAllowUserInteraction animations:^{
             replace();
             SGRPlayerCoverList().alpha = old ? 1 : 0;
@@ -916,15 +918,37 @@ static void refreshPlayerInfoLabels(void) {
     UILabel *artist = (UILabel *)SGRFindByIdentifier(host, @"now-playing-subtitle-label", &kArtistKey);
     if (SGRMusicStyle() && !UIContentSizeCategoryIsAccessibilityCategory(host.traitCollection.preferredContentSizeCategory)) {
         if ([title isKindOfClass:UILabel.class]) {
-            UIFont *bold = [UIFont systemFontOfSize:(queueView || sg_open) ? 17 : 20 weight:UIFontWeightSemibold];
-            if (![title.font isEqual:bold]) title.font = bold;
-            if (![title.textColor isEqual:UIColor.whiteColor]) title.textColor = UIColor.whiteColor;
+            UIFont *semibold = [UIFont systemFontOfSize:(queueView || sg_open) ? 17 : 20 weight:UIFontWeightSemibold];
+            UIColor *primary = [UIColor colorWithWhite:1 alpha:0.96];
+            if (![title.font isEqual:semibold]) title.font = semibold;
+            if (![title.textColor isEqual:primary]) title.textColor = primary;
+            if (title.attributedText.length) {
+                UIFont *curFont = [title.attributedText attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
+                if (![curFont isEqual:semibold]) {
+                    NSMutableAttributedString *m = [title.attributedText mutableCopy];
+                    [m addAttribute:NSFontAttributeName value:semibold range:NSMakeRange(0, m.length)];
+                    [m addAttribute:NSForegroundColorAttributeName value:primary range:NSMakeRange(0, m.length)];
+                    title.attributedText = m;
+                }
+            }
         }
         if ([artist isKindOfClass:UILabel.class]) {
-            UIFont *medium = [UIFont systemFontOfSize:(queueView || sg_open) ? 15 : 19 weight:UIFontWeightRegular];
-            UIColor *secondary = [UIColor colorWithWhite:1 alpha:0.68];
-            if (![artist.font isEqual:medium]) artist.font = medium;
+            UIFont *regular = [UIFont systemFontOfSize:(queueView || sg_open) ? 15 : 19 weight:UIFontWeightRegular];
+            UIColor *secondary = [UIColor colorWithWhite:1 alpha:0.58];
+            if (![artist.font isEqual:regular]) artist.font = regular;
             if (![artist.textColor isEqual:secondary]) artist.textColor = secondary;
+            if (!SGRReduceTransparency() && ![artist.layer.compositingFilter isEqual:@"plusLighter"])
+                artist.layer.compositingFilter = @"plusLighter";
+            if (artist.attributedText.length) {
+                UIFont *curFont = [artist.attributedText attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
+                UIColor *curCol = [artist.attributedText attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL];
+                if (![curFont isEqual:regular] || ![curCol isEqual:secondary]) {
+                    NSMutableAttributedString *m = [artist.attributedText mutableCopy];
+                    [m addAttribute:NSFontAttributeName value:regular range:NSMakeRange(0, m.length)];
+                    [m addAttribute:NSForegroundColorAttributeName value:secondary range:NSMakeRange(0, m.length)];
+                    artist.attributedText = m;
+                }
+            }
         }
     }
     if ([title isKindOfClass:UILabel.class] && customTitle.length && ![title.text isEqualToString:customTitle]) title.text = customTitle;

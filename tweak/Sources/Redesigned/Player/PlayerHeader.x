@@ -85,10 +85,11 @@ static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers
         UIButton *handle = objc_getAssociatedObject(host, &handleKey);
         if (!handle && close) {
             handle = [UIButton buttonWithType:UIButtonTypeCustom];
-            UIView *line = [[UIView alloc] initWithFrame:CGRectMake(18,20,60,4)];
+            UIView *line = [[UIView alloc] initWithFrame:CGRectMake(29, 19.5, 38, 5)];
             line.userInteractionEnabled = NO;
-            line.backgroundColor = [UIColor colorWithWhite:1 alpha:0.34];
-            line.layer.cornerRadius = 2;
+            line.backgroundColor = [UIColor colorWithWhite:1 alpha:0.32];
+            line.layer.cornerRadius = 2.5;
+            if (!SGRReduceTransparency()) line.layer.compositingFilter = @"plusLighter";
             [handle addSubview:line];
             __weak UIView *weakHost = host;
             [handle addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {

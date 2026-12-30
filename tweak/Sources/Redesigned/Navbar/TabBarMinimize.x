@@ -31,7 +31,7 @@ static void scrolled(UIScrollView *scrollView) {
     if (!SGRTabBarMinimized() && !SGRNowPlayingAvailable()) return;
     if (SGRNowPlayingAvailable() && sg_trackReadyAt == 0) sg_trackReadyAt = CACurrentMediaTime();
     // Ignore cold-launch Home layout scroll adjustments before the dock & mini-player settle.
-    if (!SGRTabBarMinimized() && sg_trackReadyAt > 0 && CACurrentMediaTime() - sg_trackReadyAt < 1.5) return;
+    if (!SGRTabBarMinimized() && sg_trackReadyAt > 0 && CACurrentMediaTime() - sg_trackReadyAt < 2.0) return;
     UIEdgeInsets inset = scrollView.adjustedContentInset;
     CGFloat top = -inset.top, bottom = scrollView.contentSize.height + inset.bottom - scrollView.bounds.size.height;
     CGFloat offset = scrollView.contentOffset.y;

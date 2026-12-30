@@ -78,44 +78,45 @@ typedef struct {
 } SGRMorphConfig;
 
 static const SGRMorphConfig kMorphConfig = {
-    // Give the large sheet and cover more time through the middle of travel.
-    .openResponse = 0.398,
-    .openDamping = 0.94,
-    .closeResponse = 0.392,
-    .closeDamping = 0.925,
-    .releaseCloseResponse = 0.389,
-    .releaseCloseDamping = 0.92,
+    // Calibrated against 60 fps iOS 26 Apple Music open/close recordings:
+    // snappy impulse out of the dock, elastic settling breath on arrival.
+    .openResponse = 0.345,
+    .openDamping = 0.855,
+    .closeResponse = 0.325,
+    .closeDamping = 0.875,
+    .releaseCloseResponse = 0.315,
+    .releaseCloseDamping = 0.87,
 
     .settlePosEps = 0.0015,
     .settleVelEps = 0.015,
     .emergencyTimeout = 1.40,
 
     // Material continuity: stays genuinely translucent frosted Liquid Glass through the first half
-    // of expansion (matching Apple Music open_sheet f293..f300), then blooms into full album color
+    // of expansion (matching Apple Music open_sheet), then blooms into full luminous album color
     // and live SGRArtworkField before the spring settling tail ends (zero handoff blink).
-    .dimMaxAlpha = 0.40,
+    .dimMaxAlpha = 0.44,
     .dimPullMinAlpha = 0.08,
-    .fieldMinAlpha = 0.16,
-    .fieldRiseStart = 0.12,
-    .fieldRiseEnd = 0.72,
-    .bgPlaneStart = 0.30,
-    .bgPlaneEnd = 0.82,
-    .rimMaxAlpha = 0.10,
-    .rimFadeStart = 0.30,
-    .rimFadeEnd = 0.82,
+    .fieldMinAlpha = 0.14,
+    .fieldRiseStart = 0.10,
+    .fieldRiseEnd = 0.66,
+    .bgPlaneStart = 0.24,
+    .bgPlaneEnd = 0.74,
+    .rimMaxAlpha = 0.14,
+    .rimFadeStart = 0.28,
+    .rimFadeEnd = 0.78,
 
     // Clear the mini-player labels before the expanding cover reaches them,
     // and reveal controls alongside the sheet to avoid an empty grey shell.
     .miniFadeStart = 0.0,
     .miniFadeEnd = 0.14,
-    .headerRevealStart = 0.36,
-    .headerRevealEnd = 0.74,
-    .controlsRevealStart = 0.16,
-    .controlsRevealEnd = 0.70,
-    .controlsStaggerSpan = 0.052,
+    .headerRevealStart = 0.34,
+    .headerRevealEnd = 0.72,
+    .controlsRevealStart = 0.14,
+    .controlsRevealEnd = 0.66,
+    .controlsStaggerSpan = 0.048,
     .controlsMaxLiftY = 14.0,
-    .artworkShadowStart = 0.30,
-    .artworkShadowEnd = 0.91,
+    .artworkShadowStart = 0.28,
+    .artworkShadowEnd = 0.88,
     .screenRadiusFallback = 55.0,
 };
 
@@ -258,8 +259,8 @@ static UIColor *dominantColorFromArtwork(UIImage *image) {
     if (SGRMusicStyle()) {
         CGFloat h = 0, s = 0, br = 0, a = 1;
         if ([avg getHue:&h saturation:&s brightness:&br alpha:&a]) {
-            return [UIColor colorWithHue:h saturation:MIN(0.76, s * 0.89)
-                              brightness:0.115 + 0.235 * br alpha:1.0];
+            return [UIColor colorWithHue:h saturation:MIN(0.82, s * 0.94)
+                              brightness:0.195 + 0.275 * br alpha:1.0];
         }
     }
     return [UIColor colorWithRed:(r / n) * 0.62 green:(g / n) * 0.62 blue:(b / n) * 0.62 alpha:1.0];
@@ -982,7 +983,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     CGRect startCover = _barArtworkRect;
     CGFloat startRadius = _cardRadius;
     CGFloat travel = p;
-    CGFloat travelY = MAX(-0.012, MIN(1.012, pRaw));
+    CGFloat travelY = MAX(-0.018, MIN(1.018, pRaw));
     if (_handoff.valid) {
         CGFloat anchor = clamp01(_handoff.progress);
         if (_opening && anchor < 1.0) {
@@ -1103,10 +1104,13 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             self->_coverClip.frame = sheet;
             self->_coverClip.layer.cornerRadius = radius;
 
-            // Separate size from vertical travel. Narrow early on descent
-            // without a second vertical acceleration just before landing.
+            // Separate size from vertical travel. Preserve a subtle natural spring
+            // settling breath on arrival just like iOS 26 Apple Music.
             CGFloat rest = 1 - travel;
-            CGFloat sizeT = travel * (1 - 0.48 * rest * rest * rest * rest);
+            CGFloat sizeT = travel * (1 - 0.44 * rest * rest * rest * rest);
+            if (!_handoff.valid && !_useCustomMorphOrigin) {
+                sizeT = MAX(-0.02, MIN(1.026, sizeT + (pRaw - p) * 0.85));
+            }
             CGRect curCover = SGRMorphRect(startCover, topCover, sizeT, travelY);
             self->_currentCoverRect = curCover;
 

@@ -241,8 +241,21 @@ static void scaleEveryCover(BOOL animated) {
             syncHoldForTilt(tilt);
         }
     };
-    if (animated) SGRAnimate(SGRReduceMotion() ? SGRMotionRespond : SGRMotionLayout, apply, nil);
-    else apply();
+    if (animated && SGRMusicStyle() && !SGRReduceMotion()) {
+        // Signature Apple Music cover spring: lively pop when playback resumes, cushioned shrink on pause.
+        BOOL growing = (scale >= 0.99);
+        [UIView animateWithDuration:growing ? 0.52 : 0.44
+                              delay:0
+             usingSpringWithDamping:growing ? 0.72 : 0.82
+              initialSpringVelocity:0
+                            options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                         animations:apply
+                         completion:nil];
+    } else if (animated) {
+        SGRAnimate(SGRReduceMotion() ? SGRMotionRespond : SGRMotionLayout, apply, nil);
+    } else {
+        apply();
+    }
 }
 
 #pragma mark - hold to play faster
