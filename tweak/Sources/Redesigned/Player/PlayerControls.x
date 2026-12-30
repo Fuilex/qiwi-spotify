@@ -377,13 +377,27 @@ static void playGlyph(UIView *host) {
 
 #pragma mark - times
 
+static __weak UILabel *sg_takeTimeLabel, *sg_remainingTimeLabel;
+
+static void styleTimeLabel(UILabel *label) {
+    if (!label) return;
+    if (SGRMusicStyle()) {
+        UIFont *font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightSemibold];
+        UIColor *ink = SGRMusicVibrantColor(0.50);
+        SGRMonospacedDigitsStyle(label, font, ink);
+        SGRApplyMusicVibrancy(label.layer);
+    } else {
+        SGRMonospacedDigitsStyle(label, nil, nil);
+    }
+}
+
 static UILabel *monospaced(UIView *host, NSString *identifier, const void *findKey) {
     UILabel *label = (UILabel *)SGRFindByIdentifier(host, identifier, findKey);
     if (![label isKindOfClass:UILabel.class]) {
         logMissing(identifier);
         return nil;
     }
-    SGRMonospacedDigits(label);
+    styleTimeLabel(label);
     return label;
 }
 
@@ -617,7 +631,9 @@ static const CGFloat kSeekTrackHeight = 7;
     if (!host) return;
     watchSlider(host);
     UILabel *taken = monospaced(host, @"now-playing-time-take-label-internal", &kTakeKey);
-    monospaced(host, @"now-playing-time-remaning-label-internal", &kRemainingKey);
+    UILabel *remaining = monospaced(host, @"now-playing-time-remaning-label-internal", &kRemainingKey);
+    if (taken) sg_takeTimeLabel = taken;
+    if (remaining) sg_remainingTimeLabel = remaining;
     // Whether Spotify's font has digits of one width shows in the descriptor's feature settings.
     if (!taken) return;
     static dispatch_once_t once;
@@ -638,6 +654,8 @@ static const CGFloat kSeekTrackHeight = 7;
             slider.minimumTrackTintColor = SGRMusicVibrantColor(0.70);
             slider.maximumTrackTintColor = SGRMusicVibrantColor(0.24);
         }
+        styleTimeLabel(sg_takeTimeLabel);
+        styleTimeLabel(sg_remainingTimeLabel);
     }];
     SGRequireClasses(@[
         @"_TtC20NowPlaying_ModesImpl28PlaybackControlsElementsUnit",

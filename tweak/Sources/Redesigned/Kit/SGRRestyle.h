@@ -5,6 +5,7 @@
 void SGRSuppress(UIView *view);
 
 void SGRMonospacedDigits(UILabel *label);
+void SGRMonospacedDigitsStyle(UILabel *label, UIFont *font, UIColor *color);
 
 BOOL SGRObserveImage(UIImageView *view, void (^changed)(UIImageView *view));
 

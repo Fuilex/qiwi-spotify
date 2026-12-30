@@ -276,8 +276,10 @@ static SGRBarArtworkWatcher *sg_barWatcher;
 
 #pragma mark - the player's open and close
 
+extern BOOL SGRPlayerMorphActive(void) __attribute__((weak_import));
+
 BOOL SGRPlayerIsTransitioning(void) {
-    return SGPlayerTransitionEnds() > 0;
+    return SGPlayerTransitionEnds() > 0 || (SGRPlayerMorphActive && SGRPlayerMorphActive());
 }
 
 @interface SGRTransitionObservation : NSObject

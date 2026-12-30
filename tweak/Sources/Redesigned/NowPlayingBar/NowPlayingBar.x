@@ -1335,6 +1335,7 @@ static NSString *sg_miniTrackURI;
         sg_lastWatchedPaused = state.isPaused;
         sg_nativePlayIcon.image = miniPlaybackIcon(state.isPaused);
         sg_lastPlayStateChangeAt = CACurrentMediaTime();
+        sg_cachedBarContentSnap = nil;
         // Re-snapshot Spotify's Play/Pause button and re-hide native labels after Spotify's pause animation.
         for (NSNumber *delay in @[@0.05, @0.18, @0.40]) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1343,6 +1344,7 @@ static NSString *sg_miniTrackURI;
                     if (sg_cardGlass && !sg_docked && !sg_dockAnimating) {
                         syncCardMetrics(sg_cardGlass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot, YES);
                         refreshMiniContent();
+                        if (!sg_cachedBarContentSnap && !SGRPlayerIsTransitioning()) SGRNowPlayingBarContentSnapshot();
                     } else refreshMini();
                 }
             });

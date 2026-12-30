@@ -2,6 +2,7 @@
 
 // Both compact transition hooks must leave gesture-driven presentations to Spotify.
 FOUNDATION_EXPORT BOOL SGRNativePlayerOpening(id<UIViewControllerContextTransitioning> context);
+FOUNDATION_EXPORT BOOL SGRPlayerMorphActive(void);
 
 @class SGRArtworkField;
 @class SGModSection;

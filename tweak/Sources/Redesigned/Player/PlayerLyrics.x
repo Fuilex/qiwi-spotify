@@ -345,15 +345,6 @@ static void musicLayout(UIView *host) {
         CGRectGetMinY(untransformed(duration,host))+10;
     CGAffineTransform bar = CGAffineTransformMakeTranslation(0,round(baseline-origin));
     if (!CGAffineTransformEqualToTransform(duration.transform,bar)) duration.transform = bar;
-    SGForEachView(duration, ^(UIView *v) {
-        if (![v isKindOfClass:UILabel.class]) return;
-        UILabel *label = (UILabel *)v;
-        UIColor *ink = SGRMusicVibrantColor(0.46);
-        if (![label.textColor isEqual:ink]) label.textColor = ink;
-        UIFont *font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightSemibold];
-        if (![label.font isEqual:font]) label.font = font;
-        SGRApplyMusicVibrancy(label.layer);
-    });
     alignMusicCoverIn(host, NO);
     // A cancelled dismissal or a replaced cell can leave the live art
     // hidden. Only repair it once the transition has released its snapshot.
@@ -926,6 +917,7 @@ static void styleLabelTree(UIView *root, UIFont *font, UIColor *color, BOOL vibr
 }
 
 static char kExplicitBadgeKey;
+static NSString *sg_nativeExplicitTrackURI;
 
 static void refreshPlayerInfoLabels(void) {
     UIView *host = sg_host;
@@ -933,9 +925,10 @@ static void refreshPlayerInfoLabels(void) {
     if (!host) return;
     SPTPlayerTrack *track = SGPlayerState().track;
     if (!track) return;
+    NSString *trackURI = SGURIString(track.URI);
     NSDictionary *metadata = [track.metadata isKindOfClass:NSDictionary.class] ? track.metadata : nil;
     NSString *albumURI = [metadata[@"album_uri"] isKindOfClass:NSString.class] ? metadata[@"album_uri"] : nil;
-    NSDictionary *edit = SGTrackEditFor(SGURIString(track.URI), albumURI);
+    NSDictionary *edit = SGTrackEditFor(trackURI, albumURI);
     NSString *customTitle = [edit[@"title"] isKindOfClass:NSString.class] && ((NSString *)edit[@"title"]).length ? edit[@"title"] : nil;
     NSString *customArtist = [edit[@"artist"] isKindOfClass:NSString.class] && ((NSString *)edit[@"artist"]).length ? edit[@"artist"] : nil;
     UIView *titleView = SGRFindByIdentifier(host, @"now-playing-title-label", &kTitleKey);
@@ -950,10 +943,10 @@ static void refreshPlayerInfoLabels(void) {
     styleLabelTree(artistView, artistFont, artistColor, music, customArtist);
 
     // Move Spotify's Explicit [E] badge from the artist row to the right of the track title
-    // (tinted subtly with the background wash hue, matching Apple Music).
+    // ONLY on genuinely explicit tracks (never from hidden placeholder views!).
     UIView *container = sg_titleElement;
     if (music && container && titleView && artistView) {
-        __block BOOL foundNativeBadge = NO;
+        __block BOOL visibleNativeExplicit = NO;
         CGRect artistInBox = [container convertRect:artistView.bounds fromView:artistView];
         SGForEachView(container, ^(UIView *v) {
             if (v == container || v == titleView || v == artistView || [v isDescendantOfView:titleView] || [v isDescendantOfView:artistView]) return;
@@ -967,11 +960,16 @@ static void refreshPlayerInfoLabels(void) {
                 && fabs(CGRectGetMidY(r) - CGRectGetMidY(artistInBox)) < 12
                 && CGRectGetMaxX(r) <= CGRectGetMinX(artistInBox) + 6;
             if (byName || byText || leftOfArtist) {
-                foundNativeBadge = YES;
+                // Only treat as explicit evidence if Spotify was actually showing a named/E badge.
+                if ((byName || byText) && !v.hidden && v.alpha > 0.05 && r.size.width > 1 && r.size.height > 1) {
+                    BOOL ancestorHidden = NO;
+                    for (UIView *p = v.superview; p && p != container; p = p.superview) {
+                        if (p.hidden || p.alpha <= 0.05) { ancestorHidden = YES; break; }
+                    }
+                    if (!ancestorHidden) visibleNativeExplicit = YES;
+                }
                 if (!v.hidden) v.hidden = YES;
                 if (v.alpha != 0) v.alpha = 0;
-                // Also hide the badge's direct arrangedSubview wrapper inside any UIStackView
-                // so the stack collapses its width & spacing and never leaves artist shifted right.
                 for (UIView *wrap = v; wrap && wrap != container; wrap = wrap.superview) {
                     if ([wrap.superview isKindOfClass:UIStackView.class]
                         && ![artistView isDescendantOfView:wrap] && ![titleView isDescendantOfView:wrap]) {
@@ -981,6 +979,9 @@ static void refreshPlayerInfoLabels(void) {
                 }
             }
         });
+        if (visibleNativeExplicit && trackURI.length) {
+            sg_nativeExplicitTrackURI = [trackURI copy];
+        }
         // Pixel-exact flush-left alignment of artist under title (eliminates any leftover stack spacing).
         CGRect titleBox = [container convertRect:titleView.bounds fromView:titleView];
         CGRect artistBox = [container convertRect:artistView.bounds fromView:artistView];
@@ -992,9 +993,23 @@ static void refreshPlayerInfoLabels(void) {
         if (!CGAffineTransformEqualToTransform(artistView.transform, targetAlign)) {
             artistView.transform = targetAlign;
         }
+        BOOL isExplicit = NO;
         id expMeta = metadata[@"is_explicit"];
-        BOOL isExplicit = foundNativeBadge || ([expMeta respondsToSelector:@selector(boolValue)] && [expMeta boolValue])
-            || ([expMeta isKindOfClass:NSString.class] && [((NSString *)expMeta).lowercaseString isEqualToString:@"true"]);
+        if ([expMeta isKindOfClass:NSString.class]) {
+            NSString *s = ((NSString *)expMeta).lowercaseString;
+            isExplicit = [s isEqualToString:@"true"] || [s isEqualToString:@"1"];
+        } else if ([expMeta respondsToSelector:@selector(boolValue)]) {
+            isExplicit = [expMeta boolValue];
+        }
+        if (!isExplicit) {
+            id rating = metadata[@"content_rating"];
+            if ([rating isKindOfClass:NSString.class] && [((NSString *)rating).lowercaseString containsString:@"explicit"]) {
+                isExplicit = YES;
+            }
+        }
+        if (!isExplicit && trackURI.length && [trackURI isEqualToString:sg_nativeExplicitTrackURI]) {
+            isExplicit = YES;
+        }
         UIImageView *badge = objc_getAssociatedObject(container, &kExplicitBadgeKey);
         if (isExplicit) {
             if (!badge) {

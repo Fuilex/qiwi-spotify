@@ -1,4 +1,5 @@
 #import "Core/SGCore.h"
+#import "Redesigned/Kit/SGRKit.h"
 #import "Redesigned/Player/Player.h"
 
 @interface SPTBarOverlayPresentationTransition : NSObject
@@ -98,6 +99,9 @@ static id ivarNamed(id object, const char *name) {
 - (void)animateTransition:(id)context {
     BOOL native = SGRNativePlayerOpening(context);
     %orig;
+    // PlayerMorph hides both snapshots immediately on frame 0; skip building 6 live
+    // UIGlassEffect copies here to eliminate a 20ms main-thread hitch and close flash.
+    if (!SGRReduceMotion() && !native && !SGRNativePlayerOpening(context)) return;
     if (native || SGRNativePlayerOpening(context)) return;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ SGLog(@"player transition: CompactOverlayTransition animates, snapshots %@ / %@",

@@ -123,22 +123,48 @@ static BOOL hasMonospacedDigits(UIFont *font) {
     return NO;
 }
 
+static char kMonoFontKey, kMonoColorKey;
+
 static void applyMonospaced(UILabel *label, Class original) {
+    UIFont *lockedFont = objc_getAssociatedObject(label, &kMonoFontKey);
+    UIColor *lockedColor = objc_getAssociatedObject(label, &kMonoColorKey);
     NSAttributedString *text = label.attributedText;
     struct objc_super parent = {label, original};
+    if (lockedFont && ![label.font isEqual:lockedFont]) {
+        ((void (*)(struct objc_super *, SEL, id))objc_msgSendSuper)(&parent, @selector(setFont:), lockedFont);
+    }
+    if (lockedColor && ![label.textColor isEqual:lockedColor]) {
+        ((void (*)(struct objc_super *, SEL, id))objc_msgSendSuper)(&parent, @selector(setTextColor:), lockedColor);
+    }
     if (!text.length) {
-        UIFont *font = label.font;
-        if (font && !hasMonospacedDigits(font)) {
-            ((void (*)(struct objc_super *, SEL, id))objc_msgSendSuper)(&parent, @selector(setFont:), SGRMonospacedDigitsFont(font));
+        if (!lockedFont) {
+            UIFont *font = label.font;
+            if (font && !hasMonospacedDigits(font)) {
+                ((void (*)(struct objc_super *, SEL, id))objc_msgSendSuper)(&parent, @selector(setFont:), SGRMonospacedDigitsFont(font));
+            }
         }
         return;
     }
     __block NSMutableAttributedString *mapped = nil;
-    [text enumerateAttribute:NSFontAttributeName inRange:NSMakeRange(0, text.length) options:0 usingBlock:^(UIFont *font, NSRange range, BOOL *stop) {
-        if (!font || hasMonospacedDigits(font)) return;
-        if (!mapped) mapped = [text mutableCopy];
-        [mapped addAttribute:NSFontAttributeName value:SGRMonospacedDigitsFont(font) range:range];
-    }];
+    NSRange full = NSMakeRange(0, text.length);
+    if (lockedFont || lockedColor) {
+        __block BOOL needsUpdate = NO;
+        [text enumerateAttributesInRange:full options:0 usingBlock:^(NSDictionary<NSAttributedStringKey, id> *attrs, NSRange range, BOOL *stop) {
+            if (lockedFont && ![attrs[NSFontAttributeName] isEqual:lockedFont]) { needsUpdate = YES; *stop = YES; return; }
+            if (lockedColor && ![attrs[NSForegroundColorAttributeName] isEqual:lockedColor]) { needsUpdate = YES; *stop = YES; return; }
+        }];
+        if (needsUpdate) {
+            mapped = [text mutableCopy];
+            if (lockedFont) [mapped addAttribute:NSFontAttributeName value:lockedFont range:full];
+            if (lockedColor) [mapped addAttribute:NSForegroundColorAttributeName value:lockedColor range:full];
+        }
+    } else {
+        [text enumerateAttribute:NSFontAttributeName inRange:full options:0 usingBlock:^(UIFont *font, NSRange range, BOOL *stop) {
+            if (!font || hasMonospacedDigits(font)) return;
+            if (!mapped) mapped = [text mutableCopy];
+            [mapped addAttribute:NSFontAttributeName value:SGRMonospacedDigitsFont(font) range:range];
+        }];
+    }
     if (mapped) ((void (*)(struct objc_super *, SEL, id))objc_msgSendSuper)(&parent, @selector(setAttributedText:), mapped);
 }
 
@@ -154,7 +180,7 @@ static void keepMonospaced(UILabel *label, Class original) {
 void SGRMonospacedDigits(UILabel *label) {
     if (![label isKindOfClass:UILabel.class]) return;
     BOOL kept = adopt(label, "SGRMonospaced_", ^(Class subclass, Class original) {
-        for (NSString *name in @[@"setText:", @"setAttributedText:", @"setFont:"]) {
+        for (NSString *name in @[@"setText:", @"setAttributedText:", @"setFont:", @"setTextColor:"]) {
             SEL selector = NSSelectorFromString(name);
             addOverride(subclass, original, selector, ^(UILabel *self, id value) {
                 struct objc_super parent = {self, original};
@@ -165,6 +191,13 @@ void SGRMonospacedDigits(UILabel *label) {
     });
     Class original = kept ? class_getSuperclass(object_getClass(label)) : object_getClass(label);
     keepMonospaced(label, original);
+}
+
+void SGRMonospacedDigitsStyle(UILabel *label, UIFont *font, UIColor *color) {
+    if (![label isKindOfClass:UILabel.class]) return;
+    objc_setAssociatedObject(label, &kMonoFontKey, font, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(label, &kMonoColorKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    SGRMonospacedDigits(label);
 }
 
 // Only the views that asked: everything else of the class carrying the override goes straight back out.
@@ -270,13 +303,25 @@ UIView *SGRFindByIdentifier(UIView *root, NSString *identifier, const void *cach
     layer.shadowOpacity = 0.45;
     layer.shadowRadius = 32;
     layer.shadowOffset = CGSizeMake(0, 12);
+    if (!CGRectIsEmpty(frame)) {
+        _pathBounds = self.bounds;
+        layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_pathBounds cornerRadius:_cornerRadius].CGPath;
+    }
     return self;
 }
 
 - (void)setCornerRadius:(CGFloat)radius {
     _cornerRadius = radius;
     _pathBounds = CGRectNull;
-    [self setNeedsLayout];
+    if (!CGRectIsEmpty(self.bounds)) {
+        _pathBounds = self.bounds;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_pathBounds cornerRadius:_cornerRadius].CGPath;
+        [CATransaction commit];
+    } else {
+        [self setNeedsLayout];
+    }
 }
 
 - (void)layoutSubviews {

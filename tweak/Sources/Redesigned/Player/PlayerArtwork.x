@@ -360,11 +360,22 @@ static void watchHold(UIView *tilt) {
 }
 
 %hook _TtC35CreativeWorkCommons_CoverArtTiltKit16CoverArtTiltView
+- (void)didMoveToSuperview {
+    %orig;
+    UIView *tilt = (UIView *)self;
+    if (sg_holdCover && tilt.superview && inCoverCell(tilt)) {
+        [sg_tilts addObject:tilt];
+        [UIView performWithoutAnimation:^{ syncHoldForTilt(tilt); }];
+    }
+}
+
 - (void)didMoveToWindow {
     %orig;
     UIView *tilt = (UIView *)self;
-    if (sg_holdCover && tilt.window && [sg_tilts containsObject:tilt])
+    if (sg_holdCover && tilt.window && inCoverCell(tilt)) {
+        [sg_tilts addObject:tilt];
         [UIView performWithoutAnimation:^{ syncHoldForTilt(tilt); }];
+    }
 }
 
 - (void)layoutSubviews {
