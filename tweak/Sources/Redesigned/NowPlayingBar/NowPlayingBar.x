@@ -444,19 +444,30 @@ static void togglePlayback(void);
 - (void)syncArtwork:(UIImage *)image;
 @end
 @implementation SGMusicMiniControls {
+    UIView *_trackStage;
     UIButton *_play, *_skip;
     UILabel *_song, *_by;
     UIImageView *_art;
     NSString *_artURI;
+    NSString *_shownTrackURI;
+    CGFloat _skipDir;
 }
 @synthesize art = _art;
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
+    _skipDir = 1.0;
+    _trackStage = [UIView new];
+    _trackStage.clipsToBounds = YES;
+    _trackStage.userInteractionEnabled = NO;
+    [self addSubview:_trackStage];
+
     _play = [UIButton buttonWithType:UIButtonTypeCustom];
     _skip = [UIButton buttonWithType:UIButtonTypeCustom];
     _skip.accessibilityLabel = SGModText(@"Next track");
     [_skip setImage:[UIImage systemImageNamed:@"forward.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium]] forState:UIControlStateNormal];
+    __weak SGMusicMiniControls *weakSelf = self;
     [_skip addAction:[UIAction actionWithHandler:^(__unused UIAction *a){
+        if (weakSelf) weakSelf->_skipDir = 1.0;
         id<SPTPlayer> player = SGKaraokePlayer();
         if ([player respondsToSelector:@selector(skipToNextTrack)]) [player skipToNextTrack];
         else if ([player respondsToSelector:@selector(skipToNextTrackWithOptions:)]) [player skipToNextTrackWithOptions:nil];
@@ -476,7 +487,7 @@ static void togglePlayback(void);
     _art.clipsToBounds = YES;
     _art.layer.cornerCurve = kCACornerCurveContinuous;
     _art.backgroundColor = [UIColor colorWithWhite:1 alpha:.12];
-    [self addSubview:_art];
+    [_trackStage addSubview:_art];
     _song = [UILabel new];
     _by = [UILabel new];
     _song.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
@@ -485,7 +496,7 @@ static void togglePlayback(void);
     _by.lineBreakMode = NSLineBreakByTruncatingTail;
     _song.textColor = UIColor.whiteColor;
     _by.textColor = [UIColor colorWithWhite:1 alpha:0.72];
-    [self addSubview:_song]; [self addSubview:_by];
+    [_trackStage addSubview:_song]; [_trackStage addSubview:_by];
     SGAddPlayerStateObserver(self);
     [self playerStateDidChange:SGPlayerState()];
     return self;
@@ -501,25 +512,66 @@ static void togglePlayback(void);
     _art.hidden = NO;
 }
 - (void)playerStateDidChange:(SPTPlayerState *)state {
+    NSString *uri = SGURIString(state.track.URI);
+    BOOL trackChanged = uri.length && _shownTrackURI.length && ![uri isEqualToString:_shownTrackURI];
+    UIView *oldSnap = nil;
+    if (trackChanged && self.window && !self.hidden && !SGRReduceMotion() && !CGRectIsEmpty(_trackStage.bounds)) {
+        oldSnap = [_trackStage snapshotViewAfterScreenUpdates:NO];
+    }
+    if (uri.length) _shownTrackURI = [uri copy];
+
     [self syncArtwork:SGRNowPlayingTransitionArtwork()];
     NSString *title = nil, *artist = nil;
     resolveTrackText(state.track, &title, &artist);
     BOOL textChanged = ![_song.text isEqualToString:(title ?: @"")] || ![_by.text isEqualToString:(artist ?: @"")];
     _song.text = title;
     _by.text = artist;
+
+    if (oldSnap) {
+        CGFloat dir = _skipDir >= 0 ? 1.0 : -1.0;
+        oldSnap.frame = _trackStage.frame;
+        oldSnap.userInteractionEnabled = NO;
+        [self insertSubview:oldSnap aboveSubview:_trackStage];
+        _trackStage.transform = CGAffineTransformMakeTranslation(dir * 26.0, 0);
+        _trackStage.alpha = 0.0;
+        [UIView animateWithDuration:0.36 delay:0 usingSpringWithDamping:0.84 initialSpringVelocity:0
+                            options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            oldSnap.transform = CGAffineTransformMakeTranslation(-dir * 26.0, 0);
+            oldSnap.alpha = 0.0;
+            self->_trackStage.transform = CGAffineTransformIdentity;
+            self->_trackStage.alpha = 1.0;
+        } completion:^(__unused BOOL done) {
+            [oldSnap removeFromSuperview];
+        }];
+    }
+
     _play.accessibilityLabel = SGModText(state.isPaused ? @"Play":@"Pause");
     UIImage *icon = miniPlaybackIcon(state.isPaused);
     BOOL iconChanged = (_play.currentImage != icon);
     if (iconChanged) {
-        [UIView transitionWithView:_play duration:SGRReduceMotion()?0:.15
-            options:UIViewAnimationOptionTransitionCrossDissolve|UIViewAnimationOptionAllowUserInteraction
-            animations:^{ [self->_play setImage:icon forState:UIControlStateNormal]; } completion:nil];
+        if (!SGRReduceMotion() && self.window) {
+            [UIView transitionWithView:_play duration:0.14
+                options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction
+                animations:^{ [self->_play setImage:icon forState:UIControlStateNormal]; } completion:nil];
+            _play.imageView.transform = CGAffineTransformMakeScale(0.72, 0.72);
+            [UIView animateWithDuration:0.34 delay:0 usingSpringWithDamping:0.70 initialSpringVelocity:0
+                                options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                             animations:^{ self->_play.imageView.transform = CGAffineTransformIdentity; } completion:nil];
+        } else {
+            [_play setImage:icon forState:UIControlStateNormal];
+        }
     }
     if (textChanged || iconChanged) sg_cachedBarContentSnap = nil;
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat w=self.bounds.size.width, y=CGRectGetMidY(self.bounds);
+    CGFloat w=self.bounds.size.width, h=self.bounds.size.height, y=CGRectGetMidY(self.bounds);
+    CGRect stageFrame = CGRectMake(0, 0, MAX(0, w - 98), h);
+    if (!CGRectEqualToRect(_trackStage.bounds, (CGRect){CGPointZero, stageFrame.size})) {
+        _trackStage.bounds = (CGRect){CGPointZero, stageFrame.size};
+        _trackStage.center = CGPointMake(CGRectGetMidX(stageFrame), CGRectGetMidY(stageFrame));
+    }
     _art.frame = CGRectMake(15,y-SGRMiniCoverSide/2,SGRMiniCoverSide,SGRMiniCoverSide);
     _art.layer.cornerRadius = SGRMiniArtworkRadius(SGRMiniCoverSide,SGFlag(SGRKeyNowPlayingRoundedArtwork,YES));
     _play.frame=CGRectMake(w-98,y-22,44,44);
@@ -1079,16 +1131,20 @@ static UIImage *cardCover(void) {
     });
     if (image) return image;
     UIView *root = sgr_nowPlayingCard ?: sgr_nowPlayingRoot;
-    if (!root) return nil;
-    SGForEachView(root, ^(UIView *v) {
-        if (image || ![v isKindOfClass:UIImageView.class]) return;
-        UIImage *img = ((UIImageView *)v).image;
-        if (!img) return;
-        CGRect r = [root convertRect:v.bounds fromView:v];
-        if (r.size.width >= 24 && r.size.width <= 64 && fabs(r.size.width - r.size.height) < 3 && r.origin.x < 60) {
-            image = img;
-        }
-    });
+    if (root) {
+        SGForEachView(root, ^(UIView *v) {
+            if (image || ![v isKindOfClass:UIImageView.class]) return;
+            UIImage *img = ((UIImageView *)v).image;
+            if (!img) return;
+            CGRect r = [root convertRect:v.bounds fromView:v];
+            if (r.size.width >= 24 && r.size.width <= 64 && fabs(r.size.width - r.size.height) < 3 && r.origin.x < 60) {
+                image = img;
+            }
+        });
+    }
+    if (!image && SGMusicDock() && musicControls) {
+        image = musicControls.art.image;
+    }
     return image;
 }
 

@@ -51,6 +51,42 @@ BOOL SGRMusicStyle(void) {
     return music;
 }
 
+// Luminous pastel of the current album wash hue (matches Apple Music's vibrant
+// lavender/amber tinting on artist, E badge, grabber, sliders, times, and footer).
+UIColor *SGRMusicVibrantColor(CGFloat alpha) {
+    UIColor *base = sg_field.fieldColor ?: sg_spotifyColor;
+    if (base) {
+        CGFloat h = 0, s = 0, b = 0, a = 1;
+        if ([base getHue:&h saturation:&s brightness:&b alpha:&a] && s > 0.08) {
+            return [UIColor colorWithHue:h saturation:MIN(0.32, s * 0.44) brightness:1.0 alpha:alpha];
+        }
+    }
+    return [UIColor colorWithWhite:1 alpha:alpha];
+}
+
+void SGRApplyMusicVibrancy(CALayer *layer) {
+    if (!layer) return;
+    if (!SGRMusicStyle() || SGRReduceTransparency()) {
+        if (layer.compositingFilter) layer.compositingFilter = nil;
+        return;
+    }
+    static id plusLighter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class filterCls = NSClassFromString(@"CAFilter");
+        SEL sel = NSSelectorFromString(@"filterWithName:");
+        if (filterCls && [filterCls respondsToSelector:sel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+            plusLighter = [filterCls performSelector:sel withObject:@"plusLighter"];
+#pragma clang diagnostic pop
+        }
+    });
+    if (plusLighter && layer.compositingFilter != plusLighter) {
+        layer.compositingFilter = plusLighter;
+    }
+}
+
 SGRPlayerBackgroundKind SGRPlayerBackground(void) {
     NSInteger kind = SGInt(SGRKeyPlayerBackground, (SGRMusicStyle() || SGEnabled(SGRKeyPlayerMotion)) ? SGRPlayerBackgroundColours : SGRPlayerBackgroundStill);
     return kind >= SGRPlayerBackgroundStill && kind <= SGRPlayerBackgroundFill ? kind : SGRPlayerBackgroundColours;

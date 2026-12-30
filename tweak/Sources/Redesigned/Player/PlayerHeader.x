@@ -3,7 +3,7 @@
 #import "Shared/Player/SpeedPitch.h"
 #import "Player.h"
 
-static char kGlassKey, kCloseKey, kMoreKey, kWatchKey;
+static char kGlassKey, kCloseKey, kMoreKey, kWatchKey, kHandleLineKey;
 static __weak UIViewController *sg_headerUnit;
 
 static void restoreTintChain(UIView *host) {
@@ -85,11 +85,12 @@ static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers
         UIButton *handle = objc_getAssociatedObject(host, &handleKey);
         if (!handle && close) {
             handle = [UIButton buttonWithType:UIButtonTypeCustom];
-            UIView *line = [[UIView alloc] initWithFrame:CGRectMake(29, 19.5, 38, 5)];
+            UIView *line = [[UIView alloc] initWithFrame:CGRectMake(25, 19.5, 46, 5)];
             line.userInteractionEnabled = NO;
-            line.backgroundColor = [UIColor colorWithWhite:1 alpha:0.32];
+            line.backgroundColor = SGRMusicVibrantColor(0.46);
             line.layer.cornerRadius = 2.5;
-            if (!SGRReduceTransparency()) line.layer.compositingFilter = @"plusLighter";
+            SGRApplyMusicVibrancy(line.layer);
+            objc_setAssociatedObject(handle, &kHandleLineKey, line, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [handle addSubview:line];
             __weak UIView *weakHost = host;
             [handle addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
@@ -104,6 +105,11 @@ static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers
             [host addSubview:handle];
         }
         if (handle && close) {
+            UIView *line = objc_getAssociatedObject(handle, &kHandleLineKey);
+            if (line) {
+                line.backgroundColor = SGRMusicVibrantColor(0.46);
+                SGRApplyMusicVibrancy(line.layer);
+            }
             handle.accessibilityLabel = close.accessibilityLabel;
             close.alpha = 0;
             handle.bounds = CGRectMake(0,0,96,44);
@@ -240,5 +246,9 @@ void SGRPlayerHeaderRefreshGlass(BOOL resetEffect) {
             SGRPlayerHeaderRefreshGlass(NO);
         });
     });
+    [NSNotificationCenter.defaultCenter addObserverForName:SGRFieldColorDidChangeNotification object:nil
+                                                     queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+        if (SGRMusicStyle()) SGRPlayerHeaderRefreshGlass(NO);
+    }];
     SGRequireClasses(@[@"_TtC20NowPlaying_ModesImpl18HeaderElementsUnit"]);
 }

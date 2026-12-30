@@ -457,8 +457,8 @@ static const CGFloat kLyricsBlur = 0.3;
         if (_wash && !_preferred && baseColor) {
             CGFloat h = 0, s = 0, b = 0, a = 1;
             if ([baseColor getHue:&h saturation:&s brightness:&b alpha:&a]) {
-                baseColor = [UIColor colorWithHue:h saturation:MIN(0.82, s * 0.94)
-                                       brightness:0.195 + 0.275 * b alpha:1];
+                baseColor = [UIColor colorWithHue:h saturation:MIN(0.84, s * 0.98)
+                                       brightness:0.165 + 0.26 * b alpha:1];
             }
         }
         [self applyColor:baseColor animated:animated];

@@ -348,12 +348,11 @@ static void musicLayout(UIView *host) {
     SGForEachView(duration, ^(UIView *v) {
         if (![v isKindOfClass:UILabel.class]) return;
         UILabel *label = (UILabel *)v;
-        UIColor *ink = [UIColor colorWithWhite:1 alpha:.38];
+        UIColor *ink = SGRMusicVibrantColor(0.46);
         if (![label.textColor isEqual:ink]) label.textColor = ink;
         UIFont *font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightSemibold];
         if (![label.font isEqual:font]) label.font = font;
-        if (!SGRReduceTransparency() && ![label.layer.compositingFilter isEqual:@"plusLighter"])
-            label.layer.compositingFilter = @"plusLighter";
+        SGRApplyMusicVibrancy(label.layer);
     });
     alignMusicCoverIn(host, NO);
     // A cancelled dismissal or a replaced cell can leave the live art
@@ -903,6 +902,31 @@ void SGRPlayerToggleLyrics(void) {
     setOpen(!sg_open, YES);
 }
 
+static void styleLabelTree(UIView *root, UIFont *font, UIColor *color, BOOL vibrant, NSString *customText) {
+    if (!root) return;
+    SGForEachView(root, ^(UIView *v) {
+        if (![v isKindOfClass:UILabel.class]) return;
+        UILabel *label = (UILabel *)v;
+        if (customText.length && ![label.text isEqualToString:customText]) label.text = customText;
+        if (font && ![label.font isEqual:font]) label.font = font;
+        if (color && ![label.textColor isEqual:color]) label.textColor = color;
+        if (vibrant) SGRApplyMusicVibrancy(label.layer);
+        if (label.attributedText.length && font && color) {
+            UIFont *curFont = [label.attributedText attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
+            UIColor *curCol = [label.attributedText attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL];
+            if (![curFont isEqual:font] || ![curCol isEqual:color]) {
+                NSMutableAttributedString *m = [label.attributedText mutableCopy];
+                NSRange full = NSMakeRange(0, m.length);
+                [m addAttribute:NSFontAttributeName value:font range:full];
+                [m addAttribute:NSForegroundColorAttributeName value:color range:full];
+                label.attributedText = m;
+            }
+        }
+    });
+}
+
+static char kExplicitBadgeKey;
+
 static void refreshPlayerInfoLabels(void) {
     UIView *host = sg_host;
     if (!host) host = sg_info.viewIfLoaded;
@@ -914,45 +938,74 @@ static void refreshPlayerInfoLabels(void) {
     NSDictionary *edit = SGTrackEditFor(SGURIString(track.URI), albumURI);
     NSString *customTitle = [edit[@"title"] isKindOfClass:NSString.class] && ((NSString *)edit[@"title"]).length ? edit[@"title"] : nil;
     NSString *customArtist = [edit[@"artist"] isKindOfClass:NSString.class] && ((NSString *)edit[@"artist"]).length ? edit[@"artist"] : nil;
-    UILabel *title = (UILabel *)SGRFindByIdentifier(host, @"now-playing-title-label", &kTitleKey);
-    UILabel *artist = (UILabel *)SGRFindByIdentifier(host, @"now-playing-subtitle-label", &kArtistKey);
-    if (SGRMusicStyle() && !UIContentSizeCategoryIsAccessibilityCategory(host.traitCollection.preferredContentSizeCategory)) {
-        if ([title isKindOfClass:UILabel.class]) {
-            UIFont *semibold = [UIFont systemFontOfSize:(queueView || sg_open) ? 17 : 20 weight:UIFontWeightSemibold];
-            UIColor *primary = [UIColor colorWithWhite:1 alpha:0.96];
-            if (![title.font isEqual:semibold]) title.font = semibold;
-            if (![title.textColor isEqual:primary]) title.textColor = primary;
-            if (title.attributedText.length) {
-                UIFont *curFont = [title.attributedText attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
-                if (![curFont isEqual:semibold]) {
-                    NSMutableAttributedString *m = [title.attributedText mutableCopy];
-                    [m addAttribute:NSFontAttributeName value:semibold range:NSMakeRange(0, m.length)];
-                    [m addAttribute:NSForegroundColorAttributeName value:primary range:NSMakeRange(0, m.length)];
-                    title.attributedText = m;
-                }
+    UIView *titleView = SGRFindByIdentifier(host, @"now-playing-title-label", &kTitleKey);
+    UIView *artistView = SGRFindByIdentifier(host, @"now-playing-subtitle-label", &kArtistKey);
+    BOOL music = SGRMusicStyle() && !UIContentSizeCategoryIsAccessibilityCategory(host.traitCollection.preferredContentSizeCategory);
+    UIFont *titleFont = music ? [UIFont systemFontOfSize:(queueView || sg_open) ? 17 : 20 weight:UIFontWeightSemibold] : nil;
+    UIColor *titleColor = music ? [UIColor colorWithWhite:1 alpha:0.97] : nil;
+    UIFont *artistFont = music ? [UIFont systemFontOfSize:(queueView || sg_open) ? 15 : 19 weight:UIFontWeightRegular] : nil;
+    UIColor *artistColor = music ? SGRMusicVibrantColor(0.68) : nil;
+
+    styleLabelTree(titleView, titleFont, titleColor, NO, customTitle);
+    styleLabelTree(artistView, artistFont, artistColor, music, customArtist);
+
+    // Move Spotify's Explicit [E] badge from the artist row to the right of the track title
+    // (tinted subtly with the background wash hue, matching Apple Music).
+    UIView *container = sg_titleElement;
+    if (music && container && titleView && artistView) {
+        __block BOOL foundNativeBadge = NO;
+        CGRect artistInBox = [container convertRect:artistView.bounds fromView:artistView];
+        SGForEachView(container, ^(UIView *v) {
+            if (v == container || v == titleView || v == artistView || [v isDescendantOfView:titleView] || [v isDescendantOfView:artistView]) return;
+            if (v == objc_getAssociatedObject(container, &kExplicitBadgeKey)) return;
+            NSString *ident = [NSString stringWithFormat:@"%@ %@ %@",
+                v.accessibilityIdentifier ?: @"", NSStringFromClass(v.class), v.accessibilityLabel ?: @""].lowercaseString;
+            BOOL byName = [ident containsString:@"explicit"] || [ident containsString:@"tagbadge"] || [ident containsString:@"contenttag"];
+            BOOL byText = [v isKindOfClass:UILabel.class] && [((UILabel *)v).text isEqualToString:@"E"];
+            CGRect r = [container convertRect:v.bounds fromView:v];
+            BOOL leftOfArtist = r.size.width > 6 && r.size.width <= 24 && r.size.height > 6 && r.size.height <= 24
+                && fabs(CGRectGetMidY(r) - CGRectGetMidY(artistInBox)) < 12
+                && CGRectGetMaxX(r) <= CGRectGetMinX(artistInBox) + 6;
+            if (byName || byText || leftOfArtist) {
+                foundNativeBadge = YES;
+                if (!v.hidden) v.hidden = YES;
+                if (v.alpha != 0) v.alpha = 0;
             }
-        }
-        if ([artist isKindOfClass:UILabel.class]) {
-            UIFont *regular = [UIFont systemFontOfSize:(queueView || sg_open) ? 15 : 19 weight:UIFontWeightRegular];
-            UIColor *secondary = [UIColor colorWithWhite:1 alpha:0.58];
-            if (![artist.font isEqual:regular]) artist.font = regular;
-            if (![artist.textColor isEqual:secondary]) artist.textColor = secondary;
-            if (!SGRReduceTransparency() && ![artist.layer.compositingFilter isEqual:@"plusLighter"])
-                artist.layer.compositingFilter = @"plusLighter";
-            if (artist.attributedText.length) {
-                UIFont *curFont = [artist.attributedText attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
-                UIColor *curCol = [artist.attributedText attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL];
-                if (![curFont isEqual:regular] || ![curCol isEqual:secondary]) {
-                    NSMutableAttributedString *m = [artist.attributedText mutableCopy];
-                    [m addAttribute:NSFontAttributeName value:regular range:NSMakeRange(0, m.length)];
-                    [m addAttribute:NSForegroundColorAttributeName value:secondary range:NSMakeRange(0, m.length)];
-                    artist.attributedText = m;
-                }
+        });
+        id expMeta = metadata[@"is_explicit"];
+        BOOL isExplicit = foundNativeBadge || ([expMeta respondsToSelector:@selector(boolValue)] && [expMeta boolValue])
+            || ([expMeta isKindOfClass:NSString.class] && [((NSString *)expMeta).lowercaseString isEqualToString:@"true"]);
+        UIImageView *badge = objc_getAssociatedObject(container, &kExplicitBadgeKey);
+        if (isExplicit) {
+            if (!badge) {
+                badge = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"e.square.fill"
+                    withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightMedium]]];
+                badge.contentMode = UIViewContentModeCenter;
+                badge.userInteractionEnabled = NO;
+                badge.isAccessibilityElement = NO;
+                objc_setAssociatedObject(container, &kExplicitBadgeKey, badge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [container addSubview:badge];
             }
+            if (badge.superview != container) [container addSubview:badge];
+            badge.tintColor = SGRMusicVibrantColor(0.74);
+            SGRApplyMusicVibrancy(badge.layer);
+            __block UILabel *titleLbl = nil;
+            SGForEachView(titleView, ^(UIView *v) {
+                if (!titleLbl && [v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length) titleLbl = (UILabel *)v;
+            });
+            CGRect titleInBox = [container convertRect:titleView.bounds fromView:titleView];
+            CGFloat textW = titleLbl ? ceil([titleLbl.text sizeWithAttributes:@{NSFontAttributeName: titleLbl.font ?: titleFont}].width) : 0;
+            CGFloat badgeSide = (queueView || sg_open) ? 14.0 : 16.0;
+            CGFloat badgeX = CGRectGetMinX(titleInBox) + textW + 6.0;
+            BOOL fits = textW > 0 && (badgeX + badgeSide <= container.bounds.size.width - 2.0);
+            badge.hidden = !fits;
+            if (fits) {
+                badge.frame = CGRectMake(round(badgeX), round(CGRectGetMidY(titleInBox) - badgeSide * 0.5), badgeSide, badgeSide);
+            }
+        } else if (badge) {
+            badge.hidden = YES;
         }
     }
-    if ([title isKindOfClass:UILabel.class] && customTitle.length && ![title.text isEqualToString:customTitle]) title.text = customTitle;
-    if ([artist isKindOfClass:UILabel.class] && customArtist.length && ![artist.text isEqualToString:customArtist]) artist.text = customArtist;
 }
 
 %hook UILabel
@@ -1174,6 +1227,11 @@ static SGRPlayerLyricsWatcher *sg_watcher;
     [NSNotificationCenter.defaultCenter addObserverForName:SGLocalFileEditsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
         refreshPlayerInfoLabels();
         dispatch_async(dispatch_get_main_queue(), ^{ refreshPlayerInfoLabels(); });
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:SGRFieldColorDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+        if (!SGRMusicStyle()) return;
+        refreshPlayerInfoLabels();
+        if (sg_host) musicLayout(sg_host);
     }];
     // In the background the controls stay up; back in front the clock starts again.
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *note) {

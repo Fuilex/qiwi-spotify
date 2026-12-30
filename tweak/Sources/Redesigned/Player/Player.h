@@ -9,6 +9,8 @@ FOUNDATION_EXPORT BOOL SGRNativePlayerOpening(id<UIViewControllerContextTransiti
 // The field behind the player.
 #define SGRKeyPlayerStyle @"qiwi.player.style"
 BOOL SGRMusicStyle(void);
+UIColor *SGRMusicVibrantColor(CGFloat alpha);
+void SGRApplyMusicVibrancy(CALayer *layer);
 void SGRRefreshLyricPreviews(void);
 BOOL SGRUseArtistLyricPreview(void);
 // Use the same playing size in the cover carousel and the row layout.

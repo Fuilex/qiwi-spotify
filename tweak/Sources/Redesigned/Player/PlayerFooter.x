@@ -148,8 +148,9 @@ void SGRPlayerLyricsChanged(void) {
     void (^mark)(void) = ^{
         glyph.enabled = enabled;
         if (SGRMusicStyle()) {
-            glyph.glyph.tintColor = open ? SGRPrimary() : [UIColor colorWithWhite:1 alpha:enabled ? 0.52 : 0.24];
-            glyph.glyph.layer.compositingFilter = (!open && !SGRReduceTransparency()) ? @"plusLighter" : nil;
+            glyph.glyph.tintColor = open ? SGRPrimary() : SGRMusicVibrantColor(enabled ? 0.56 : 0.28);
+            if (open) glyph.glyph.layer.compositingFilter = nil;
+            else SGRApplyMusicVibrancy(glyph.glyph.layer);
         } else {
             glyph.glyph.tintColor = open ? SGRPrimary() : SGRSecondary();
         }
@@ -178,8 +179,9 @@ static __weak UIButton *musicQueueButton;
 void SGMusicQueueIndicator(BOOL on) {
     UIButton *button = musicQueueButton;
     button.backgroundColor = on ? [UIColor colorWithWhite:1 alpha:.58] : UIColor.clearColor;
-    button.tintColor = on ? [UIColor colorWithWhite:.06 alpha:.95] : [UIColor colorWithWhite:1 alpha:.52];
-    button.layer.compositingFilter = (!on && !SGRReduceTransparency()) ? @"plusLighter" : nil;
+    button.tintColor = on ? [UIColor colorWithWhite:.06 alpha:.95] : SGRMusicVibrantColor(0.62);
+    if (on) button.layer.compositingFilter = nil;
+    else SGRApplyMusicVibrancy(button.layer);
     button.accessibilityTraits = UIAccessibilityTraitButton | (on ? UIAccessibilityTraitSelected : 0);
 }
 void SGMusicOpenNativeQueue(void) {
@@ -201,22 +203,31 @@ void SGMusicOpenNativeQueue(void) {
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
     _icon = [UIImageView new];
-    _icon.tintColor = [UIColor colorWithWhite:1 alpha:.52];
+    _icon.tintColor = SGRMusicVibrantColor(0.62);
     _icon.contentMode = UIViewContentModeCenter;
-    if (!SGRReduceTransparency()) _icon.layer.compositingFilter = @"plusLighter";
+    SGRApplyMusicVibrancy(_icon.layer);
     [self addSubview:_icon];
     _name = [UILabel new];
     _name.textColor = _icon.tintColor;
     _name.textAlignment = NSTextAlignmentCenter;
     _name.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
-    if (!SGRReduceTransparency()) _name.layer.compositingFilter = @"plusLighter";
+    SGRApplyMusicVibrancy(_name.layer);
     [self addSubview:_name];
     AVRoutePickerView *picker = [[AVRoutePickerView alloc] initWithFrame:self.bounds];
     picker.autoresizingMask = UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
     picker.tintColor = picker.activeTintColor = UIColor.clearColor;
     [self addSubview:picker];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(routeChanged:) name:AVAudioSessionRouteChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(syncColor) name:SGRFieldColorDidChangeNotification object:nil];
     return self;
+}
+- (void)syncColor {
+    UIColor *tint = SGRMusicVibrantColor(0.62);
+    _icon.tintColor = tint;
+    _name.textColor = tint;
+}
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 - (void)routeChanged:(NSNotification *)note {
     dispatch_async(dispatch_get_main_queue(), ^{ [self updateRoute]; });
@@ -501,8 +512,16 @@ static void lowerRow(UIView *row) {
     sg_footerStateWatcher = [SGRFooterStateWatcher new];
     SGAddPlayerStateObserver(sg_footerStateWatcher);
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification, NSUserDefaultsDidChangeNotification]) {
+    for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification, NSUserDefaultsDidChangeNotification, SGRFieldColorDidChangeNotification]) {
         [center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            if (name == SGRFieldColorDidChangeNotification) {
+                if (SGRMusicStyle()) {
+                    SGMusicQueueIndicator(SGMusicQueueOpen());
+                    SGRGlyphButton *g = sg_lyricsGlyph;
+                    if (g && !SGRPlayerLyricsOpen()) g.glyph.tintColor = SGRMusicVibrantColor(g.enabled ? 0.56 : 0.28);
+                }
+                return;
+            }
             updatePlayerIdleTimer();
             if (name == UIApplicationDidBecomeActiveNotification) {
                 refreshFooter();

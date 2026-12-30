@@ -415,7 +415,7 @@ static const NSInteger kSeekNear = 1500;
 static const NSTimeInterval kSeekHold = 2, kSeekCheck = 1;
 
 static char kSliderKey, kSeekTapKey, kTakeTimeKey, kRemainingTimeKey;
-static __weak UISlider *sg_seekSlider;
+static __weak UISlider *sg_seekSlider, *sg_playerSlider;
 static NSInteger sg_seekTarget;
 static CFTimeInterval sg_seekHeldUntil;
 
@@ -538,6 +538,7 @@ static void seekTo(UISlider *slider, CGFloat share) {
 static void watchSlider(UIView *host) {
     UISlider *slider = (UISlider *)SGRFindByIdentifier(host, @"SPTNowPlayingSliderV2", &kSliderKey);
     if (![slider isKindOfClass:UISlider.class]) return;
+    sg_playerSlider = slider;
     SGRSeekTap *tap = objc_getAssociatedObject(host, &kSeekTapKey);
     if (!tap) {
         tap = [[SGRSeekTap alloc] initWithTarget:nil action:nil];
@@ -548,10 +549,10 @@ static void watchSlider(UIView *host) {
     }
     tap.slider = slider;
     // Music's look, asked from a pass outside the slider's own layout.
-    slider.minimumTrackTintColor = SGRMusicStyle() && !slider.isTracking ? [UIColor colorWithWhite:1 alpha:.60] : UIColor.whiteColor;
-    slider.maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:SGRMusicStyle() ? 0.20 : 0.24];
+    slider.minimumTrackTintColor = SGRMusicStyle() && !slider.isTracking ? SGRMusicVibrantColor(0.70) : UIColor.whiteColor;
+    slider.maximumTrackTintColor = SGRMusicStyle() ? SGRMusicVibrantColor(0.24) : [UIColor colorWithWhite:1 alpha:0.24];
     slider.thumbTintColor = UIColor.clearColor;
-    if (SGRMusicStyle() && !SGRReduceTransparency()) slider.layer.compositingFilter = @"plusLighter";
+    SGRApplyMusicVibrancy(slider.layer);
 }
 
 // Keep the track still during a drag or tap seek. Only the thumb changes.
@@ -577,17 +578,17 @@ static const CGFloat kSeekTrackHeight = 7;
 - (void)didMoveToWindow {
     %orig;
     UISlider *slider = (UISlider *)self;
-    slider.minimumTrackTintColor = SGRMusicStyle() && !slider.isTracking ? [UIColor colorWithWhite:1 alpha:.60] : UIColor.whiteColor;
-    slider.maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:SGRMusicStyle() ? 0.20 : 0.24];
+    slider.minimumTrackTintColor = SGRMusicStyle() && !slider.isTracking ? SGRMusicVibrantColor(0.70) : UIColor.whiteColor;
+    slider.maximumTrackTintColor = SGRMusicStyle() ? SGRMusicVibrantColor(0.24) : [UIColor colorWithWhite:1 alpha:0.24];
     slider.thumbTintColor = slider.isTracking ? UIColor.whiteColor : UIColor.clearColor;
-    if (SGRMusicStyle() && !SGRReduceTransparency()) slider.layer.compositingFilter = @"plusLighter";
+    SGRApplyMusicVibrancy(slider.layer);
 }
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     BOOL began = %orig;
     if (began) {
         UISlider *slider = (UISlider *)self;
-        slider.minimumTrackTintColor = SGRMusicStyle() && !slider.isTracking ? [UIColor colorWithWhite:1 alpha:.60] : UIColor.whiteColor;
-        slider.maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:SGRMusicStyle() ? 0.20 : 0.24];
+        slider.minimumTrackTintColor = SGRMusicStyle() && !slider.isTracking ? SGRMusicVibrantColor(0.70) : UIColor.whiteColor;
+        slider.maximumTrackTintColor = SGRMusicStyle() ? SGRMusicVibrantColor(0.24) : [UIColor colorWithWhite:1 alpha:0.24];
         slider.thumbTintColor = UIColor.whiteColor;
         [slider setNeedsLayout];
     }
@@ -596,14 +597,14 @@ static const CGFloat kSeekTrackHeight = 7;
 - (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     %orig;
     UISlider *slider = (UISlider *)self;
-    slider.minimumTrackTintColor = SGRMusicStyle() ? [UIColor colorWithWhite:1 alpha:.60] : UIColor.whiteColor;
+    slider.minimumTrackTintColor = SGRMusicStyle() ? SGRMusicVibrantColor(0.70) : UIColor.whiteColor;
     slider.thumbTintColor = UIColor.clearColor;
     [slider setNeedsLayout];
 }
 - (void)cancelTrackingWithEvent:(UIEvent *)event {
     %orig;
     UISlider *slider = (UISlider *)self;
-    slider.minimumTrackTintColor = SGRMusicStyle() ? [UIColor colorWithWhite:1 alpha:.60] : UIColor.whiteColor;
+    slider.minimumTrackTintColor = SGRMusicStyle() ? SGRMusicVibrantColor(0.70) : UIColor.whiteColor;
     slider.thumbTintColor = UIColor.clearColor;
     [slider setNeedsLayout];
 }
@@ -629,6 +630,15 @@ static const CGFloat kSeekTrackHeight = 7;
     %init;
     sg_controlsWatcher = [SGRPlayerControlsWatcher new];
     SGAddPlayerStateObserver(sg_controlsWatcher);
+    [NSNotificationCenter.defaultCenter addObserverForName:SGRFieldColorDidChangeNotification object:nil
+                                                     queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+        if (!SGRMusicStyle()) return;
+        UISlider *slider = sg_playerSlider ?: sg_seekSlider;
+        if (slider && !slider.isTracking) {
+            slider.minimumTrackTintColor = SGRMusicVibrantColor(0.70);
+            slider.maximumTrackTintColor = SGRMusicVibrantColor(0.24);
+        }
+    }];
     SGRequireClasses(@[
         @"_TtC20NowPlaying_ModesImpl28PlaybackControlsElementsUnit",
         @"_TtC20NowPlaying_ModesImpl19DurationElementUnit",

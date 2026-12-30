@@ -78,20 +78,20 @@ typedef struct {
 } SGRMorphConfig;
 
 static const SGRMorphConfig kMorphConfig = {
-    // Calibrated against 60 fps iOS 26 Apple Music open/close recordings:
-    // snappy impulse out of the dock, elastic settling breath on arrival.
-    .openResponse = 0.345,
-    .openDamping = 0.855,
-    .closeResponse = 0.325,
-    .closeDamping = 0.875,
-    .releaseCloseResponse = 0.315,
-    .releaseCloseDamping = 0.87,
+    // Calibrated against 25fps/60fps iOS 26 Apple Music open/close recordings:
+    // silky unhurried bloom on open; tactile ~8pt downward cushion dip & rebound on close.
+    .openResponse = 0.405,
+    .openDamping = 0.85,
+    .closeResponse = 0.395,
+    .closeDamping = 0.785,
+    .releaseCloseResponse = 0.385,
+    .releaseCloseDamping = 0.79,
 
-    .settlePosEps = 0.0015,
-    .settleVelEps = 0.015,
-    .emergencyTimeout = 1.40,
+    .settlePosEps = 0.0012,
+    .settleVelEps = 0.012,
+    .emergencyTimeout = 1.45,
 
-    // Material continuity: stays genuinely translucent frosted Liquid Glass through the first half
+    // Material continuity: stays genuinely translucent frosted blur through the first half
     // of expansion (matching Apple Music open_sheet), then blooms into full luminous album color
     // and live SGRArtworkField before the spring settling tail ends (zero handoff blink).
     .dimMaxAlpha = 0.44,
@@ -259,8 +259,8 @@ static UIColor *dominantColorFromArtwork(UIImage *image) {
     if (SGRMusicStyle()) {
         CGFloat h = 0, s = 0, br = 0, a = 1;
         if ([avg getHue:&h saturation:&s brightness:&br alpha:&a]) {
-            return [UIColor colorWithHue:h saturation:MIN(0.82, s * 0.94)
-                              brightness:0.195 + 0.275 * br alpha:1.0];
+            return [UIColor colorWithHue:h saturation:MIN(0.84, s * 0.98)
+                              brightness:0.165 + 0.26 * br alpha:1.0];
         }
     }
     return [UIColor colorWithRed:(r / n) * 0.62 green:(g / n) * 0.62 blue:(b / n) * 0.62 alpha:1.0];
@@ -737,13 +737,13 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
-        // Match the dock's material from frame one, including the fallback
-        // on iOS versions without UIGlassEffect. Only the clipping radius moves.
+        // Use fast hardware Gaussian blur during full-screen morph (resizing live UIGlassEffect
+        // refraction to 402x874 at 120 Hz stalls the GPU and drops frames on ProMotion).
         if (SGRReduceTransparency()) {
             self->_sheet = [[UIView alloc] initWithFrame:initialSheet];
             self->_sheet.backgroundColor = SGRSolidGlassFill();
         } else {
-            UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+            UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterialDark]];
             blur.frame = initialSheet;
             blur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
             self->_sheet = blur;
@@ -983,7 +983,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     CGRect startCover = _barArtworkRect;
     CGFloat startRadius = _cardRadius;
     CGFloat travel = p;
-    CGFloat travelY = MAX(-0.018, MIN(1.018, pRaw));
+    CGFloat travelY = MAX(-0.028, MIN(1.022, pRaw));
     if (_handoff.valid) {
         CGFloat anchor = clamp01(_handoff.progress);
         if (_opening && anchor < 1.0) {
@@ -1393,6 +1393,10 @@ static SGRMorphCoordinator *sg_activeCoordinator;
     __weak UIView *_pendingBar;
     __weak UIView *_pendingTabs;
     BOOL _dismissalConfirmed;
+    BOOL _pullRounded;
+    CGFloat _savedPullRadius;
+    CALayerCornerCurve _savedPullCurve;
+    BOOL _savedPullMasks;
 
     // Optional debug profiling
     os_signpost_id_t _signpostID;
@@ -1435,10 +1439,21 @@ static SGRMorphCoordinator *sg_activeCoordinator;
     }
 
     if (interactive && !opening) {
-        // Observe the live gesture without masks, cover hiding or layer time changes.
+        // Observe the live gesture while giving the dragged sheet Apple Music's
+        // continuous rounded top corners (without touching masks or layer timing).
         _phase = SGRMorphPhaseInteractivePulling;
         CALayer *live = overlay.layer.presentationLayer ?: overlay.layer;
         _lastDragY = live.frame.origin.y;
+        _savedPullRadius = overlay.layer.cornerRadius;
+        _savedPullCurve = overlay.layer.cornerCurve;
+        _savedPullMasks = overlay.layer.masksToBounds;
+        _pullRounded = YES;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        overlay.layer.cornerCurve = kCACornerCurveContinuous;
+        overlay.layer.masksToBounds = YES;
+        overlay.layer.cornerRadius = screenCornerRadius();
+        [CATransaction commit];
     } else if (opening) {
         [morph resumeFromSnapshot:handoff];
         _phase = SGRMorphPhaseOpening;
@@ -1506,10 +1521,10 @@ static SGRMorphCoordinator *sg_activeCoordinator;
         _layerPaced = YES;
     }
     // Keep Spotify's underlying transition container alive until our spring satisfies its physical
-    // settle criterion, without letting Spotify's shorter ~0.25s animation tear down prematurely.
+    // settle criterion, including the soft downward cushion dip on close.
     NSTimeInterval spotifyDur = spotifyOverlayAnimDuration(_overlay, opening);
-    NSTimeInterval holdTarget = opening ? 0.59 : 0.53;
-    float speed = MAX(0.32f, MIN(0.92f, (float)(spotifyDur / holdTarget)));
+    NSTimeInterval holdTarget = opening ? 0.65 : 0.64;
+    float speed = MAX(0.30f, MIN(0.92f, (float)(spotifyDur / holdTarget)));
     applyLayerSpeed(layer, speed);
 }
 
@@ -1576,7 +1591,17 @@ static SGRMorphCoordinator *sg_activeCoordinator;
         return;
     }
     CGFloat currentY = CGRectGetMinY(sheet);
-    CGFloat radius = live ? live.cornerRadius : overlay.layer.cornerRadius;
+    CGFloat radius = _pullRounded ? overlay.layer.cornerRadius : (live ? live.cornerRadius : overlay.layer.cornerRadius);
+    if (radius < 20.0) radius = 44.0;
+    if (_pullRounded) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        overlay.layer.cornerRadius = _savedPullRadius;
+        overlay.layer.cornerCurve = _savedPullCurve;
+        overlay.layer.masksToBounds = _savedPullMasks;
+        [CATransaction commit];
+        _pullRounded = NO;
+    }
     CGRect art = SGRPlayerCoverFrameIn(overlay);
     if (!CGRectIsNull(art)) art = CGRectOffset(art, sheet.origin.x, sheet.origin.y);
     _morph = [[SGRPlayerMorph alloc] initWithSessionID:_sessionID container:container
@@ -1651,6 +1676,15 @@ static SGRMorphCoordinator *sg_activeCoordinator;
             }
             CALayer *live = overlay.layer.presentationLayer ?: overlay.layer;
             CGFloat y = live.frame.origin.y;
+            if (_pullRounded) {
+                CGFloat r = lerp(screenCornerRadius(), 44.0, clamp01(y / 140.0));
+                if (fabs(overlay.layer.cornerRadius - r) > 0.25) {
+                    [CATransaction begin];
+                    [CATransaction setDisableActions:YES];
+                    overlay.layer.cornerRadius = r;
+                    [CATransaction commit];
+                }
+            }
             if (dt > 0.001 && dt < 0.1) {
                 CGFloat instantV = (y - _lastDragY) / (CGFloat)dt;
                 CGFloat keep = (CGFloat)pow(0.45, dt * 60.0);
@@ -1712,6 +1746,16 @@ static SGRMorphCoordinator *sg_activeCoordinator;
 
     [self restoreContainerLayerTiming];
 
+    if (_pullRounded && _overlay) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _overlay.layer.cornerRadius = _savedPullRadius;
+        _overlay.layer.cornerCurve = _savedPullCurve;
+        _overlay.layer.masksToBounds = _savedPullMasks;
+        [CATransaction commit];
+        _pullRounded = NO;
+    }
+
     if (_signpostID) {
         os_log_t log = morphSignpostLog();
         os_signpost_interval_end(log, _signpostID, "PlayerMorph",
@@ -1737,6 +1781,16 @@ static SGRMorphCoordinator *sg_activeCoordinator;
     _displayLink = nil;
     if (_phase != SGRMorphPhaseDisposed) {
         [self restoreContainerLayerTiming];
+
+    if (_pullRounded && _overlay) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _overlay.layer.cornerRadius = _savedPullRadius;
+        _overlay.layer.cornerCurve = _savedPullCurve;
+        _overlay.layer.masksToBounds = _savedPullMasks;
+        [CATransaction commit];
+        _pullRounded = NO;
+    }
         [_morph tearDownWithGlassReset:NO];
     }
 }

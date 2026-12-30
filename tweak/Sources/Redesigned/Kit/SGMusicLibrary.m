@@ -689,22 +689,19 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index, NSUInte
     _backGlass.hidden = root;
     _backGlass.center = CGPointMake(16.0 + 20.0, barH * 0.5);
 
-    // Rebuild Spotify trailing action icons (avatar/search) on root
-    if (_icons.count != self.actions.count || (_icons.count && _icons.firstObject.tag != (NSInteger)self.actions.firstObject.hash)) {
-        for (UIView *icon in _icons) [icon removeFromSuperview];
-        [_icons removeAllObjects];
+    // Rebuild Spotify trailing action icons (only Profile avatar on root, matching Apple Music's clean 2-control top bar)
+    if (_icons.count == 0 && self.actions.count > 0) {
         for (UIView *action in self.actions) {
             NSString *key = action.accessibilityIdentifier.lowercaseString;
-            if ([key containsString:@"search"] || [key containsString:@"recents"]) continue;
-            NSString *symbol = [key containsString:@"plus"] ? @"plus" : @"person.fill";
+            if ([key containsString:@"search"] || [key containsString:@"recents"] || [key containsString:@"plus"]) continue;
             UIVisualEffectView *icon = [[UIVisualEffectView alloc] initWithEffect:SGRReduceTransparency() ? nil : SGGlassEffect()];
             icon.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
             if (SGRReduceTransparency()) icon.backgroundColor = SGRSolidGlassFill();
             icon.tag = (NSInteger)action.hash;
-            icon.bounds = CGRectMake(0, 0, 40, 40);
-            SGShapeGlass(icon, 20, YES);
-            UIImageView *glyph = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol
-                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightMedium]]];
+            icon.bounds = CGRectMake(0, 0, 38, 38);
+            SGShapeGlass(icon, 19, YES);
+            UIImageView *glyph = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"person.fill"
+                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightMedium]]];
             glyph.tintColor = UIColor.whiteColor;
             glyph.contentMode = UIViewContentModeCenter;
             glyph.frame = icon.bounds;
@@ -714,13 +711,15 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index, NSUInte
             icon.accessibilityTraits = UIAccessibilityTraitButton;
             [_icons addObject:icon];
             [_toolbar addSubview:icon];
+            break; // Single profile circle next to the [Sort | Edit] glass capsule
         }
     }
 
     CGFloat cursorRight = width - 16.0;
     if (_editingCategories && root) {
         _doneBtn.hidden = NO;
-        _doneBtn.frame = CGRectMake(cursorRight - 40.0, (barH - 40.0) * 0.5, 40.0, 40.0);
+        _doneBtn.frame = CGRectMake(cursorRight - 38.0, (barH - 38.0) * 0.5, 38.0, 38.0);
+        _doneBtn.layer.cornerRadius = 19.0;
         _toolsCapsule.hidden = YES;
         for (UIView *icon in _icons) icon.hidden = YES;
     } else {
@@ -729,20 +728,20 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index, NSUInte
             UIView *icon = _icons[i];
             icon.hidden = !root;
             if (root) {
-                icon.center = CGPointMake(cursorRight - 20.0, barH * 0.5);
-                cursorRight -= 48.0;
+                icon.center = CGPointMake(cursorRight - 19.0, barH * 0.5);
+                cursorRight -= 46.0;
             }
         }
         _toolsCapsule.hidden = NO;
-        CGFloat capsuleW = root ? 82.0 : 40.0;
-        _toolsCapsule.frame = CGRectMake(cursorRight - capsuleW, (barH - 40.0) * 0.5, capsuleW, 40.0);
-        SGShapeGlass(_toolsCapsule, 20.0, !root);
+        CGFloat capsuleW = root ? 78.0 : 38.0;
+        _toolsCapsule.frame = CGRectMake(cursorRight - capsuleW, (barH - 38.0) * 0.5, capsuleW, 38.0);
+        SGShapeGlass(_toolsCapsule, 19.0, !root);
         if (root) {
-            _sortBtn.frame = CGRectMake(0, 0, 41.0, 40.0);
+            _sortBtn.frame = CGRectMake(0, 0, 39.0, 38.0);
             _editBtn.hidden = NO;
-            _editBtn.frame = CGRectMake(41.0, 0, 41.0, 40.0);
+            _editBtn.frame = CGRectMake(39.0, 0, 39.0, 38.0);
         } else {
-            _sortBtn.frame = CGRectMake(0, 0, 40.0, 40.0);
+            _sortBtn.frame = CGRectMake(0, 0, 38.0, 38.0);
             _editBtn.hidden = YES;
         }
         cursorRight -= capsuleW + 8.0;
@@ -767,12 +766,38 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index, NSUInte
 - (void)scrollViewDidScroll:(UIScrollView *)scroll {
     if (_moving) return;
     CGFloat scrolled = scroll.contentOffset.y + scroll.contentInset.top;
-    // Large title smoothly fades out while centered inline title & top backdrop fade in (iOS 26 style)
-    CGFloat t = MIN(1.0, MAX(0.0, (scrolled - 22.0) / 28.0));
-    CGFloat smooth = t * t * (3.0 - 2.0 * t);
-    _inlineTitle.alpha = smooth;
-    _navBackdrop.alpha = MIN(1.0, MAX(0.0, scrolled / 36.0));
-    _largeTitle.alpha = 1.0 - MIN(1.0, MAX(0.0, (scrolled - 14.0) / 26.0));
+    BOOL root = (_section < 0);
+    if (root && !_editingCategories) {
+        // Match Apple Music Library: scrolling down smoothly dismisses the large title
+        // AND top-right glass buttons so nothing overlaps the artwork grid.
+        CGFloat t = MIN(1.0, MAX(0.0, (scrolled - 8.0) / 38.0));
+        CGFloat smooth = t * t * (3.0 - 2.0 * t);
+        CGFloat vis = 1.0 - smooth;
+        _largeTitle.alpha = vis;
+        _inlineTitle.alpha = 0.0;
+        _toolsCapsule.alpha = vis;
+        _toolsCapsule.transform = CGAffineTransformMakeTranslation(0, -14.0 * smooth);
+        for (UIView *icon in _icons) {
+            icon.alpha = vis;
+            icon.transform = CGAffineTransformMakeTranslation(0, -14.0 * smooth);
+        }
+        _toolbar.userInteractionEnabled = (vis > 0.25);
+        _navBackdrop.alpha = MIN(0.85, MAX(0.0, scrolled / 44.0));
+    } else {
+        // Inside subsections (Playlists / Artists / Albums): Back + centered inline title + single Sort button
+        CGFloat t = MIN(1.0, MAX(0.0, (scrolled - 22.0) / 28.0));
+        CGFloat smooth = t * t * (3.0 - 2.0 * t);
+        _inlineTitle.alpha = _editingCategories ? 0.0 : smooth;
+        _largeTitle.alpha = _editingCategories ? 1.0 : (1.0 - MIN(1.0, MAX(0.0, (scrolled - 14.0) / 26.0)));
+        _toolsCapsule.alpha = 1.0;
+        _toolsCapsule.transform = CGAffineTransformIdentity;
+        for (UIView *icon in _icons) {
+            icon.alpha = 1.0;
+            icon.transform = CGAffineTransformIdentity;
+        }
+        _toolbar.userInteractionEnabled = YES;
+        _navBackdrop.alpha = MIN(1.0, MAX(0.0, scrolled / 36.0));
+    }
 }
 
 - (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
@@ -1022,21 +1047,21 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index, NSUInte
 }
 
 - (CGFloat)tableView:(UITableView *)table heightForRowAtIndexPath:(NSIndexPath *)path {
-    CGFloat gridRowH = floor((table.bounds.size.width - 32.0 - 14.0) / 2.0) + 60.0;
+    CGFloat gridRowH = floor((table.bounds.size.width - 32.0 - 14.0) / 2.0) + 56.0;
     if (_section < 0) {
         NSInteger cats = [self rootCategoryCount];
-        if (path.row < cats) return 52.0;
-        if (path.row == cats) return 56.0; // "Recently Added" section header
+        if (path.row < cats) return 46.0;
+        if (path.row == cats) return 48.0; // "Recently Added" section header
         NSInteger gridRows = ((NSInteger)_shown.count + 1) / 2;
         if (path.row < cats + 1 + gridRows) return gridRowH;
-        return 54.0;
+        return 52.0;
     }
     if (_section == 2) {
         NSInteger gridRows = ((NSInteger)_shown.count + 1) / 2;
-        return path.row < gridRows ? gridRowH : 54.0;
+        return path.row < gridRows ? gridRowH : 52.0;
     }
-    if (path.row == (NSInteger)_shown.count) return 54.0;
-    return _section == 1 ? 60.0 : 72.0; // Artists compact 60pt rows, Playlists 72pt rows
+    if (path.row == (NSInteger)_shown.count) return 52.0;
+    return _section == 1 ? 56.0 : 68.0;
 }
 
 - (BOOL)tableView:(UITableView *)table canEditRowAtIndexPath:(NSIndexPath *)path {
@@ -1071,24 +1096,24 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index, NSUInte
             UITableViewCell *cell = [table dequeueReusableCellWithIdentifier:@"cat"] ?:
                 [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"cat"];
             cell.backgroundColor = UIColor.blackColor;
-            cell.separatorInset = UIEdgeInsetsMake(0, 56, 0, 16);
+            cell.separatorInset = UIEdgeInsetsMake(0, 52, 0, 16);
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
             cell.accessoryType = _editingCategories ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
 
             UIListContentConfiguration *c = [UIListContentConfiguration valueCellConfiguration];
             c.text = SGModText(_allNames[catIdx]);
             c.textProperties.color = UIColor.whiteColor;
-            c.textProperties.font = [UIFont systemFontOfSize:20 weight:UIFontWeightRegular];
-            c.imageProperties.reservedLayoutSize = CGSizeMake(28, 28);
+            c.textProperties.font = [UIFont systemFontOfSize:18.5 weight:UIFontWeightRegular];
+            c.imageProperties.reservedLayoutSize = CGSizeMake(24, 24);
             c.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 16, 0, 12);
             if (_editingCategories) {
                 BOOL on = ![_hiddenSections containsObject:@(catIdx)];
                 c.image = [UIImage systemImageNamed:on ? @"checkmark.circle.fill" : @"circle"
-                    withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightRegular]];
+                    withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightRegular]];
                 c.imageProperties.tintColor = on ? UIColor.whiteColor : [UIColor colorWithWhite:1 alpha:0.35];
             } else {
                 c.image = [UIImage systemImageNamed:_allSymbols[catIdx]
-                    withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightRegular]];
+                    withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:18.5 weight:UIImageSymbolWeightRegular]];
                 c.imageProperties.tintColor = [UIColor colorWithWhite:1 alpha:0.94];
             }
             cell.contentConfiguration = c;
@@ -1104,8 +1129,8 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index, NSUInte
             UIListContentConfiguration *c = [UIListContentConfiguration cellConfiguration];
             c.text = SGModText(@"Recently Added");
             c.textProperties.color = UIColor.whiteColor;
-            c.textProperties.font = [UIFont systemFontOfSize:22 weight:UIFontWeightBold];
-            c.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(12, 16, 4, 16);
+            c.textProperties.font = [UIFont systemFontOfSize:21 weight:UIFontWeightBold];
+            c.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(10, 16, 2, 16);
             cell.contentConfiguration = c;
             return cell;
         }
@@ -1201,7 +1226,86 @@ static SGMusicEntry *entryAt(UICollectionView *list, NSIndexPath *index, NSUInte
 }
 
 - (void)openMusicTile:(UIControl *)button {
-    if (_section < 0 || _section == 2) [self selectMusicEntry:button.tag];
+    if (!(_section < 0 || _section == 2)) return;
+    NSInteger idx = button.tag;
+    if (idx < 0 || idx >= (NSInteger)_shown.count || _moving) return;
+    UIWindow *win = self.window;
+    SGMusicEntry *entry = _shown[idx];
+    if (win && !SGRReduceMotion() && [button isKindOfClass:SGMusicTileButton.class]) {
+        // Apple Music iOS 26 Hero Zoom Transition: expand a rounded card smoothly from the tapped tile
+        SGMusicTileButton *tile = (SGMusicTileButton *)button;
+        CGRect startCard = [tile convertRect:tile.bounds toView:win];
+        CGRect startArt = [tile.cover convertRect:tile.cover.bounds toView:win];
+        CGRect full = win.bounds;
+        CGFloat heroSide = MIN(244.0, round(full.size.width * 0.62));
+        CGFloat heroTop = win.safeAreaInsets.top + 56.0;
+        CGRect endArt = CGRectMake(round((full.size.width - heroSide) * 0.5), heroTop, heroSide, heroSide);
+
+        UIView *dim = [[UIView alloc] initWithFrame:full];
+        dim.backgroundColor = UIColor.blackColor;
+        dim.alpha = 0;
+        dim.userInteractionEnabled = NO;
+        [win addSubview:dim];
+
+        UIView *card = [[UIView alloc] initWithFrame:startCard];
+        card.backgroundColor = [UIColor colorWithWhite:0.06 alpha:1.0];
+        card.clipsToBounds = YES;
+        card.layer.cornerCurve = kCACornerCurveContinuous;
+        card.layer.cornerRadius = 12.0;
+        card.userInteractionEnabled = NO;
+        [win addSubview:card];
+
+        UIImageView *art = [[UIImageView alloc] initWithImage:entry.image ?: tile.cover.image];
+        art.contentMode = UIViewContentModeScaleAspectFill;
+        art.clipsToBounds = YES;
+        art.layer.cornerCurve = kCACornerCurveContinuous;
+        art.layer.cornerRadius = tile.circular ? startArt.size.width * 0.5 : 10.0;
+        art.frame = CGRectOffset(startArt, -startCard.origin.x, -startCard.origin.y);
+        [card addSubview:art];
+
+        UILabel *tLbl = [[UILabel alloc] initWithFrame:CGRectMake(24, CGRectGetMaxY(endArt) + 18, full.size.width - 48, 26)];
+        tLbl.font = [UIFont systemFontOfSize:21 weight:UIFontWeightBold];
+        tLbl.textColor = UIColor.whiteColor;
+        tLbl.textAlignment = NSTextAlignmentCenter;
+        tLbl.text = entry.title;
+        tLbl.alpha = 0;
+        [card addSubview:tLbl];
+
+        UILabel *aLbl = [[UILabel alloc] initWithFrame:CGRectMake(24, CGRectGetMaxY(endArt) + 46, full.size.width - 48, 22)];
+        aLbl.font = [UIFont systemFontOfSize:17 weight:UIFontWeightRegular];
+        aLbl.textColor = [UIColor colorWithWhite:1 alpha:0.65];
+        aLbl.textAlignment = NSTextAlignmentCenter;
+        aLbl.text = entry.artist ?: entry.detail;
+        aLbl.alpha = 0;
+        [card addSubview:aLbl];
+
+        [self selectMusicEntry:idx];
+
+        [UIView animateWithDuration:0.40 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0
+                            options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            dim.alpha = 0.52;
+            card.frame = full;
+            card.layer.cornerRadius = 48.0;
+            art.frame = endArt;
+            art.layer.cornerRadius = tile.circular ? heroSide * 0.5 : 12.0;
+            tLbl.alpha = 1.0;
+            aLbl.alpha = 1.0;
+            self.transform = CGAffineTransformMakeScale(0.94, 0.94);
+        } completion:^(__unused BOOL done) {
+            self.transform = CGAffineTransformIdentity;
+            [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction
+                             animations:^{
+                card.alpha = 0.0;
+                dim.alpha = 0.0;
+            } completion:^(__unused BOOL finished) {
+                [card removeFromSuperview];
+                [dim removeFromSuperview];
+            }];
+        }];
+        return;
+    }
+    [self selectMusicEntry:idx];
 }
 
 - (void)selectMusicEntry:(NSInteger)i {

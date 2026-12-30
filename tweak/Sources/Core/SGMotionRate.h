@@ -6,5 +6,6 @@
 static inline CAFrameRateRange SGMotionRate(UIWindow *window) {
     NSInteger maximum = window.screen.maximumFramesPerSecond;
     float peak = maximum > 0 ? MIN(120, maximum) : 60;
-    return CAFrameRateRangeMake(peak, peak, peak);
+    float floor = peak >= 120 ? 80 : peak;
+    return CAFrameRateRangeMake(floor, peak, peak);
 }
