@@ -119,12 +119,27 @@ jobs:
 
       - run: make release
 
+      - name: Package hybrid seed
+        run: |
+          mkdir -p out/hybrid-seed/swift-obj
+          find tweak/.theos/obj/arm64 -name '*.swift*.o' -exec cp {} out/hybrid-seed/swift-obj/ \; 2>/dev/null || true
+          find tweak/.theos/obj -name '*-Swift.h' -exec cp {} out/hybrid-seed/ \; 2>/dev/null || true
+          cp -f vendor/audio/build/ios/libsgaudio.a out/hybrid-seed/ 2>/dev/null || true
+          cp -f tweak/Sources/Shared/Flags/SGFlagList.m out/hybrid-seed/ 2>/dev/null || true
+          tar -czf out/qiwi-hybrid-seed.tar.gz -C out/hybrid-seed .
+
       - uses: actions/upload-artifact@v5
         if: inputs.upload_method != 'filebin'
         with:
           name: qiwi.ipa
           path: out/*.ipa
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: qiwi-hybrid-seed
+          path: out/qiwi-hybrid-seed.tar.gz
+          if-no-files-found: ignore
 
       - name: Upload to filebin.net
         if: inputs.upload_method != 'artifacts'
