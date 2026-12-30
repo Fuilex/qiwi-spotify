@@ -178,34 +178,27 @@ CGRect SGRPlayerArtworkAreaIn(UIView *host) {
     return CGRectNull;
 }
 
-// The cover hidden for a stand-in, so the same one comes back if the list moved on meanwhile.
-static __weak UIView *sg_hiddenCover, *sg_hiddenPlate;
+// Hide every active cover & shadow plate in the carousel while PlayerMorph owns the flying cover
+// so a preloaded/recentered cell can never pop in early and create a double cover or double shadow.
 static BOOL sg_holdCover;
 
-static void holdNativeCover(UIView *cover, UIView *plate) {
-    if (sg_hiddenCover != cover) {
-        sg_hiddenCover.alpha = SGRReduceMotion() && SGPlayerState().isPaused ? 0.75 : 1;
-        sg_hiddenCover = cover;
+static void syncHoldForTilt(UIView *tilt) {
+    if (!tilt) return;
+    UIView *cover = coverIn(tilt);
+    SGRShadowPlate *plate = SGRShadowPlateIn(tilt, &kPlateKey);
+    if (sg_holdCover) {
+        if (cover && cover.alpha != 0) cover.alpha = 0;
+        if (plate && plate.alpha != 0) plate.alpha = 0;
+    } else {
+        CGFloat restAlpha = SGRReduceMotion() && SGPlayerState().isPaused ? 0.75 : 1;
+        if (cover && cover.alpha != restAlpha) cover.alpha = restAlpha;
+        if (plate && plate.alpha != 1) plate.alpha = 1;
     }
-    if (sg_hiddenPlate != plate) {
-        sg_hiddenPlate.alpha = 1;
-        sg_hiddenPlate = plate;
-    }
-    if (cover.alpha != 0) cover.alpha = 0;
-    if (plate.alpha != 0) plate.alpha = 0;
 }
 
 void SGRPlayerSetCoverHidden(BOOL hidden) {
-    // Remember the request even if Spotify hasn't laid out its cover cell yet.
     sg_holdCover = hidden;
-    if (!hidden) {
-        holdNativeCover(nil, nil);
-        return;
-    }
-    UIView *tilt = showingTilt();
-    if (!tilt) return;
-    UIView *cover = coverIn(tilt);
-    if (cover) holdNativeCover(cover, SGRShadowPlateIn(tilt, &kPlateKey));
+    for (UIView *tilt in sg_tilts.allObjects) syncHoldForTilt(tilt);
 }
 
 #pragma mark - the paused shrink
@@ -216,8 +209,7 @@ static void scaleEveryCover(BOOL animated) {
     void (^apply)(void) = ^{
         for (UIView *tilt in tilts) {
             scaleCover(tilt, scale);
-            UIView *cover = coverIn(tilt);
-            if (cover != sg_hiddenCover) cover.alpha = SGRReduceMotion() && SGPlayerState().isPaused ? 0.75 : 1;
+            syncHoldForTilt(tilt);
         }
     };
     if (animated) SGRAnimate(SGRReduceMotion() ? SGRMotionRespond : SGRMotionLayout, apply, nil);
@@ -329,8 +321,8 @@ static void watchHold(UIView *tilt) {
 - (void)didMoveToWindow {
     %orig;
     UIView *tilt = (UIView *)self;
-    if (sg_holdCover && tilt.window && [sg_tilts containsObject:tilt] && showingTilt() == tilt)
-        [UIView performWithoutAnimation:^{ SGRPlayerSetCoverHidden(YES); }];
+    if (sg_holdCover && tilt.window && [sg_tilts containsObject:tilt])
+        [UIView performWithoutAnimation:^{ syncHoldForTilt(tilt); }];
 }
 
 - (void)layoutSubviews {
@@ -364,8 +356,8 @@ static void watchHold(UIView *tilt) {
     // The same value an animation in flight is heading to, so a layout pass never cuts one short.
     scaleCover(tilt, currentScale());
     if (SGRMusicStyle() && !SGRPlayerIsTransitioning()) SGRPlayerAlignMusicCover();
-    if (sg_holdCover && tilt.window && showingTilt() == tilt)
-        [UIView performWithoutAnimation:^{ holdNativeCover(cover, plate); }];
+    if (sg_holdCover && tilt.window)
+        [UIView performWithoutAnimation:^{ syncHoldForTilt(tilt); }];
 
     static dispatch_once_t once;
     dispatch_once(&once, ^{ SGLog(@"redesign player: cover %@ rounded %.0f with a shadow plate, scale %.2f", NSStringFromClass(cover.class), SGRRadiusArtwork, currentScale()); });

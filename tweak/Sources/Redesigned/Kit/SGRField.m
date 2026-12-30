@@ -178,7 +178,10 @@ static const CGFloat kLyricsBlur = 0.3;
     [CATransaction setDisableActions:YES];
     _solid.frame = painted;
     _lyricsBlur.frame = painted;
-    if (_lyricsBlur) [self bringSubviewToFront:_lyricsBlur];
+    if (_lyricsBlur) {
+        _lyricsBlur.layer.zPosition = 2;
+        [self bringSubviewToFront:_lyricsBlur];
+    }
     CGFloat height = windowHeight(self), total = MAX(1, painted.size.height);
     CGFloat from = height * kBlackFrom + bleed.top;
     CGFloat to = MAX(from + 1, height * kBlackTo + bleed.top);
@@ -233,9 +236,9 @@ static const CGFloat kLyricsBlur = 0.3;
     if (flows) self.fluid = NO;
     if (flows && !_flow) {
         _flow = [SGRFlowLayer layer];
-        if (_musicPalette) _wash = [[SGRMusicWash alloc] initWithLayer:_flow];
         _flow.hidden = YES;
         [self.layer insertSublayer:_flow above:_solid];
+        if (_musicPalette) _wash = [[SGRMusicWash alloc] initWithLayer:self.layer];
     }
     // The moving field is the whole picture: no still backdrop over it, no fade to black under it.
     _black.hidden = flows || _fluid || _fills;
@@ -243,6 +246,7 @@ static const CGFloat kLyricsBlur = 0.3;
     _fillBackground.hidden = !_fills || flows || _fluid;
     _fill.hidden = flows || _fluid || !_fills || !_image.CGImage;
     if (!flows) { _flow.hidden = YES; _wash.moving = NO; }
+    _wash.hidden = !flows;
     [self watch];
     [self updateMotion];
     [self setNeedsLayout];
@@ -296,6 +300,7 @@ static const CGFloat kLyricsBlur = 0.3;
     _backdrop.hidden = fills || _fluid || _flows;
     _fillBackground.hidden = !fills || _fluid || _flows;
     _fill.hidden = !fills || _fluid || _flows || !_image.CGImage;
+    _wash.hidden = !_flows || _fluid || fills;
     [self applyLyricsBlurAnimated:NO];
 }
 
@@ -357,7 +362,7 @@ static const CGFloat kLyricsBlur = 0.3;
     BOOL may = self.window && front && !SGRPlayerIsTransitioning() && !SGRReduceMotion()
             && !NSProcessInfo.processInfo.lowPowerModeEnabled && !_motionHeld;
     _fluidLayer.moving = may && _fluid;
-    BOOL moving = may && _flows && !_flow.hidden;
+    BOOL moving = may && _flows && (!_flow.hidden || _wash != nil);
     _wash.moving = moving && !_covered;
     if (_wash) moving = NO;
     if (!_flow || moving == _flow.moving) return;
@@ -443,7 +448,9 @@ static const CGFloat kLyricsBlur = 0.3;
         [_flow setColors:palette.flowColors animated:animated && !_flow.hidden];
         [_wash resize:_flow.bounds];
         [_wash update:palette.flowColors animated:animated && !_flow.hidden];
-        _flow.hidden = NO;
+        // When Metal wash owns the palette, keep the brighter Classic flow layer hidden so
+        // it never flashes behind the cover before Metal presents its first frame.
+        _flow.hidden = (_wash != nil);
         [self updateMotion];
         // Past the moving field's edges (the pull that dismisses the player) the colour under it goes on.
         [self applyColor:_preferred ?: _flow.baseColor animated:animated];

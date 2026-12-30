@@ -46,7 +46,7 @@ static NSString *const source =
     _metal.frame = host.bounds;
     _metal.allowsNextDrawableTimeout = YES;
     _metal.drawableSize = CGSizeMake(144, 312);
-    _metal.zPosition = 1;
+    _metal.zPosition = 0.5;
     _metal.hidden = YES;
     [host addSublayer:_metal];
     __weak SGRMusicWash *weak = self;
@@ -76,6 +76,19 @@ static NSString *const source =
 - (void)dealloc {
     [_timer invalidate];
     [_metal removeFromSuperlayer];
+}
+
+- (void)setHidden:(BOOL)hidden {
+    if (_hidden == hidden) return;
+    _hidden = hidden;
+    if (hidden) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _metal.hidden = YES;
+        [CATransaction commit];
+    } else if (_ready) {
+        [self draw];
+    }
 }
 
 - (void)setMoving:(BOOL)moving {
@@ -125,7 +138,7 @@ static NSString *const source =
 }
 
 - (void)draw {
-    if (!_pipeline || !_ready || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    if (_hidden || !_pipeline || !_ready || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     if (_busy) { _dirty = YES; return; }
     CFTimeInterval now = CACurrentMediaTime();
     if (_moving && _last) _phase += MIN(.1,now-_last)*.23;
@@ -156,7 +169,7 @@ static NSString *const source =
             SGRMusicWash *wash = weak;
             if (!wash) return;
             wash->_busy = NO;
-            if (result.status == MTLCommandBufferStatusCompleted && wash->_metal.hidden) {
+            if (result.status == MTLCommandBufferStatusCompleted && !wash->_hidden && wash->_metal.hidden) {
                 wash->_metal.hidden = NO;
                 [wash->_metal addAnimation:[CATransition animation] forKey:@"palette"];
             }

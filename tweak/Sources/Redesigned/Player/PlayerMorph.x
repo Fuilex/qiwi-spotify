@@ -254,6 +254,14 @@ static UIColor *dominantColorFromArtwork(UIImage *image) {
         b += px[i * 4 + 2];
     }
     double n = kSide * kSide * 255.0;
+    UIColor *avg = [UIColor colorWithRed:r / n green:g / n blue:b / n alpha:1.0];
+    if (SGRMusicStyle()) {
+        CGFloat h = 0, s = 0, br = 0, a = 1;
+        if ([avg getHue:&h saturation:&s brightness:&br alpha:&a]) {
+            return [UIColor colorWithHue:h saturation:MIN(0.76, s * 0.89)
+                              brightness:0.115 + 0.235 * br alpha:1.0];
+        }
+    }
     return [UIColor colorWithRed:(r / n) * 0.62 green:(g / n) * 0.62 blue:(b / n) * 0.62 alpha:1.0];
 }
 
@@ -301,6 +309,20 @@ static CGRect resolveCoverRestRect(UIView *overlay, UIView *container, BOOL *out
     CGFloat scale = SGRPlayerCoverScale();
     CGSize size = container.bounds.size;
     UIEdgeInsets safe = container.safeAreaInsets;
+
+    // In Apple Music portrait style, the resting artwork position is 100% deterministic
+    // from screen size, safe area, and paused scale — use it directly so the cover never
+    // flies to Spotify's unaligned lower position and then jumps upward after opening.
+    if (SGRMusicStyle() && size.height >= 700.0 && size.height > size.width) {
+        CGFloat top = MAX(safe.top + 32.0, round(size.height * 0.109));
+        CGFloat fullSide = SGMusicArtSide(size, top);
+        CGFloat scaledSide = round(fullSide * scale);
+        CGFloat centerY = top + fullSide * 0.5;
+        CGRect rect = CGRectMake(round((size.width - scaledSide) * 0.5),
+                                 round(centerY - scaledSide * 0.5), scaledSide, scaledSide);
+        if (outIsExact) *outIsExact = YES;
+        return rect;
+    }
 
     CGRect live = SGRPlayerCoverFrameIn(overlay);
     if (!CGRectIsNull(live) && live.size.width > 100.0 && live.size.height > 100.0) {
@@ -662,6 +684,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     if (opening && !interactive) {
         [UIView performWithoutAnimation:^{
             [overlay layoutIfNeeded];
+            if (SGRMusicStyle()) SGRPlayerAlignMusicCoverIn(overlay);
         }];
     }
 

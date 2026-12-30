@@ -285,8 +285,9 @@ static BOOL musicPortrait(UIView *host) {
 static CGFloat musicTop(UIView *host) {
     return MAX(host.safeAreaInsets.top+32, round(host.bounds.size.height*.109));
 }
-static void alignMusicCover(UIView *host) {
-    if (!host || !musicPortrait(host) || sg_open || queueView || sg_moving || SGRPlayerIsTransitioning()) return;
+static void alignMusicCoverIn(UIView *host, BOOL allowTransition) {
+    if (!host || !musicPortrait(host) || sg_open || queueView || sg_moving) return;
+    if (!allowTransition && SGRPlayerIsTransitioning()) return;
     UIView *list = SGRPlayerCoverList();
     if (!list) return;
     CGFloat height = host.bounds.size.height;
@@ -301,7 +302,11 @@ static void alignMusicCover(UIView *host) {
 }
 
 void SGRPlayerAlignMusicCover(void) {
-    alignMusicCover(sg_host);
+    alignMusicCoverIn(sg_host, NO);
+}
+
+void SGRPlayerAlignMusicCoverIn(UIView *host) {
+    alignMusicCoverIn(host ?: sg_host, YES);
 }
 
 static void musicLayout(UIView *host) {
@@ -348,7 +353,7 @@ static void musicLayout(UIView *host) {
         UIFont *font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
         if (![label.font isEqual:font]) label.font = font;
     });
-    alignMusicCover(host);
+    alignMusicCoverIn(host, NO);
     // A cancelled dismissal or a replaced cell can leave the live art
     // hidden. Only repair it once the transition has released its snapshot.
     if (!sg_open && !queueView && !sg_moving && !SGRPlayerIsTransitioning() && host.window) {
@@ -905,8 +910,8 @@ static void refreshPlayerInfoLabels(void) {
     NSDictionary *metadata = [track.metadata isKindOfClass:NSDictionary.class] ? track.metadata : nil;
     NSString *albumURI = [metadata[@"album_uri"] isKindOfClass:NSString.class] ? metadata[@"album_uri"] : nil;
     NSDictionary *edit = SGTrackEditFor(SGURIString(track.URI), albumURI);
-    NSString *titleText = [edit[@"title"] isKindOfClass:NSString.class] && ((NSString *)edit[@"title"]).length ? edit[@"title"] : track.trackTitle;
-    NSString *artistText = [edit[@"artist"] isKindOfClass:NSString.class] && ((NSString *)edit[@"artist"]).length ? edit[@"artist"] : track.artistName;
+    NSString *customTitle = [edit[@"title"] isKindOfClass:NSString.class] && ((NSString *)edit[@"title"]).length ? edit[@"title"] : nil;
+    NSString *customArtist = [edit[@"artist"] isKindOfClass:NSString.class] && ((NSString *)edit[@"artist"]).length ? edit[@"artist"] : nil;
     UILabel *title = (UILabel *)SGRFindByIdentifier(host, @"now-playing-title-label", &kTitleKey);
     UILabel *artist = (UILabel *)SGRFindByIdentifier(host, @"now-playing-subtitle-label", &kArtistKey);
     if (SGRMusicStyle() && !UIContentSizeCategoryIsAccessibilityCategory(host.traitCollection.preferredContentSizeCategory)) {
@@ -922,8 +927,8 @@ static void refreshPlayerInfoLabels(void) {
             if (![artist.textColor isEqual:secondary]) artist.textColor = secondary;
         }
     }
-    if ([title isKindOfClass:UILabel.class] && titleText.length && ![title.text isEqualToString:titleText]) title.text = titleText;
-    if ([artist isKindOfClass:UILabel.class] && artistText.length && ![artist.text isEqualToString:artistText]) artist.text = artistText;
+    if ([title isKindOfClass:UILabel.class] && customTitle.length && ![title.text isEqualToString:customTitle]) title.text = customTitle;
+    if ([artist isKindOfClass:UILabel.class] && customArtist.length && ![artist.text isEqualToString:customArtist]) artist.text = customArtist;
 }
 
 %hook UILabel
@@ -936,8 +941,6 @@ static void refreshPlayerInfoLabels(void) {
         NSDictionary *edit = track ? SGTrackEditFor(SGURIString(track.URI), albumURI) : nil;
         NSString *custom = [identifier isEqualToString:@"now-playing-title-label"] ? edit[@"title"] : edit[@"artist"];
         if ([custom isKindOfClass:NSString.class] && custom.length) text = custom;
-        else if ([identifier isEqualToString:@"now-playing-title-label"] && track.trackTitle.length) text = track.trackTitle;
-        else if ([identifier isEqualToString:@"now-playing-subtitle-label"] && track.artistName.length) text = track.artistName;
     }
     %orig(text);
 }
