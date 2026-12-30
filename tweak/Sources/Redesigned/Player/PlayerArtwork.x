@@ -54,43 +54,22 @@ static UIView *coverIn(UIView *tilt) {
 }
 
 static void updateCaption(UIView *host);
-// Work in the cell's local coordinates. Its lower band can draw the
-// native timed line directly, after all UIView layout callbacks have run.
+// Keep native lyric containers inside the artwork cell suppressed without
+// installing a tight clip mask that slices the cover's drop shadow.
 static void limitArtworkBand(UIView *tilt) {
     static char clipKey;
     UIView *cell = tilt.superview;
     Class cls = NSClassFromString(@"_TtC28NowPlaying_ContentLayersImpl16CoverArtCellImpl");
     while (cell && ![cell isKindOfClass:cls]) cell = cell.superview;
     if (!cell) return;
+    CALayer *clip = objc_getAssociatedObject(cell, &clipKey);
+    if (clip && cell.layer.mask == clip) cell.layer.mask = nil;
     if (SGRMusicStyle() || !SGFlag(SGRKeyInlineLyrics, NO)) {
         SGForEachView(cell, ^(UIView *v) {
             if (v == tilt || [v isDescendantOfView:tilt] || [tilt isDescendantOfView:v]) return;
             if ([NSStringFromClass(v.class) containsString:@"LyricsContainerView"]) updateCaption(v);
         });
     }
-    CALayer *clip = objc_getAssociatedObject(cell,&clipKey);
-    if (!SGRMusicStyle() || cell.window.bounds.size.height <= cell.window.bounds.size.width) {
-        if (clip && cell.layer.mask == clip) cell.layer.mask = nil;
-        return;
-    }
-    UIView *cover = coverIn(tilt) ?: tilt;
-    CGRect art = [cover convertRect:cover.bounds toView:cell];
-    if (art.size.width < kCoverMinWidth || !CGRectIntersectsRect(art,cell.bounds)) return;
-    if (cell.layer.mask && cell.layer.mask != clip) return;
-    if (!clip) {
-        clip = [CALayer layer];
-        clip.backgroundColor = UIColor.blackColor.CGColor;
-        objc_setAssociatedObject(cell,&clipKey,clip,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    CGFloat start = MIN(CGRectGetMinY(cell.bounds),CGRectGetMinY(art))-20;
-    CGRect box = CGRectMake(CGRectGetMinX(cell.bounds)-24,start,
-        cell.bounds.size.width+48,CGRectGetMaxY(art)+12-start);
-    if (cell.layer.mask == clip && CGRectEqualToRect(clip.frame,box)) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    clip.frame = box;
-    cell.layer.mask = clip;
-    [CATransaction commit];
 }
 
 static BOOL inCoverCell(UIView *tilt) {
@@ -369,25 +348,29 @@ static void watchHold(UIView *tilt) {
 // artwork. Never mask a container that owns the tilt view.
 static NSHashTable<UIView *> *lyricPreviews;
 static char captionMaskKey;
-static void updateCaption(UIView *host) {
-    BOOL suppress = SGRMusicStyle() || !SGFlag(SGRKeyInlineLyrics, NO);
-    CALayer *mask = objc_getAssociatedObject(host,&captionMaskKey);
-    CGFloat maxH = host.window ? host.window.bounds.size.height * 0.45 : 260;
-    BOOL compact = host.bounds.size.height > 0 && host.bounds.size.height <= MAX(260, maxH);
-    if (compact) {
-        for (UIView *tilt in sg_tilts) {
-            if ([tilt isDescendantOfView:host]) { compact = NO; break; }
-        }
+static BOOL shouldSuppressCaption(UIView *host) {
+    if (!(SGRMusicStyle() || !SGFlag(SGRKeyInlineLyrics, NO))) return NO;
+    for (UIView *tilt in sg_tilts) {
+        if ([tilt isDescendantOfView:host]) return NO;
     }
-    if (compact && suppress && (!host.layer.mask || host.layer.mask == mask)) {
-        if (!mask) {
-            mask = [CALayer layer];
-            objc_setAssociatedObject(host,&captionMaskKey,mask,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return YES;
+}
+static void updateCaption(UIView *host) {
+    BOOL suppress = shouldSuppressCaption(host);
+    CALayer *mask = objc_getAssociatedObject(host,&captionMaskKey);
+    if (suppress) {
+        if (!host.layer.mask || host.layer.mask == mask) {
+            if (!mask) {
+                mask = [CALayer layer];
+                objc_setAssociatedObject(host,&captionMaskKey,mask,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            host.layer.mask = mask;
         }
-        host.layer.mask = mask;
+        if (!host.hidden) host.hidden = YES;
         if (host.alpha != 0) host.alpha = 0;
-    } else if ((!compact || !suppress) && mask && host.layer.mask == mask) {
+    } else if (mask && host.layer.mask == mask) {
         host.layer.mask = nil;
+        if (host.hidden) host.hidden = NO;
         if (host.alpha == 0) host.alpha = 1;
     }
 }
@@ -410,6 +393,12 @@ BOOL SGRUseArtistLyricPreview(void) {
 - (void)layoutSubviews {
     %orig;
     updateCaption((UIView *)self);
+}
+- (void)setHidden:(BOOL)hidden {
+    %orig(shouldSuppressCaption((UIView *)self) ? YES : hidden);
+}
+- (void)setAlpha:(CGFloat)alpha {
+    %orig(shouldSuppressCaption((UIView *)self) ? 0.0 : alpha);
 }
 %end
 

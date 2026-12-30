@@ -464,7 +464,7 @@ static void togglePlayback(void);
     _song.lineBreakMode = NSLineBreakByTruncatingTail;
     _by.lineBreakMode = NSLineBreakByTruncatingTail;
     _song.textColor = UIColor.whiteColor;
-    _by.textColor = [UIColor colorWithWhite:1 alpha:.86];
+    _by.textColor = [UIColor colorWithWhite:1 alpha:0.72];
     [self addSubview:_song]; [self addSubview:_by];
     SGAddPlayerStateObserver(self);
     [self playerStateDidChange:SGPlayerState()];
@@ -523,10 +523,11 @@ static void togglePlayback(void);
 }
 @end
 
-static char kMusicHideMaskKey;
+static char kMusicHideMaskKey, kMusicCardObservedKey;
 static void hideNativeMiniView(UIView *v) {
     if (!v) return;
     if (v.alpha != 0) v.alpha = 0;
+    if ([v isKindOfClass:UILabel.class] && !v.hidden) v.hidden = YES;
     CALayer *mask = objc_getAssociatedObject(v, &kMusicHideMaskKey);
     if (!mask) {
         mask = [CALayer layer];
@@ -542,6 +543,12 @@ static void installMusicMini(UIView *card) {
     static BOOL installing;
     if (installing || !SGMusicDock() || card.bounds.size.width<250 || !sg_cardArtwork || ![sg_cardArtwork isDescendantOfView:card]) return;
     installing = YES;
+    if (!objc_getAssociatedObject(card, &kMusicCardObservedKey)) {
+        objc_setAssociatedObject(card, &kMusicCardObservedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        SGRObserveLayout(card, ^(UIView *laidOut) {
+            installMusicMini(laidOut);
+        });
+    }
     SGMusicMiniControls *buttons = objc_getAssociatedObject(card,&key);
     if (!buttons) {
         buttons = [[SGMusicMiniControls alloc] initWithFrame:CGRectZero];
@@ -730,7 +737,7 @@ static void togglePlayback(void);
 
     _artist = [UILabel new];
     _artist.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
-    _artist.textColor = [UIColor colorWithWhite:1 alpha:0.68];
+    _artist.textColor = [UIColor colorWithWhite:1 alpha:0.72];
     _artist.lineBreakMode = NSLineBreakByTruncatingTail;
     _artist.numberOfLines = 1;
     _artist.userInteractionEnabled = NO;
@@ -949,7 +956,7 @@ static UIImage *bluetoothGlyphImage(UIColor *color) {
         _renderKey = renderKey;
         UIFont *titleFont = sg_cardTitleFont ?: _title.font;
         UIFont *subFont = sg_cardArtistFont ?: _artist.font;
-        UIColor *muted = [UIColor colorWithWhite:1 alpha:0.68];
+        UIColor *muted = [UIColor colorWithWhite:1 alpha:0.72];
         if (deviceText.length) {
             // Bluetooth / Spotify Connect active: mirror Spotify's exact 2-line card layout so
             // Line 1 ("Title • Artist") and Line 2 ("ᛒ DeviceName") morph 1:1 with zero jump.
@@ -1199,13 +1206,18 @@ static NSString *sg_miniTrackURI;
         sg_lastWatchedPaused = state.isPaused;
         sg_nativePlayIcon.image = miniPlaybackIcon(state.isPaused);
         sg_lastPlayStateChangeAt = CACurrentMediaTime();
-        // Re-snapshot Spotify's Play/Pause button after its 150ms crossfade finishes so we never capture a stale state.
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.40 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (sg_cardGlass && !sg_docked && !sg_dockAnimating) {
-                syncCardMetrics(sg_cardGlass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot, YES);
-                refreshMiniContent();
-            } else refreshMini();
-        });
+        // Re-snapshot Spotify's Play/Pause button and re-hide native labels after Spotify's pause animation.
+        for (NSNumber *delay in @[@0.05, @0.18, @0.40]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (sg_cardContent && SGIsInside(sg_cardContent, sgr_nowPlayingRoot)) installMusicMini(sg_cardContent);
+                if (delay.doubleValue >= 0.35) {
+                    if (sg_cardGlass && !sg_docked && !sg_dockAnimating) {
+                        syncCardMetrics(sg_cardGlass, sgr_nowPlayingCard ?: sgr_nowPlayingRoot, YES);
+                        refreshMiniContent();
+                    } else refreshMini();
+                }
+            });
+        }
     }
     if (trackChanged) {
         sg_miniTrackURI = [trackURI copy];
@@ -1673,6 +1685,13 @@ static void styleNowPlayingBar(UIViewController *container) {
     if (sg_dockAnimating) return;
     if (sg_docked) applyDock(NO);
     else {
+        if (container.view.alpha < 0.99) container.view.alpha = 1;
+        container.view.userInteractionEnabled = YES;
+        if (sg_mini && (!sg_mini.hidden || sg_mini.alpha > 0.01)) {
+            sg_mini.hidden = YES;
+            sg_mini.alpha = 0;
+            sg_mini.userInteractionEnabled = NO;
+        }
         syncCardMetrics(glass, card ?: bar, NO);
         refreshMiniContent();
     }

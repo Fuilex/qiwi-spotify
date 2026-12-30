@@ -106,8 +106,8 @@ static const SGRMorphConfig kMorphConfig = {
 
     // Clear the mini-player labels before the expanding cover reaches them,
     // and reveal controls alongside the sheet to avoid an empty grey shell.
-    .miniFadeStart = 0.04,
-    .miniFadeEnd = 0.25,
+    .miniFadeStart = 0.0,
+    .miniFadeEnd = 0.14,
     .headerRevealStart = 0.36,
     .headerRevealEnd = 0.74,
     .controlsRevealStart = 0.16,

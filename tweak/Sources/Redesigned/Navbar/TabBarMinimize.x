@@ -18,6 +18,7 @@ static Class sg_containerClass;
 static __weak UIScrollView *sg_page, *sg_other;
 static SGRMinimizeTrack sg_track;
 static BOOL sg_waitForTouch;
+static CFTimeInterval sg_trackReadyAt;
 
 static BOOL inContainer(UIView *view) {
     for (UIResponder *r = view.nextResponder; r; r = r.nextResponder) if ([r isKindOfClass:sg_containerClass]) return YES;
@@ -28,6 +29,9 @@ static void scrolled(UIScrollView *scrollView) {
     if (scrollView == sg_other || !scrollView.window) return;
     // Nothing playing: the pill has nothing to show, so the bar is never minimized (one already minimized can come back).
     if (!SGRTabBarMinimized() && !SGRNowPlayingAvailable()) return;
+    if (SGRNowPlayingAvailable() && sg_trackReadyAt == 0) sg_trackReadyAt = CACurrentMediaTime();
+    // Ignore cold-launch Home layout scroll adjustments before the dock & mini-player settle.
+    if (!SGRTabBarMinimized() && sg_trackReadyAt > 0 && CACurrentMediaTime() - sg_trackReadyAt < 1.5) return;
     UIEdgeInsets inset = scrollView.adjustedContentInset;
     CGFloat top = -inset.top, bottom = scrollView.contentSize.height + inset.bottom - scrollView.bounds.size.height;
     CGFloat offset = scrollView.contentOffset.y;

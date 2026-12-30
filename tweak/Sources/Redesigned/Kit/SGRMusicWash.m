@@ -20,7 +20,7 @@ static NSString *const source =
 @" float3 a=mix(c[0].rgb,c[1].rgb,x),b=mix(c[2].rgb,c[3].rgb,x);\n"
 @" float3 col=mix(mix(a,b,y),c[4].rgb,.48);\n"
 @" float bloom = exp(-3.8*dot(p-float2(.36,.40),p-float2(.36,.40)));\n"
-@" col *= (.95+.18*bloom)*(1.-.54*smoothstep(.46,1.08,v.uv.y));\n"
+@" col *= (.96+.16*bloom)*(1.-.20*smoothstep(.10,1.05,v.uv.y));\n"
 @" return float4(col,1.); }";
 
 @implementation SGRMusicWash {

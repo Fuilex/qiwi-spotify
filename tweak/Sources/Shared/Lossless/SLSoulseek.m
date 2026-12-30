@@ -23,7 +23,7 @@
 #import <fcntl.h>
 #import <netdb.h>
 #import <netinet/in.h>
-#import <sys/select.h>
+#import <poll.h>
 #import <sys/socket.h>
 #import <sys/stat.h>
 #import <unistd.h>
@@ -428,11 +428,8 @@ static int slConnectAddress(const struct sockaddr *address, socklen_t length, in
     if (result < 0) {
         for (int waited = 0; waited < timeoutSeconds * 4; waited++) {   // quarter seconds, so a stop is noticed
             if (stop && stop()) { close(fd); return -1; }
-            fd_set writable;
-            FD_ZERO(&writable);
-            FD_SET(fd, &writable);
-            struct timeval slice = { 0, 250000 };
-            int ready = select(fd + 1, NULL, &writable, NULL, &slice);
+            struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+            int ready = poll(&pfd, 1, 250);
             if (ready < 0 && errno != EINTR) { close(fd); return -1; }
             if (ready > 0) {
                 int error = 0;
@@ -747,7 +744,10 @@ static NSTimeInterval slNow(void) {
 
 - (void)queued:(NSString *)user place:(uint32_t)place {
     if (_progress) {
-        NSString *where = [NSString stringWithFormat:@"%@  ·  queue %u", _source ?: @"Soulseek", place];
+        [_lock lock];
+        NSString *src = [_source copy];
+        [_lock unlock];
+        NSString *where = [NSString stringWithFormat:@"%@  ·  queue %u", src ?: @"Soulseek", place];
         SLDownloadProgress progress = _progress;
         dispatch_async(dispatch_get_main_queue(), ^{ progress(SLProgressQueued, 0, where); });
     }
@@ -980,8 +980,10 @@ static NSTimeInterval slNow(void) {
     NSTimeInterval now = slNow();
     if (fraction < 1 && now - _lastReport < 0.25) return;
     _lastReport = now;
+    [_lock lock];
+    NSString *source = [_source copy];
+    [_lock unlock];
     SLDownloadProgress progress = _progress;
-    NSString *source = _source;
     if (progress) dispatch_async(dispatch_get_main_queue(), ^{ progress(SLProgressTransferring, fraction, source); });
 }
 
@@ -994,8 +996,8 @@ static NSTimeInterval slNow(void) {
     p.destination = destination;
     p.size = (uint64_t)result.fileSize;
     p.deadline = slNow() + (result.slotFree ? kWaitSlotFree : kWaitQueued);
-    _source = source;
     [_lock lock];
+    _source = [source copy];
     _pending[result.username] = p;
     [_lock unlock];
 
