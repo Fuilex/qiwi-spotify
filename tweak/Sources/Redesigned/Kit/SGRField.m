@@ -453,7 +453,15 @@ static const CGFloat kLyricsBlur = 0.3;
         _flow.hidden = (_wash != nil);
         [self updateMotion];
         // Past the moving field's edges (the pull that dismisses the player) the colour under it goes on.
-        [self applyColor:_preferred ?: _flow.baseColor animated:animated];
+        UIColor *baseColor = _preferred ?: _flow.baseColor;
+        if (_wash && !_preferred && baseColor) {
+            CGFloat h = 0, s = 0, b = 0, a = 1;
+            if ([baseColor getHue:&h saturation:&s brightness:&b alpha:&a]) {
+                baseColor = [UIColor colorWithHue:h saturation:MIN(0.76, s * 0.89)
+                                       brightness:0.115 + 0.235 * b alpha:1];
+            }
+        }
+        [self applyColor:baseColor animated:animated];
         [self didColor];
         return;
     }

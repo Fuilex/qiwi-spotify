@@ -1876,5 +1876,5 @@ static void startCompactTransition(id transition, id<UIViewControllerContextTran
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
-    SGRequireClasses(@[@"SPTBarOverlayPresentationTransition"]);
+    SGRequireClasses(@[@"_TtC19MainUI_TabBarUIImpl24CompactOverlayTransition"]);
 }

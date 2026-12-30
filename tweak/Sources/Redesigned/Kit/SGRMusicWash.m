@@ -117,7 +117,8 @@ static NSString *const source =
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _metal.frame = bounds;
-    _metal.drawableSize = CGSizeMake(144,312);
+    CGSize target = CGSizeMake(144, 312);
+    if (!CGSizeEqualToSize(_metal.drawableSize, target)) _metal.drawableSize = target;
     [CATransaction commit];
 }
 

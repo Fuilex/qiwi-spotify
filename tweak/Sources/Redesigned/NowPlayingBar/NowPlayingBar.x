@@ -539,17 +539,36 @@ static void maskNativeView(UIView *view) {
     if (view.layer.mask != mask) view.layer.mask = mask;
 }
 
+static void unmaskNativeView(UIView *view) {
+    if (!view) return;
+    CALayer *mask = objc_getAssociatedObject(view, &kMusicBarMaskKey);
+    if (mask && view.layer.mask == mask) view.layer.mask = nil;
+}
+
+static void unmountMusicMiniOnContainer(UIView *containerView, UIView *bar, UIView *card) {
+    unmaskNativeView(bar);
+    unmaskNativeView(card);
+    if (!containerView) return;
+    SGMusicMiniControls *buttons = objc_getAssociatedObject(containerView, &kMusicControlsHostKey);
+    if (buttons && !buttons.hidden) buttons.hidden = YES;
+}
+
 // Mount SGMusicMiniControls directly on containerView above Spotify's native bar,
 // and clip Spotify's native bar to a 0x0 layer mask so zero native pixels (labels,
 // marquees, icons, buttons) can ever render while all tap/swipe gestures stay intact.
 static void mountMusicMiniOnContainer(UIView *containerView, UIView *bar, UIView *card, CGRect frame) {
-    if (!SGMusicDock() || !containerView || frame.size.width < 100 || frame.size.height < 30) return;
+    if (!SGMusicDock()) {
+        unmountMusicMiniOnContainer(containerView, bar, card);
+        return;
+    }
+    if (!containerView || frame.size.width < 100 || frame.size.height < 30) return;
     SGMusicMiniControls *buttons = objc_getAssociatedObject(containerView, &kMusicControlsHostKey);
     if (!buttons) {
         buttons = [[SGMusicMiniControls alloc] initWithFrame:frame];
         objc_setAssociatedObject(containerView, &kMusicControlsHostKey, buttons, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [containerView addSubview:buttons];
     }
+    buttons.hidden = NO;
     musicControls = buttons;
     if (buttons.superview != containerView) [containerView addSubview:buttons];
     if (!CGRectEqualToRect(buttons.frame, frame)) buttons.frame = frame;
@@ -576,7 +595,11 @@ static void mountMusicMiniOnContainer(UIView *containerView, UIView *bar, UIView
 
 static void installMusicMini(UIView *card) {
     UIView *containerView = sg_container.viewIfLoaded;
-    if (!SGMusicDock() || !containerView || !sg_cardGlass || CGRectIsEmpty(sg_cardGlass.frame)) return;
+    if (!SGMusicDock()) {
+        unmountMusicMiniOnContainer(containerView, sgr_nowPlayingRoot, card);
+        return;
+    }
+    if (!containerView || !sg_cardGlass || CGRectIsEmpty(sg_cardGlass.frame)) return;
     mountMusicMiniOnContainer(containerView, sgr_nowPlayingRoot, card, sg_cardGlass.frame);
 }
 
@@ -1048,6 +1071,18 @@ static UIImage *cardCover(void) {
     __block UIImage *image = nil;
     SGForEachView(sg_cardArtwork, ^(UIView *v) {
         if (!image && [v isKindOfClass:UIImageView.class]) image = ((UIImageView *)v).image;
+    });
+    if (image) return image;
+    UIView *root = sgr_nowPlayingCard ?: sgr_nowPlayingRoot;
+    if (!root) return nil;
+    SGForEachView(root, ^(UIView *v) {
+        if (image || ![v isKindOfClass:UIImageView.class]) return;
+        UIImage *img = ((UIImageView *)v).image;
+        if (!img) return;
+        CGRect r = [root convertRect:v.bounds fromView:v];
+        if (r.size.width >= 24 && r.size.width <= 64 && fabs(r.size.width - r.size.height) < 3 && r.origin.x < 60) {
+            image = img;
+        }
     });
     return image;
 }
@@ -1704,6 +1739,7 @@ static void styleNowPlayingBar(UIViewController *container) {
     glass.frame = frame;
     SGShapeGlass(glass, radius, NO);
     if (SGMusicDock()) mountMusicMiniOnContainer(container.view, bar, card, frame);
+    else unmountMusicMiniOnContainer(container.view, bar, card);
     // A new track can change the card's size and brings its cover; the pill follows them.
     if (sg_dockAnimating) return;
     if (sg_docked) applyDock(NO);
@@ -1738,6 +1774,13 @@ static void styleNowPlayingBar(UIViewController *container) {
     %orig;
     UIViewController *parent = ((UIViewController *)self).parentViewController;
     if ([NSStringFromClass(parent.class) containsString:@"NowPlayingBarContainer"]) styleNowPlayingBar(parent);
+}
+%end
+
+%hook _TtC18NowPlaying_BarImpl25BarCoverArtViewController
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    if (SGMusicDock()) [musicControls syncArtwork:SGRNowPlayingTransitionArtwork()];
 }
 %end
 
