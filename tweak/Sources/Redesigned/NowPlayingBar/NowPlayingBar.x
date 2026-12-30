@@ -115,8 +115,8 @@ UIImage *SGRNowPlayingBarContentSnapshot(void) {
 
     // In Apple Music Dock mode, render ONLY our own SGMusicMiniControls layer (with its cover hidden)
     // so Spotify's native mini-bar text or artwork can NEVER leak into the morph snapshot.
-    if (SGMusicDock() && musicControls && !CGRectIsEmpty(musicControls.bounds)) {
-        UIView *controls = (UIView *)musicControls;
+    UIView *controls = (UIView *)musicControls;
+    if (SGMusicDock() && controls && !CGRectIsEmpty(controls.bounds)) {
         UIView *musicArt = [controls valueForKey:@"art"];
         __block UIImage *img = nil;
         [UIView performWithoutAnimation:^{
