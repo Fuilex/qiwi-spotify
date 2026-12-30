@@ -467,7 +467,8 @@ static void togglePlayback(void);
     [_skip setImage:[UIImage systemImageNamed:@"forward.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium]] forState:UIControlStateNormal];
     __weak SGMusicMiniControls *weakSelf = self;
     [_skip addAction:[UIAction actionWithHandler:^(__unused UIAction *a){
-        if (weakSelf) weakSelf->_skipDir = 1.0;
+        SGMusicMiniControls *strong = weakSelf;
+        if (strong) strong->_skipDir = 1.0;
         id<SPTPlayer> player = SGKaraokePlayer();
         if ([player respondsToSelector:@selector(skipToNextTrack)]) [player skipToNextTrack];
         else if ([player respondsToSelector:@selector(skipToNextTrackWithOptions:)]) [player skipToNextTrackWithOptions:nil];
