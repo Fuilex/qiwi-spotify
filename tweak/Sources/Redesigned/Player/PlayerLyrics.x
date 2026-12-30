@@ -285,6 +285,25 @@ static BOOL musicPortrait(UIView *host) {
 static CGFloat musicTop(UIView *host) {
     return MAX(host.safeAreaInsets.top+32, round(host.bounds.size.height*.109));
 }
+static void alignMusicCover(UIView *host) {
+    if (!host || !musicPortrait(host) || sg_open || queueView || sg_moving || SGRPlayerIsTransitioning()) return;
+    UIView *list = SGRPlayerCoverList();
+    if (!list) return;
+    CGFloat height = host.bounds.size.height;
+    CGFloat top = musicTop(host);
+    CGRect cover = SGRPlayerCoverFrameIn(host);
+    if (!CGRectIsNull(cover) && cover.size.width > 100) {
+        CGFloat center = top + SGMusicArtSide(host.bounds.size, top) * 0.5;
+        CGFloat y = round(center - CGRectGetMidY(cover) + list.transform.ty);
+        if (fabs(y) < height * 0.21 && fabs(y - list.transform.ty) > 0.25)
+            list.transform = CGAffineTransformMakeTranslation(0, y);
+    }
+}
+
+void SGRPlayerAlignMusicCover(void) {
+    alignMusicCover(sg_host);
+}
+
 static void musicLayout(UIView *host) {
     UIView *info = sg_info.viewIfLoaded, *duration = sg_duration.viewIfLoaded;
     UIView *list = SGRPlayerCoverList();
@@ -329,15 +348,7 @@ static void musicLayout(UIView *host) {
         UIFont *font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
         if (![label.font isEqual:font]) label.font = font;
     });
-    if (list && !sg_open) {
-        CGRect cover = SGRPlayerCoverFrameIn(host);
-        if (!CGRectIsNull(cover) && cover.size.width > 100) {
-            CGFloat center = top + SGMusicArtSide(host.bounds.size,top)*.5;
-            CGFloat y = round(center-CGRectGetMidY(cover)+list.transform.ty);
-            if (fabs(y)<height*.21 && fabs(y-list.transform.ty)>.25)
-                list.transform = CGAffineTransformMakeTranslation(0,y);
-        }
-    }
+    alignMusicCover(host);
     // A cancelled dismissal or a replaced cell can leave the live art
     // hidden. Only repair it once the transition has released its snapshot.
     if (!sg_open && !queueView && !sg_moving && !SGRPlayerIsTransitioning() && host.window) {

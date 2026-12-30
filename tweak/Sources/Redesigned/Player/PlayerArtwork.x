@@ -363,6 +363,7 @@ static void watchHold(UIView *tilt) {
     plate.center = cover.center;
     // The same value an animation in flight is heading to, so a layout pass never cuts one short.
     scaleCover(tilt, currentScale());
+    if (SGRMusicStyle() && !SGRPlayerIsTransitioning()) SGRPlayerAlignMusicCover();
     if (sg_holdCover && tilt.window && showingTilt() == tilt)
         [UIView performWithoutAnimation:^{ holdNativeCover(cover, plate); }];
 

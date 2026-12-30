@@ -327,6 +327,11 @@ BOOL SGRPlayerPlaceVolume(UIView *stack, UIView *controls, UIView *row, CGFloat 
     }
     // The Match time slider switch is off until asked for; an unset switch must not turn it on and hide the glyphs.
     volume.matchTimeSlider = SGFlag(SGRKeyPlayerVolumeMatchSlider, NO);
+    // Do not re-place the volume row while PlayerMorph is animating its transform/alpha,
+    // since setting .frame on a transformed view or reading transient staggered transforms shifts it down.
+    if (SGRPlayerIsTransitioning() && volume.superview == stack && volume.bounds.size.width > 0) {
+        return YES;
+    }
     if (volume.superview != stack) [stack addSubview:volume];
     // Halfway between the play button's bottom and the footer glyphs' top, each where it is drawn (convertRect: takes
     // the moves' transforms in): the controls' unit reaches above its buttons, so its own middle sat the row 16pt high.
@@ -352,7 +357,11 @@ BOOL SGRPlayerPlaceVolume(UIView *stack, UIView *controls, UIView *row, CGFloat 
             frame.size.width = CGRectGetWidth(progressFrame);
         }
     }
-    if (!CGRectEqualToRect(volume.frame, frame)) volume.frame = frame;
+    // Use bounds + center so any active transform never shifts the row downward.
+    CGRect targetBounds = (CGRect){CGPointZero, frame.size};
+    CGPoint targetCenter = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+    if (!CGRectEqualToRect(volume.bounds, targetBounds)) volume.bounds = targetBounds;
+    if (!CGPointEqualToPoint(volume.center, targetCenter)) volume.center = targetCenter;
     // The lyrics fade the stack's views by their alpha and bring back only the ones they faded.
     // The track is a slim part of the row's height: it fits with the glyphs' and buttons' own clearance around it.
     // The lyrics fade owns the row's alpha while they show their lines alone; a track change
