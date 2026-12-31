@@ -86,50 +86,51 @@ typedef struct {
 } SGRMorphConfig;
 
 static const SGRMorphConfig kMorphConfig = {
-    // Responsive, tightly synchronized Apple Music Dual Springs:
-    // instant launch on tap/swipe, silky deceleration, zero sluggish tail.
-    .openResponse = 0.40,
-    .openDamping = 0.89,
-    .closeResponse = 0.37,
-    .closeDamping = 0.88,
-    .releaseCloseResponse = 0.34,
-    .releaseCloseDamping = 0.86,
-    .artOpenResponse = 0.42,
-    .artOpenDamping = 0.84,
-    .artCloseResponse = 0.39,
-    .artCloseDamping = 0.84,
-    .artReleaseCloseResponse = 0.36,
-    .artReleaseCloseDamping = 0.84,
+    // Calibrated directly against iOS 26 Apple Music side-by-side recordings:
+    // - Open: smooth, substantial expansion (0.44 / 0.87) with slightly livelier artwork (0.46 / 0.83)
+    // - Close: cushioned Apple Music settle (0.43 / 0.78) with gentle ~9pt landing dip and full spring tail
+    .openResponse = 0.44,
+    .openDamping = 0.87,
+    .closeResponse = 0.43,
+    .closeDamping = 0.78,
+    .releaseCloseResponse = 0.39,
+    .releaseCloseDamping = 0.79,
+    .artOpenResponse = 0.46,
+    .artOpenDamping = 0.83,
+    .artCloseResponse = 0.43,
+    .artCloseDamping = 0.78,
+    .artReleaseCloseResponse = 0.39,
+    .artReleaseCloseDamping = 0.79,
 
-    .settlePosEps = 0.0020,
-    .settleVelEps = 0.020,
+    .settlePosEps = 0.0010,
+    .settleVelEps = 0.010,
     .emergencyTimeout = 1.45,
 
-    // Material continuity: real Liquid Glass card through the first half of expansion,
-    // blooming seamlessly into luminous album wash before spring settle.
+    // Material continuity: keep Liquid Glass clearly translucent through the lower half of
+    // open/close (0.18 -> 0.74) so playlists shine through the shrinking glass card like Apple Music.
     .dimMaxAlpha = 0.44,
     .dimPullMinAlpha = 0.08,
     .fieldMinAlpha = 0.14,
-    .fieldRiseStart = 0.08,
-    .fieldRiseEnd = 0.60,
-    .bgPlaneStart = 0.38,
-    .bgPlaneEnd = 0.78,
+    .fieldRiseStart = 0.18,
+    .fieldRiseEnd = 0.74,
+    .bgPlaneStart = 0.42,
+    .bgPlaneEnd = 0.82,
     .rimMaxAlpha = 0.14,
-    .rimFadeStart = 0.24,
-    .rimFadeEnd = 0.72,
+    .rimFadeStart = 0.28,
+    .rimFadeEnd = 0.76,
 
-    // Synchronized choreography: mini-player clears in 0.0->0.16, lower controls rise
-    // smoothly in lockstep with the flying artwork across 0.16->0.62.
+    // Synchronized choreography: mini-player clears cleanly on open (0.0->0.20) and returns
+    // early on close (0.42->0.0, overridden below); full controls rise smoothly in 0.18->0.68.
     .miniFadeStart = 0.0,
-    .miniFadeEnd = 0.16,
-    .headerRevealStart = 0.26,
-    .headerRevealEnd = 0.64,
-    .controlsRevealStart = 0.16,
-    .controlsRevealEnd = 0.62,
+    .miniFadeEnd = 0.20,
+    .headerRevealStart = 0.28,
+    .headerRevealEnd = 0.68,
+    .controlsRevealStart = 0.18,
+    .controlsRevealEnd = 0.68,
     .controlsStaggerSpan = 0.040,
-    .controlsMaxLiftY = 18.0,
+    .controlsMaxLiftY = 16.0,
     .artworkShadowStart = 0.24,
-    .artworkShadowEnd = 0.82,
+    .artworkShadowEnd = 0.84,
     .screenRadiusFallback = 55.0,
 };
 
@@ -1047,9 +1048,9 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     CGRect startCover = _barArtworkRect;
     CGFloat startRadius = _cardRadius;
     CGFloat travel = p;
-    CGFloat travelY = MAX(-0.028, MIN(1.018, pRaw));
+    CGFloat travelY = MAX(-0.014, MIN(1.018, pRaw));
     CGFloat artTravel = a;
-    CGFloat artTravelY = MAX(-0.042, MIN(1.036, aRaw));
+    CGFloat artTravelY = MAX(-0.016, MIN(1.024, aRaw));
     if (_handoff.valid) {
         CGFloat anchor = clamp01(_handoff.progress);
         if (_opening && anchor < 1.0) {
@@ -1084,10 +1085,10 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
                               smoothstep(kMorphConfig.fieldRiseStart, kMorphConfig.fieldRiseEnd, p));
     CGFloat bgAlpha = smoothstep(kMorphConfig.bgPlaneStart, kMorphConfig.bgPlaneEnd, p);
     float rimAlpha = (float)(kMorphConfig.rimMaxAlpha * smoothstep(0, 0.24, p) * (1.0 - smoothstep(kMorphConfig.rimFadeStart, kMorphConfig.rimFadeEnd, p)));
-    CGFloat miniAlpha = 1.0 - smoothstep(kMorphConfig.miniFadeStart, kMorphConfig.miniFadeEnd, p);
-    // A release can start much closer to the dock. Give the artwork room
-    // before showing the compact labels on top of it.
-    if (_useCustomMorphOrigin) miniAlpha = 1.0 - smoothstep(0.06, 0.30, p);
+    CGFloat miniAlpha = _opening
+        ? (1.0 - smoothstep(kMorphConfig.miniFadeStart, kMorphConfig.miniFadeEnd, p))
+        : (1.0 - smoothstep(0.0, 0.42, p));
+    if (_useCustomMorphOrigin) miniAlpha = 1.0 - smoothstep(0.04, 0.38, p);
     CGFloat headerAlpha = smoothstep(kMorphConfig.headerRevealStart, kMorphConfig.headerRevealEnd, p);
 
     _currentSheetRect = sheet;

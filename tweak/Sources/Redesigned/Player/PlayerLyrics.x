@@ -314,6 +314,7 @@ static void musicLayout(UIView *host) {
     UIView *info = sg_info.viewIfLoaded, *duration = sg_duration.viewIfLoaded;
     UIView *list = SGRPlayerCoverList();
     if (!info || !duration || !SGRMusicStyle()) return;
+    if (SGRPlayerIsTransitioning() && !CGAffineTransformIsIdentity(duration.transform)) return;
     static char reachKey, sliderKey;
     SGMusicReach *reach = objc_getAssociatedObject(host,&reachKey);
     if (!musicPortrait(host)) {

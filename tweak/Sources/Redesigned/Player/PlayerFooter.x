@@ -371,8 +371,10 @@ static void lowerRow(UIView *row) {
     UIView *stack = row.superview, *player = stack.superview;
     UIWindow *window = row.window;
     if (![stack isKindOfClass:UIStackView.class] || !player || !window) return;
-    // Where the stack put the row, the row's own transform left out, and where it belongs.
-    CGFloat middle = [stack convertPoint:row.center toView:player].y;
+    // Never recompute footer/controls/volume offsets while PlayerMorph is translating bottomStack!
+    if (SGRPlayerIsTransitioning() && !CGAffineTransformIsIdentity(row.transform)) return;
+    // Where the stack put the row, leaving out both row.transform and stack.transform.
+    CGFloat middle = [stack convertPoint:row.center toView:player].y - stack.transform.ty;
     CGFloat height = player.bounds.size.height;
     CGFloat target = height - MAX(window.safeAreaInsets.bottom + kRowAboveSafeArea, kRowMinBottom);
     BOOL music = SGRMusicStyle() && height >= 700 && height > player.bounds.size.width;
