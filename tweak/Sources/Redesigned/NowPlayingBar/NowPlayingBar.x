@@ -1,6 +1,7 @@
 #import "Redesigned/Kit/SGMusicLook.h"
 #import "Settings/SGModLanguage.h"
 #import "Core/SGCore.h"
+#import "Core/SGMotionRate.h"
 #import "Redesigned/Kit/SGRRepaint.h"
 #import "Redesigned/Kit/SGRTokens.h"
 #import "Redesigned/Kit/SGRBridges.h"
@@ -454,6 +455,9 @@ static void togglePlayback(void);
     UIButton *_play, *_skip;
     UILabel *_song, *_by;
     UIImageView *_art;
+    UIViewPropertyAnimator *_trackSwitchAnim;
+    UIViewPropertyAnimator *_playIconAnim;
+    UIView *_oldTrackSnap;
     NSString *_artURI;
     NSString *_shownTrackURI;
     CGFloat _skipDir;
@@ -535,36 +539,49 @@ static void togglePlayback(void);
     _by.text = artist;
 
     if (oldSnap) {
+        if (_trackSwitchAnim.isRunning) {
+            [_trackSwitchAnim stopAnimation:YES];
+            _trackSwitchAnim = nil;
+        }
+        [_oldTrackSnap removeFromSuperview];
+        _oldTrackSnap = oldSnap;
         CGFloat dir = _skipDir >= 0 ? 1.0 : -1.0;
         oldSnap.frame = _trackStage.frame;
         oldSnap.userInteractionEnabled = NO;
         [self insertSubview:oldSnap aboveSubview:_trackStage];
         _trackStage.transform = CGAffineTransformMakeTranslation(dir * 26.0, 0);
         _trackStage.alpha = 0.0;
-        [UIView animateWithDuration:0.36 delay:0 usingSpringWithDamping:0.84 initialSpringVelocity:0
-                            options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                         animations:^{
+        __weak SGMusicMiniControls *weakCtrl = self;
+        _trackSwitchAnim = SGSpringAnimator(0.44, 0.14, CGVectorMake(0, 0), ^{
             oldSnap.transform = CGAffineTransformMakeTranslation(-dir * 26.0, 0);
             oldSnap.alpha = 0.0;
             self->_trackStage.transform = CGAffineTransformIdentity;
             self->_trackStage.alpha = 1.0;
-        } completion:^(__unused BOOL done) {
+        }, ^(__unused UIViewAnimatingPosition pos) {
             [oldSnap removeFromSuperview];
-        }];
+            SGMusicMiniControls *strong = weakCtrl;
+            if (strong && strong->_oldTrackSnap == oldSnap) strong->_oldTrackSnap = nil;
+        });
+        [_trackSwitchAnim startAnimation];
     }
 
     _play.accessibilityLabel = SGModText(state.isPaused ? @"Play":@"Pause");
     UIImage *icon = miniPlaybackIcon(state.isPaused);
     BOOL iconChanged = (_play.currentImage != icon);
     if (iconChanged) {
+        if (_playIconAnim.isRunning) {
+            [_playIconAnim stopAnimation:YES];
+            _playIconAnim = nil;
+        }
         if (!SGRReduceMotion() && self.window) {
             [UIView transitionWithView:_play duration:0.14
                 options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction
                 animations:^{ [self->_play setImage:icon forState:UIControlStateNormal]; } completion:nil];
-            _play.imageView.transform = CGAffineTransformMakeScale(0.72, 0.72);
-            [UIView animateWithDuration:0.34 delay:0 usingSpringWithDamping:0.70 initialSpringVelocity:0
-                                options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                             animations:^{ self->_play.imageView.transform = CGAffineTransformIdentity; } completion:nil];
+            _play.imageView.transform = CGAffineTransformMakeScale(0.76, 0.76);
+            _playIconAnim = SGSpringAnimator(0.38, 0.28, CGVectorMake(0, 0), ^{
+                self->_play.imageView.transform = CGAffineTransformIdentity;
+            }, nil);
+            [_playIconAnim startAnimation];
         } else {
             [_play setImage:icon forState:UIControlStateNormal];
         }
@@ -1823,9 +1840,22 @@ static void styleNowPlayingBar(UIViewController *container) {
 
     UIVisualEffectView *glass = SGGlassFor(container.view, &kGlassKey);
     if (glass.overrideUserInterfaceStyle != UIUserInterfaceStyleDark) glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    static char kGlassInteractiveKey, kGlassRadiusKey;
+    if (!objc_getAssociatedObject(glass, &kGlassInteractiveKey)) {
+        objc_setAssociatedObject(glass, &kGlassInteractiveKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UIVisualEffect *eff = glass.effect;
+        if (eff && [eff respondsToSelector:@selector(setInteractive:)]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(eff, @selector(setInteractive:), YES);
+            glass.effect = eff;
+        }
+    }
     sg_cardGlass = glass;
     if (!CGRectEqualToRect(glass.frame, frame)) glass.frame = frame;
-    SGShapeGlass(glass, radius, NO);
+    NSNumber *prevRadius = objc_getAssociatedObject(glass, &kGlassRadiusKey);
+    if (!prevRadius || fabs(prevRadius.doubleValue - radius) > 0.25) {
+        SGShapeGlass(glass, radius, NO);
+        objc_setAssociatedObject(glass, &kGlassRadiusKey, @(radius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     BOOL ready = hasTrack();
     glass.hidden = !ready;
     if (SGMusicDock()) {
