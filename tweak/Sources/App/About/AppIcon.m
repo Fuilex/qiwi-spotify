@@ -29,11 +29,11 @@ UIImage *SGCustomAppIconImage(void) {
 }
 
 static NSArray<NSString *> *iconFiles(void) {
-    return @[@"Qiwi", @"Spotify", @"Glass", @"Green", @"White", @"Pink", @"Blue", @"Purple", @"Orange", @"Lime", @"MusicRed", @"MusicWhite", @"MusicBlack"];
+    return @[@"Qiwi", @"MusicRed", @"MusicWhite", @"MusicBlack", @"Spotify", @"Glass", @"Green", @"White", @"Pink", @"Blue", @"Purple", @"Orange", @"Lime"];
 }
 
 static NSArray<NSString *> *iconTitles(void) {
-    return @[@"Qiwi", @"Spotify", @"Liquid Glass", @"Green", @"White", @"Pink", @"Blue", @"Purple", @"Orange", @"Lime", @"Music · Red", @"Music · White", @"Music · Black"];
+    return @[@"Qiwi", @"Apple Music Red", @"Apple Music White", @"Apple Music Black", @"Spotify", @"Liquid Glass", @"Green", @"White", @"Pink", @"Blue", @"Purple", @"Orange", @"Lime"];
 }
 
 static NSString *alternateName(NSString *file) {
