@@ -102,8 +102,8 @@ static UIColor *musicSwitchTint(UIColor *color) {
     if (!color) return color;
     CGFloat h = 0, s = 0, b = 0, a = 1;
     if ([color getHue:&h saturation:&s brightness:&b alpha:&a] && b > 0.88 && s < 0.12) {
-        // Native iOS green (0x34C759): contrasts with white switch thumb and is untouched by SGRAccent.
-        return [UIColor colorWithRed:0.204 green:0.780 blue:0.349 alpha:1.0];
+        // Apple systemBlue (#0A84FF): matches Apple Music theme accents and contrasts crisply with white thumb.
+        return [UIColor colorWithRed:0.039 green:0.518 blue:1.0 alpha:1.0];
     }
     return color;
 }

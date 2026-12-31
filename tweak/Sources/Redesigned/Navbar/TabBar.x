@@ -659,7 +659,7 @@ static CGRect layoutDock(UIView *stockBar, UIView *host, UITabBar *bar, CGRect c
             image = active ? (item.selectedImage ?: item.image) : item.image;
         }
         if (button.glyph.image != image) button.glyph.image = image;
-        UIColor *tint = active ? accent : [UIColor colorWithWhite:1 alpha:0.92];
+        UIColor *tint = active ? accent : UIColor.whiteColor;
         if (![button.glyph.tintColor isEqual:tint]) button.glyph.tintColor = tint;
         button.accessibilityLabel = musicTabTitle(labelIn(source).text);
     }
@@ -733,13 +733,13 @@ static NSArray<UIImageView *> *middleGlyphs(UIView *stockBar, UIView *host, NSUI
     return glyphs;
 }
 
-// Active-tab translucent glass selection capsule matching iOS 26 dark UITabBar's highlight pill
-// (white @ 0.16) so it never looks dark during expand and flashes lighter at handoff!
+// Active-tab dark translucent selection capsule matching iOS 26 dark UITabBar's resting pill
+// so it stays consistently dark without flashing white or darkening abruptly at handoff.
 static UIView *selectionPillView(UIView *stockBar, UIView *host) {
     UIView *pill = objc_getAssociatedObject(stockBar, &kSelectionPillKey);
     if (!pill) {
         pill = [UIView new];
-        pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+        pill.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.34];
         pill.layer.cornerCurve = kCACornerCurveContinuous;
         pill.userInteractionEnabled = NO;
         pill.hidden = YES;
@@ -986,7 +986,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             g.bounds = CGRectMake(0, 0, kDockSize, kDockSize);
         }
         UIColor *accent = ((SGMusicDock() || SGMusicTheme()) ? SGMusicTabTint() : SGRAccent());
-        UIColor *inactiveTint = [UIColor colorWithWhite:1 alpha:0.92];
+        UIColor *inactiveTint = UIColor.whiteColor;
         for (NSUInteger i = 0; i < midViews.count; i++) {
             UIImageView *g = midViews[i];
             if (i < midSources.count) {
@@ -1108,7 +1108,9 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         CGFloat dy = circle0InHost.origin.y - circle0.origin.y;
 
         CGRect leftInHost;
-        CGPoint search = dockPoint(barCenter1, dockCenter1, bounded);
+        // Let the flying icons carry subtle physical spring overshoot as they land in their target slots.
+        CGFloat iconT = MAX(-0.045, MIN(1.045, t));
+        CGPoint search = dockPoint(barCenter1, dockCenter1, iconT);
         if (unified) {
             CGFloat inset = (CGRectGetMinX(circle0) - CGRectGetMinX(shape0)) * bounded;
             CGRect span = CGRectInset(shape0, inset, 0);
@@ -1132,18 +1134,20 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
                 buttons[1].alpha = 1;
             }
         }
+        CGFloat landOvershoot = (t < 0.0 ? -t : (t > 1.0 ? (t - 1.0) : 0.0));
         if (hasRight) {
             travel[1].center = search;
-            CGFloat searchPop = 1.0 + 0.085 * pressure + (t > 1.0 ? (t - 1.0) * 1.1 : (t < 0.0 ? -t * 0.9 : 0.0));
-            travel[1].transform = CGAffineTransformMakeScale(searchPop, searchPop);
+            CGFloat sx = 1.0 + 0.075 * pressure + landOvershoot * 1.45;
+            CGFloat sy = 1.0 + 0.045 * pressure + landOvershoot * 0.85;
+            travel[1].transform = CGAffineTransformMakeScale(sx, sy);
         }
         CGFloat follow = SGRDockFocus(pose);
-        CGPoint active = dockPoint(barCenter0, dockCenter0, follow);
-        active.x = MIN(active.x, CGRectGetMaxX(leftInHost) - MIN(20, leftInHost.size.width * 0.5));
+        CGPoint active = dockPoint(barCenter0, dockCenter0, iconT);
+        active.x = MIN(active.x, CGRectGetMaxX(leftInHost) - MIN(18, leftInHost.size.width * 0.5));
         travel[0].center = active;
-        CGFloat activeBounce = (t < 0.0 ? -t * 1.0 : (t > 1.0 ? (t - 1.0) * 1.0 : 0.0));
-        travel[0].transform = CGAffineTransformMakeScale(1 + 0.095 * pressure + activeBounce,
-                                                         1 + 0.065 * pressure + activeBounce);
+        CGFloat asx = 1.0 + 0.085 * pressure + landOvershoot * 1.55;
+        CGFloat asy = 1.0 + 0.055 * pressure + landOvershoot * 0.90;
+        travel[0].transform = CGAffineTransformMakeScale(asx, asy);
         CGRect selection = dockRect(selRect, activeCircleInHost, rightActive ? bounded : follow);
         place(selPill, selection);
         selPill.layer.cornerRadius = MIN(selection.size.width, selection.size.height) * 0.5;
