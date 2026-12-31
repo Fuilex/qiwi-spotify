@@ -9,14 +9,13 @@ typedef struct {
     double tabs, squeeze, drop;
 } SGRDockPose;
 
-static const double kSGRDockFullDuration = 0.43;
+static const double kSGRDockFullDuration = 0.54;
 
-// Bound a delayed first tick and missed refreshes without stretching
-// ordinary 60/80/120 Hz timelines. Settle after app suspension.
+// True physical elapsed step without time-warping ProMotion 60/80/120 Hz ramps.
 static inline double SGRDockFrameStep(double gap, double refresh) {
+    (void)refresh;
     if (gap >= 0.25) return gap;
-    double frame = fmax(1.0 / 120, fmin(1.0 / 60, refresh));
-    return fmin(gap, 1.35 * frame);
+    return fmin(gap, 0.034);
 }
 
 static inline double SGRDockRamp(double begin, double end, double t) {
@@ -81,19 +80,19 @@ static inline SGRDockPose SGRDockSample(SGRDockPose from, SGRDockPose velocity, 
     if (t >= 1) return (SGRDockPose){goal, goal, goal};
     double time = t * kSGRDockFullDuration;
     double rate = SGRDockDuration(from, compact) / kSGRDockFullDuration;
-    // Fit to iOS 26 Apple Music dock morphs: lively glass pinch/expand with
-    // natural spring settling breath instead of premature tail clamping.
-    double tail = 1 - SGRDockRamp(0.84, 1, t);
+    // Fit to iOS 26 Apple Music dock morphs: lively, elastic Liquid Glass pinch/expand
+    // with natural spring overshoot and silky ProMotion 120 Hz settling breath.
+    double tail = 1 - SGRDockRamp(0.88, 1, t);
     double row = SGRDockAxis(from.tabs, velocity.tabs * rate, goal, time, 0,
-                            compact ? 22.0 : 25.0, compact ? 0.775 : 0.805);
+                            compact ? 19.5 : 21.5, compact ? 0.69 : 0.71);
     double width = SGRDockAxis(from.squeeze, velocity.squeeze * rate, goal, time,
-                              compact ? 0 : 0.010, compact ? 17.6 : 17.2, 0.70);
+                              compact ? 0 : 0.008, compact ? 16.5 : 16.8, 0.65);
     double height = SGRDockAxis(from.drop, velocity.drop * rate, goal, time,
-                               compact ? 0.020 : 0.008, compact ? 17.4 : 22.6,
-                               compact ? 0.79 : 0.715);
+                               compact ? 0.016 : 0.006, compact ? 16.8 : 20.5,
+                               compact ? 0.71 : 0.66);
     return (SGRDockPose){
-        goal + (fmax(-0.036, fmin(1.036, row)) - goal) * tail,
-        goal + (fmax(-0.052, fmin(1.052, width)) - goal) * tail,
-        goal + (fmax(-0.044, fmin(1.044, height)) - goal) * tail
+        goal + (fmax(-0.068, fmin(1.068, row)) - goal) * tail,
+        goal + (fmax(-0.082, fmin(1.082, width)) - goal) * tail,
+        goal + (fmax(-0.072, fmin(1.072, height)) - goal) * tail
     };
 }

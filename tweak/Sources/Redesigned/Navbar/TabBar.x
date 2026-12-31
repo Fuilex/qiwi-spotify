@@ -498,6 +498,12 @@ static void activateDockSource(UIView *source) {
     _glyph.frame = CGRectMake(x, (self.bounds.size.height - size) / 2, size, size);
 }
 - (void)tapped {
+    if (!UIAccessibilityIsReduceMotionEnabled()) {
+        _glyph.transform = CGAffineTransformMakeScale(0.82, 0.82);
+        [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.52 initialSpringVelocity:0.6
+                            options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{ self->_glyph.transform = CGAffineTransformIdentity; } completion:nil];
+    }
     activateDockSource(self.source);
 }
 @end
@@ -727,13 +733,13 @@ static NSArray<UIImageView *> *middleGlyphs(UIView *stockBar, UIView *host, NSUI
     return glyphs;
 }
 
-// Active-tab dark selection capsule matching iOS 26 UITabBar's highlight pill (RGB 13 over 29 -> black @ 0.55)
-// so it blooms smoothly with the expanding bar instead of popping in at the end.
+// Active-tab translucent glass selection capsule matching iOS 26 dark UITabBar's highlight pill
+// (white @ 0.16) so it never looks dark during expand and flashes lighter at handoff!
 static UIView *selectionPillView(UIView *stockBar, UIView *host) {
     UIView *pill = objc_getAssociatedObject(stockBar, &kSelectionPillKey);
     if (!pill) {
         pill = [UIView new];
-        pill.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+        pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
         pill.layer.cornerCurve = kCACornerCurveContinuous;
         pill.userInteractionEnabled = NO;
         pill.hidden = YES;
@@ -1128,21 +1134,28 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         }
         if (hasRight) {
             travel[1].center = search;
-            travel[1].transform = CGAffineTransformIdentity;
+            CGFloat searchPop = 1.0 + 0.085 * pressure + (t > 1.0 ? (t - 1.0) * 1.1 : (t < 0.0 ? -t * 0.9 : 0.0));
+            travel[1].transform = CGAffineTransformMakeScale(searchPop, searchPop);
         }
         CGFloat follow = SGRDockFocus(pose);
         CGPoint active = dockPoint(barCenter0, dockCenter0, follow);
         active.x = MIN(active.x, CGRectGetMaxX(leftInHost) - MIN(20, leftInHost.size.width * 0.5));
         travel[0].center = active;
-        travel[0].transform = CGAffineTransformMakeScale(1 + 0.055 * pressure, 1 + 0.025 * pressure);
+        CGFloat activeBounce = (t < 0.0 ? -t * 1.0 : (t > 1.0 ? (t - 1.0) * 1.0 : 0.0));
+        travel[0].transform = CGAffineTransformMakeScale(1 + 0.095 * pressure + activeBounce,
+                                                         1 + 0.065 * pressure + activeBounce);
         CGRect selection = dockRect(selRect, activeCircleInHost, rightActive ? bounded : follow);
         place(selPill, selection);
         selPill.layer.cornerRadius = MIN(selection.size.width, selection.size.height) * 0.5;
         selPill.alpha = 1 - SGRDockRamp(0, 0.48, t);
+        // Middle tab icons & labels bloom out with elastic spring scale (overshooting ~1.04 on expand)
+        CGFloat midScale = MAX(0.68, 0.68 + 0.32 * (1.0 - t));
+        CGFloat lblScale = MAX(0.84, 0.84 + 0.16 * (1.0 - t));
         for (NSUInteger i = 0; i < midCenters.count; i++) {
             UIImageView *glyph = midViews[i];
             CGPoint center = midCenters[i].CGPointValue;
-            glyph.center = CGPointMake(center.x - 6 * pressure, center.y);
+            glyph.center = CGPointMake(center.x - 7 * pressure, center.y);
+            glyph.transform = CGAffineTransformMakeScale(midScale, midScale);
             CGFloat room = CGRectGetMaxX(leftInHost) - glyph.center.x;
             glyph.alpha = unified ? fade * SGRDockRamp(-6, 18, room) : fade;
         }
@@ -1150,7 +1163,8 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
             UILabel *label = labelViews[i];
             CGPoint center = labelCenters[i].CGPointValue;
             BOOL isSearch = unified && i == searchIndex;
-            label.center = CGPointMake(isSearch ? search.x : center.x - 6 * pressure, center.y);
+            label.center = CGPointMake(isSearch ? search.x : center.x - 7 * pressure, center.y);
+            label.transform = CGAffineTransformMakeScale(lblScale, lblScale);
             CGFloat room = CGRectGetMaxX(leftInHost) - label.center.x;
             label.alpha = unified && !isSearch ? labelFade * SGRDockRamp(-6, 18, room) : labelFade;
         }
@@ -1185,9 +1199,38 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
 
 @implementation SGRSystemTabBar
 
+- (void)bounceIconForItem:(UITabBarItem *)item {
+    if (UIAccessibilityIsReduceMotionEnabled() || !item) return;
+    NSUInteger index = [self.items indexOfObject:item];
+    if (index == NSNotFound || !self.items.count) return;
+    CGFloat slotX = self.bounds.size.width * ((index + 0.5) / (CGFloat)self.items.count);
+    __block UIView *targetIcon = nil;
+    __block CGFloat bestDist = CGFLOAT_MAX;
+    SGForEachView(self, ^(UIView *v) {
+        if (![v isKindOfClass:UIImageView.class]) return;
+        CGSize s = v.bounds.size;
+        if (s.width < 12 || s.width > 42 || s.height < 12 || s.height > 42) return;
+        if (!((UIImageView *)v).image) return;
+        CGFloat x = [self convertPoint:CGPointMake(CGRectGetMidX(v.bounds), 0) fromView:v].x;
+        CGFloat d = fabs(x - slotX);
+        if (d < bestDist) {
+            bestDist = d;
+            targetIcon = v;
+        }
+    });
+    if (!targetIcon) return;
+    targetIcon.transform = CGAffineTransformMakeScale(0.80, 0.80);
+    [UIView animateWithDuration:0.46 delay:0 usingSpringWithDamping:0.48 initialSpringVelocity:0.85
+                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        targetIcon.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
 - (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {
     NSUInteger index = [self.items indexOfObject:item];
     if (index == NSNotFound || index >= self.sources.count) return;
+    [self bounceIconForItem:item];
     // A stock tab chosen for real takes the highlight back from the mod's own tab.
     clearDockChoice();
     if (sg_customSource) sg_customSource = nil;
