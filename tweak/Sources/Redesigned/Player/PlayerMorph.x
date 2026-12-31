@@ -87,20 +87,20 @@ typedef struct {
 
 static const SGRMorphConfig kMorphConfig = {
     // Multi-layered Apple Music iOS 26 Dual Springs:
-    // - Container Glass: tighter, heavier spring (~duration 0.48, bounce 0.08)
-    // - Hero Artwork:    livelier, deeper spring (~duration 0.52, bounce 0.20)
+    // - Container Glass: tighter, heavier spring (~duration 0.46, smooth deceleration)
+    // - Hero Artwork:    livelier, deeper spring (~duration 0.50, bounce 0.20)
     .openResponse = 0.46,
     .openDamping = 0.90,
-    .closeResponse = 0.45,
-    .closeDamping = 0.85,
-    .releaseCloseResponse = 0.41,
-    .releaseCloseDamping = 0.85,
+    .closeResponse = 0.44,
+    .closeDamping = 0.88,
+    .releaseCloseResponse = 0.40,
+    .releaseCloseDamping = 0.86,
     .artOpenResponse = 0.50,
     .artOpenDamping = 0.80,
-    .artCloseResponse = 0.46,
-    .artCloseDamping = 0.77,
-    .artReleaseCloseResponse = 0.43,
-    .artReleaseCloseDamping = 0.78,
+    .artCloseResponse = 0.48,
+    .artCloseDamping = 0.80,
+    .artReleaseCloseResponse = 0.44,
+    .artReleaseCloseDamping = 0.80,
 
     .settlePosEps = 0.0012,
     .settleVelEps = 0.012,
@@ -113,8 +113,8 @@ static const SGRMorphConfig kMorphConfig = {
     .fieldMinAlpha = 0.14,
     .fieldRiseStart = 0.10,
     .fieldRiseEnd = 0.66,
-    .bgPlaneStart = 0.24,
-    .bgPlaneEnd = 0.74,
+    .bgPlaneStart = 0.42,
+    .bgPlaneEnd = 0.82,
     .rimMaxAlpha = 0.14,
     .rimFadeStart = 0.28,
     .rimFadeEnd = 0.78,
@@ -128,7 +128,7 @@ static const SGRMorphConfig kMorphConfig = {
     .controlsRevealStart = 0.24,
     .controlsRevealEnd = 0.76,
     .controlsStaggerSpan = 0.048,
-    .controlsMaxLiftY = 14.0,
+    .controlsMaxLiftY = 18.0,
     .artworkShadowStart = 0.28,
     .artworkShadowEnd = 0.88,
     .screenRadiusFallback = 55.0,
@@ -721,6 +721,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     if (opening && !interactive) {
         [UIView performWithoutAnimation:^{
             [overlay layoutIfNeeded];
+            SGRPlayerRefreshFooterLayout();
             if (SGRMusicStyle()) SGRPlayerAlignMusicCoverIn(overlay);
         }];
     }
@@ -799,7 +800,9 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             blur.frame = initialSheet;
             SGShapeGlass(blur, initialRadius, NO);
             self->_lastGlassRadius = initialRadius;
-            blur.hidden = !opening;
+            // Keep _glassView mounted & warm from frame 0 on BOTH open and close so toggling
+            // hidden mid-flight never stalls the GPU rebuilding CABackdropLayer on close!
+            blur.hidden = NO;
             [container insertSubview:blur belowSubview:self->_sheet];
             self->_glassView = blur;
         }
@@ -1091,10 +1094,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     _currentSheetRect = sheet;
     _currentSheetRadius = radius;
 
-    BOOL sheetFull = (sheet.origin.y <= 0.5 && sheet.origin.x <= 0.5 &&
-                      sheet.size.width >= full.size.width - 0.5 &&
-                      sheet.size.height >= full.size.height - 0.5);
-    BOOL overlayInvisible = (p <= 0.13);
+    BOOL overlayInvisible = (p <= 0.22);
     CGRect sheetBounds = (CGRect){CGPointZero, sheet.size};
     CGPoint sheetCenter = CGPointMake(CGRectGetMidX(sheet), CGRectGetMidY(sheet));
     CGPoint sheetLocalCenter = CGPointMake(sheet.size.width * 0.5, sheet.size.height * 0.5);
@@ -1108,20 +1108,17 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     // 1. Background dimming scrim
     _dimView.alpha = (_useCustomMorphOrigin ? _releaseDimAlpha : kMorphConfig.dimMaxAlpha) * p;
 
-    // 2. Card host + standalone iOS 26 Liquid Glass (native cornerConfiguration, zero offscreen clip!)
+    // 2. Card host + standalone iOS 26 Liquid Glass (native cornerConfiguration, zero offscreen clip,
+    //    never toggled hidden mid-flight so close never hitches re-warming CABackdropLayer!).
     _sheet.bounds = sheetBounds;
     _sheet.center = sheetCenter;
     _sheet.layer.cornerRadius = radius;
     if (_glassView) {
-        BOOL needGlass = (fieldAlpha < 0.995);
-        if (_glassView.hidden == needGlass) _glassView.hidden = !needGlass;
-        if (needGlass) {
-            _glassView.bounds = sheetBounds;
-            _glassView.center = sheetCenter;
-            if (fabs(radius - _lastGlassRadius) > 0.35) {
-                SGShapeGlass(_glassView, radius, NO);
-                _lastGlassRadius = radius;
-            }
+        _glassView.bounds = sheetBounds;
+        _glassView.center = sheetCenter;
+        if (fieldAlpha < 0.995 && fabs(radius - _lastGlassRadius) > 1.2) {
+            SGShapeGlass(_glassView, radius, NO);
+            _lastGlassRadius = radius;
         }
     }
     _fieldFill.bounds = sheetBounds;
@@ -1138,30 +1135,19 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
         }
     }
 
-    // 3. Live overlay mathematically locked to _sheet (0.0px offset, native 1.0 scale).
-    //    Eliminate full-screen 12.6MB offscreen masking completely:
-    //    - p <= 0.16: overlay is fully transparent -> alpha = 0, mask = nil
-    //    - p >= 0.34 (sheet nearly full-width): screen bezel clips bottom/sides -> mask = nil (pure 120 FPS!)
-    //    - only narrow mid-window (0.16..0.34) uses vector _maskLayer.
-    BOOL overlayNearFull = sheetFull || (p >= 0.34 && sheet.size.width >= full.size.width - 12.0);
+    // 3. Zero-mask 120 FPS live overlay:
+    //    - p <= 0.22: all overlay children are alpha=0 -> hide overlay completely (0 GPU cost)
+    //    - p > 0.22: all player controls sit 24-32pt inside screen edges and bgPlane starts at 0.42
+    //      (when card is already full-width), so NO full-screen offscreen layer.mask is ever needed!
+    if (overlay.layer.mask == _maskLayer) overlay.layer.mask = nil;
     if (overlayInvisible) {
         if (overlay.alpha != 0.0) overlay.alpha = 0.0;
-        if (overlay.layer.mask == _maskLayer) overlay.layer.mask = nil;
     } else {
         if (overlay.alpha != _savedOverlayAlpha) overlay.alpha = _savedOverlayAlpha;
         overlay.layer.sublayerTransform = CATransform3DMakeTranslation(shiftX, shiftY, 0.0);
-        if (overlayNearFull) {
-            if (overlay.layer.mask == _maskLayer) overlay.layer.mask = nil;
-        } else {
-            if (overlay.layer.mask != _maskLayer) overlay.layer.mask = _maskLayer;
-            CGFloat maskX = (overlay.bounds.size.width - sheet.size.width) * 0.5;
-            _maskLayer.bounds = sheetBounds;
-            _maskLayer.position = CGPointMake(maskX + sheet.size.width * 0.5, sheet.size.height * 0.5);
-            _maskLayer.cornerRadius = radius;
-        }
     }
 
-    // 4. Live SGRArtworkField settles to full opacity by p = 0.74 -> zero handoff blink
+    // 4. Live SGRArtworkField settles to full opacity by p = 0.82 -> zero handoff blink
     if (_savedBgPlane.view) {
         _savedBgPlane.view.alpha = _savedBgPlane.alpha * bgAlpha;
     }
@@ -1171,8 +1157,8 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
         _savedHeader.view.alpha = _savedHeader.alpha * headerAlpha;
     }
 
-    // 6. Full-player lower controls: directly coupled to spring progress p (zero double-smoothstep
-    //    stepping; single-layer translation for silky 120Hz ProMotion rise).
+    // 6. Full-player lower controls: directly coupled to spring progress p (single-layer
+    //    120Hz translation, landing strictly at prop.transform at p = 1.0 with zero snap).
     for (SGRSavedViewProp *prop in _savedControls) {
         UIView *v = prop.view;
         if (!v) continue;
@@ -1180,7 +1166,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
                                 MIN(0.96, kMorphConfig.controlsRevealEnd + prop.staggerOffset),
                                 p);
         v.alpha = prop.alpha * gT;
-        CGFloat liftY = 24.0 * MAX(0.0, 1.0 - pRaw);
+        CGFloat liftY = kMorphConfig.controlsMaxLiftY * (1.0 - p);
         v.transform = CGAffineTransformTranslate(prop.transform, 0.0, liftY);
     }
 

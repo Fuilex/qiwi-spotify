@@ -487,9 +487,9 @@ static void togglePlayback(void);
     for (UIButton *btn in @[_play,_skip]) {
         btn.tintColor = UIColor.whiteColor;
         __weak UIButton *weakBtn = btn;
-        [btn addAction:[UIAction actionWithHandler:^(__unused UIAction *a){ SGRAnimatePlaybackPress(weakBtn.imageView, YES); }]
+        [btn addAction:[UIAction actionWithHandler:^(__unused UIAction *a){ SGRAnimatePlaybackPress(weakBtn, YES); }]
               forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
-        [btn addAction:[UIAction actionWithHandler:^(__unused UIAction *a){ SGRAnimatePlaybackPress(weakBtn.imageView, NO); }]
+        [btn addAction:[UIAction actionWithHandler:^(__unused UIAction *a){ SGRAnimatePlaybackPress(weakBtn, NO); }]
               forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
         [self addSubview:btn];
     }

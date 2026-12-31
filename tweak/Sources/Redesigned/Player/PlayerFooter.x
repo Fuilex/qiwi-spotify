@@ -56,7 +56,7 @@ static BOOL sg_playerIsVisible;
 
 static void refreshFooter(void) {
     UIView *host = sg_footerHost;
-    if (!sg_playerIsVisible || !host.window) return;
+    if (!host.window) return;
     [host.superview setNeedsLayout];
     [host setNeedsLayout];
     [host.superview layoutIfNeeded];
