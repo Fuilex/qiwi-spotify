@@ -39,13 +39,20 @@
 #pragma mark - 1. Centralized Motion Calibration
 
 typedef struct {
-    // Spring physics (response in seconds, dimensionless dampingRatio)
+    // Dual-Spring physics (Apple Music multi-layered depth):
+    // Container uses a tighter, heavier spring; Album Artwork uses a livelier hero spring.
     double openResponse;
     double openDamping;
     double closeResponse;
     double closeDamping;
     double releaseCloseResponse;
     double releaseCloseDamping;
+    double artOpenResponse;
+    double artOpenDamping;
+    double artCloseResponse;
+    double artCloseDamping;
+    double artReleaseCloseResponse;
+    double artReleaseCloseDamping;
 
     // Physical settle criteria (position in normalized units, velocity in units/sec)
     double settlePosEps;
@@ -79,14 +86,21 @@ typedef struct {
 } SGRMorphConfig;
 
 static const SGRMorphConfig kMorphConfig = {
-    // Tuned for Apple Music iOS 26 ProMotion 120 Hz: velvety deceleration tail on open,
-    // gentle cushioned settle on close, with CompactOverlayTransition extended to 0.78s.
-    .openResponse = 0.44,
-    .openDamping = 0.885,
-    .closeResponse = 0.43,
-    .closeDamping = 0.80,
-    .releaseCloseResponse = 0.39,
-    .releaseCloseDamping = 0.82,
+    // Multi-layered Apple Music iOS 26 Dual Springs:
+    // - Container Glass: tighter, heavier spring (~duration 0.48, bounce 0.08)
+    // - Hero Artwork:    livelier, deeper spring (~duration 0.52, bounce 0.20)
+    .openResponse = 0.46,
+    .openDamping = 0.90,
+    .closeResponse = 0.45,
+    .closeDamping = 0.85,
+    .releaseCloseResponse = 0.41,
+    .releaseCloseDamping = 0.85,
+    .artOpenResponse = 0.50,
+    .artOpenDamping = 0.80,
+    .artCloseResponse = 0.46,
+    .artCloseDamping = 0.77,
+    .artReleaseCloseResponse = 0.43,
+    .artReleaseCloseDamping = 0.78,
 
     .settlePosEps = 0.0012,
     .settleVelEps = 0.012,
@@ -105,14 +119,14 @@ static const SGRMorphConfig kMorphConfig = {
     .rimFadeStart = 0.28,
     .rimFadeEnd = 0.78,
 
-    // Clear the mini-player labels before the expanding cover reaches them,
-    // and reveal controls alongside the sheet to avoid an empty grey shell.
+    // Non-overlapping crossfades: outgoing mini-player clears in 0.0->0.22,
+    // incoming full-player controls reveal cleanly in 0.24->0.76 (zero muddy overlap).
     .miniFadeStart = 0.0,
-    .miniFadeEnd = 0.14,
-    .headerRevealStart = 0.34,
-    .headerRevealEnd = 0.72,
-    .controlsRevealStart = 0.14,
-    .controlsRevealEnd = 0.66,
+    .miniFadeEnd = 0.22,
+    .headerRevealStart = 0.36,
+    .headerRevealEnd = 0.76,
+    .controlsRevealStart = 0.24,
+    .controlsRevealEnd = 0.76,
     .controlsStaggerSpan = 0.048,
     .controlsMaxLiftY = 14.0,
     .artworkShadowStart = 0.28,
@@ -467,9 +481,9 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     CGFloat _savedTabBarAlpha;
 
     // Temporary visual hierarchy (strict z-order, zero per-frame allocation)
-    UIView *_dimView;           // below _sheet
-    UIView *_sheet;             // lightweight rounded clipping card (below overlay)
-    UIVisualEffectView *_glassView; // real iOS 26 Liquid Glass inside _sheet (hidden when _fieldFill is opaque!)
+    UIView *_dimView;           // below _glassView
+    UIVisualEffectView *_glassView; // standalone iOS 26 Liquid Glass with native cornerConfiguration (zero offscreen clip!)
+    UIView *_sheet;             // lightweight rounded clipping card for _fieldFill + _rimLayer (above _glassView, below overlay)
     CALayer *_fieldFill;        // album color CALayer inside _sheet.layer (zero UIView layout churn)
     CALayer *_rimLayer;         // subtle glass specular border while translucent
     CALayer *_maskLayer;        // pure vector CALayer mask on overlay.layer (zero UIView maskView overhead)
@@ -481,6 +495,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     UIView *_progressTrack;
     CGRect _progressFrame;
     CGFloat _progressOriginAlpha;
+    CGFloat _lastGlassRadius;
     BOOL _coverVisible;         // whether _coverWrap is visible inside _frontClip
 
     // Resolved & live geometry
@@ -568,6 +583,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     hold.fromValue = hold.toValue = [NSValue valueWithCGPoint:position];
     hold.duration = kMorphConfig.emergencyTimeout + 1.0;
     hold.additive = NO;
+    SGApply120Hz(hold, container.window);
     [overlay.layer addAnimation:hold forKey:SGRPositionHoldKey];
     _holdsPosition = YES;
 }
@@ -745,9 +761,8 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
-        // 1. Lightweight clipping card hosting real iOS 26 Liquid Glass + raw CALayer color fill.
-        //    When _fieldFill reaches opacity 1.0 (p >= 0.66), _glassView hides with zero visual
-        //    difference so the full-screen glass refraction shader doesn't run under opaque fill.
+        // 1. Lightweight card for _fieldFill + _rimLayer; standalone _glassView directly below it
+        //    using iOS 26 native cornerConfiguration (ZERO clipsToBounds / offscreen masking on glass!).
         self->_sheet = [[UIView alloc] initWithFrame:initialSheet];
         self->_sheet.backgroundColor = SGRReduceTransparency() ? SGRSolidGlassFill() : UIColor.clearColor;
         self->_sheet.layer.cornerCurve = kCACornerCurveContinuous;
@@ -766,21 +781,24 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
                 blur = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
                 blur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
                 blur.userInteractionEnabled = NO;
+                blur.accessibilityElementsHidden = YES;
                 if (!sg_pooledGlass) sg_pooledGlass = blur;
             }
-            blur.frame = self->_sheet.bounds;
+            blur.frame = initialSheet;
+            SGShapeGlass(blur, initialRadius, NO);
+            self->_lastGlassRadius = initialRadius;
             blur.hidden = !opening;
-            [self->_sheet addSubview:blur];
+            [container insertSubview:blur belowSubview:self->_sheet];
             self->_glassView = blur;
         }
 
-        // 2. Dimming scrim under card.
+        // 2. Dimming scrim under glass & card.
         self->_dimView = [[UIView alloc] initWithFrame:full];
         self->_dimView.userInteractionEnabled = NO;
         self->_dimView.accessibilityElementsHidden = YES;
         self->_dimView.backgroundColor = UIColor.blackColor;
         self->_dimView.alpha = opening ? 0.0 : kMorphConfig.dimMaxAlpha;
-        [container insertSubview:self->_dimView belowSubview:self->_sheet];
+        [container insertSubview:self->_dimView belowSubview:(self->_glassView ?: self->_sheet)];
 
         // 3. Album tint CALayer over glass (zero UIView autoresizing layout pass per frame).
         self->_fieldFill = [CALayer layer];
@@ -959,12 +977,18 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
 #pragma mark - Spatial Card <-> Full Player Morph (Unclamped Physical Progress)
 
 - (void)renderMorphAtProgress:(double)physicalProgress {
+    [self renderMorphAtProgress:physicalProgress artProgress:physicalProgress];
+}
+
+- (void)renderMorphAtProgress:(double)physicalProgress artProgress:(double)artPhysicalProgress {
     UIView *container = _container, *overlay = _overlay;
     if (!container || !overlay || _tornDown) return;
 
     // Separate physical motion progress (allows natural spring tail) from bounded visual progress.
     CGFloat pRaw = (CGFloat)physicalProgress;
     CGFloat p = clamp01(pRaw);
+    CGFloat aRaw = (CGFloat)artPhysicalProgress;
+    CGFloat a = clamp01(aRaw);
 
     // Measure the resting artwork without the previous frame's compensation.
     if (_coverWrap && !_coverExact && !_useCustomMorphOrigin) {
@@ -1009,7 +1033,9 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     CGRect startCover = _barArtworkRect;
     CGFloat startRadius = _cardRadius;
     CGFloat travel = p;
-    CGFloat travelY = MAX(-0.032, MIN(1.022, pRaw));
+    CGFloat travelY = MAX(-0.028, MIN(1.018, pRaw));
+    CGFloat artTravel = a;
+    CGFloat artTravelY = MAX(-0.042, MIN(1.036, aRaw));
     if (_handoff.valid) {
         CGFloat anchor = clamp01(_handoff.progress);
         if (_opening && anchor < 1.0) {
@@ -1018,12 +1044,16 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             if (_handoff.hasCoverRect) startCover = _handoff.coverRect;
             travel = clamp01((p - anchor) / (1.0 - anchor));
             travelY = travel;
+            artTravel = clamp01((a - anchor) / (1.0 - anchor));
+            artTravelY = artTravel;
         } else if (!_opening && anchor > 0) {
             topSheet = _handoff.sheetRect;
             topRadius = _handoff.sheetRadius;
             if (_handoff.hasCoverRect) topCover = _handoff.coverRect;
             travel = clamp01(p / anchor);
             travelY = travel;
+            artTravel = clamp01(a / anchor);
+            artTravelY = artTravel;
         }
     }
     CGRect sheet = SGRMorphRect(startSheet, topSheet, travel, travelY);
@@ -1066,7 +1096,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     // 1. Background dimming scrim
     _dimView.alpha = (_useCustomMorphOrigin ? _releaseDimAlpha : kMorphConfig.dimMaxAlpha) * p;
 
-    // 2. Card host + real iOS 26 Liquid Glass (hidden once opaque _fieldFill covers 100%) + raw CALayer fill
+    // 2. Card host + standalone iOS 26 Liquid Glass (native cornerConfiguration, zero offscreen clip!)
     _sheet.bounds = sheetBounds;
     _sheet.center = sheetCenter;
     _sheet.layer.cornerRadius = radius;
@@ -1075,7 +1105,11 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
         if (_glassView.hidden == needGlass) _glassView.hidden = !needGlass;
         if (needGlass) {
             _glassView.bounds = sheetBounds;
-            _glassView.center = sheetLocalCenter;
+            _glassView.center = sheetCenter;
+            if (fabs(radius - _lastGlassRadius) > 0.35) {
+                SGShapeGlass(_glassView, radius, NO);
+                _lastGlassRadius = radius;
+            }
         }
     }
     _fieldFill.bounds = sheetBounds;
@@ -1175,12 +1209,13 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
             _coverHidden = YES;
         }
 
-        CGFloat rest = 1 - travel;
-        CGFloat sizeT = travel * (1 - 0.44 * rest * rest * rest * rest);
+        // Dual-Spring hero artwork: driven by livelier _artSpring for Apple Music depth separation.
+        CGFloat rest = 1 - artTravel;
+        CGFloat sizeT = artTravel * (1 - 0.44 * rest * rest * rest * rest);
         if (!_handoff.valid && !_useCustomMorphOrigin) {
-            sizeT = MAX(-0.02, MIN(1.026, sizeT + (pRaw - p) * 0.85));
+            sizeT = MAX(-0.032, MIN(1.036, sizeT + (aRaw - a) * 0.92));
         }
-        CGRect curCover = SGRMorphRect(startCover, topCover, sizeT, travelY);
+        CGRect curCover = SGRMorphRect(startCover, topCover, sizeT, artTravelY);
         _currentCoverRect = curCover;
 
         CGFloat sx = curCover.size.width / MAX(1.0, _coverWrap.bounds.size.width);
@@ -1458,6 +1493,7 @@ BOOL SGRPlayerMorphActive(void) {
     BOOL _closing;
 
     SGRSpring1D _spring;
+    SGRSpring1D _artSpring;
     CADisplayLink *_displayLink;
     id _bgObserver;
 
@@ -1544,16 +1580,18 @@ BOOL SGRPlayerMorphActive(void) {
         double initPos = handoff.valid ? handoff.progress : 0.0;
         double initVel = handoff.valid ? handoff.velocity : 0.0;
         _spring = SGRSpringMake(initPos, initVel, 1.0, kMorphConfig.openResponse, kMorphConfig.openDamping);
+        _artSpring = SGRSpringMake(initPos, initVel, 1.0, kMorphConfig.artOpenResponse, kMorphConfig.artOpenDamping);
         [self paceContainerToHoldTransitionForOpening:YES];
-        [morph renderMorphAtProgress:initPos];
+        [morph renderMorphAtProgress:initPos artProgress:initPos];
     } else {
         _phase = SGRMorphPhaseClosingMorph;
         double initPos = handoff.valid ? handoff.progress : 1.0;
         double initVel = handoff.valid ? handoff.velocity : 0.0;
         [morph resumeFromSnapshot:handoff];
         _spring = SGRSpringMake(initPos, initVel, 0.0, kMorphConfig.closeResponse, kMorphConfig.closeDamping);
+        _artSpring = SGRSpringMake(initPos, initVel, 0.0, kMorphConfig.artCloseResponse, kMorphConfig.artCloseDamping);
         [self paceContainerToHoldTransitionForOpening:NO];
-        [morph renderMorphAtProgress:initPos];
+        [morph renderMorphAtProgress:initPos artProgress:initPos];
     }
 
     __weak typeof(self) weakSelf = self;
@@ -1707,8 +1745,10 @@ BOOL SGRPlayerMorphActive(void) {
     _phase = SGRMorphPhaseClosingMorph;
     _spring = SGRSpringMake(1.0, normVel, 1.0, kMorphConfig.releaseCloseResponse, kMorphConfig.releaseCloseDamping);
     SGRSpringRetarget(&_spring, 0.0, kMorphConfig.releaseCloseResponse, kMorphConfig.releaseCloseDamping);
+    _artSpring = SGRSpringMake(1.0, normVel, 1.0, kMorphConfig.artReleaseCloseResponse, kMorphConfig.artReleaseCloseDamping);
+    SGRSpringRetarget(&_artSpring, 0.0, kMorphConfig.artReleaseCloseResponse, kMorphConfig.artReleaseCloseDamping);
     [self paceContainerToHoldTransitionForOpening:NO];
-    [_morph renderMorphAtProgress:1.0];
+    [_morph renderMorphAtProgress:1.0 artProgress:1.0];
 }
 
 - (void)tick:(CADisplayLink *)link {
@@ -1781,25 +1821,29 @@ BOOL SGRPlayerMorphActive(void) {
         }
         case SGRMorphPhaseOpening:
         case SGRMorphPhaseClosingMorph: {
-            // Advance analytical spring by true physical elapsed vsync time (never time-warp
-            // when ProMotion steps between 60/80/120 Hz; only cap catastrophic >34ms stalls).
-            SGRSpringStep(&_spring, MIN(dt, 0.034));
-            if (SGRSpringIsSettled(_spring, kMorphConfig.settlePosEps, kMorphConfig.settleVelEps)) {
+            // Advance dual analytical springs by true physical elapsed vsync time.
+            double stepDt = MIN(dt, 0.034);
+            SGRSpringStep(&_spring, stepDt);
+            SGRSpringStep(&_artSpring, stepDt);
+            BOOL settled = SGRSpringIsSettled(_spring, kMorphConfig.settlePosEps, kMorphConfig.settleVelEps)
+                        && SGRSpringIsSettled(_artSpring, kMorphConfig.settlePosEps, kMorphConfig.settleVelEps);
+            if (settled) {
                 BOOL isOpen = (_phase == SGRMorphPhaseOpening);
-                [_morph renderMorphAtProgress:_spring.target];
+                [_morph renderMorphAtProgress:_spring.target artProgress:_artSpring.target];
                 _finishingExpanded = isOpen;
                 _phase = SGRMorphPhaseFinishing;
                 _finishingSince = now;
                 [self accelerateSpotifyCompletion];
             } else {
-                [_morph renderMorphAtProgress:_spring.position];
+                [_morph renderMorphAtProgress:_spring.position artProgress:_artSpring.position];
             }
             break;
         }
 
         case SGRMorphPhaseFinishing: {
             // Keep final resting frame locked pixel-for-pixel while Spotify finishes its internal callback.
-            [_morph renderMorphAtProgress:_finishingExpanded ? 1.0 : 0.0];
+            CGFloat endP = _finishingExpanded ? 1.0 : 0.0;
+            [_morph renderMorphAtProgress:endP artProgress:endP];
             NSArray<NSString *> *keys = overlay.layer.animationKeys;
             BOOL nativeDone = !keys.count || (keys.count == 1 && [keys.firstObject isEqualToString:SGRPositionHoldKey]);
             if (nativeDone || (now - _finishingSince) > 0.14) {

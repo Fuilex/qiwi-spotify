@@ -45,22 +45,31 @@ void SGHideGlassFrom(UIView *host, NSUInteger count) {
 }
 
 void SGShapeGlass(UIView *glass, CGFloat radius, BOOL capsule) {
-    Class config = NSClassFromString(@"UICornerConfiguration");
-    Class cornerRadius = NSClassFromString(@"UICornerRadius");
+    static Class config, cornerRadius;
+    static BOOL hasSetCorner, hasCapsule, hasUniform, hasFixed;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        config = NSClassFromString(@"UICornerConfiguration");
+        cornerRadius = NSClassFromString(@"UICornerRadius");
+        hasCapsule = config && [config respondsToSelector:@selector(capsuleConfiguration)];
+        hasUniform = config && [config respondsToSelector:@selector(configurationWithUniformRadius:)];
+        hasFixed = cornerRadius && [cornerRadius respondsToSelector:@selector(fixedRadius:)];
+    });
+    hasSetCorner = config && [glass respondsToSelector:@selector(setCornerConfiguration:)];
     id shape = nil;
-    if (config && [glass respondsToSelector:@selector(setCornerConfiguration:)]) {
-        if (capsule && [config respondsToSelector:@selector(capsuleConfiguration)]) {
+    if (hasSetCorner) {
+        if (capsule && hasCapsule) {
             shape = [config capsuleConfiguration];
-        } else if ([config respondsToSelector:@selector(configurationWithUniformRadius:)] && [cornerRadius respondsToSelector:@selector(fixedRadius:)]) {
+        } else if (hasUniform && hasFixed) {
             shape = [config configurationWithUniformRadius:[cornerRadius fixedRadius:radius]];
         }
     }
     if (shape) {
         [glass setCornerConfiguration:shape];
-        glass.clipsToBounds = NO;
+        if (glass.clipsToBounds) glass.clipsToBounds = NO;
     } else {
         glass.layer.cornerRadius = capsule ? glass.bounds.size.height / 2 : radius;
         glass.layer.cornerCurve = kCACornerCurveContinuous;
-        glass.clipsToBounds = YES;
+        if (!glass.clipsToBounds) glass.clipsToBounds = YES;
     }
 }

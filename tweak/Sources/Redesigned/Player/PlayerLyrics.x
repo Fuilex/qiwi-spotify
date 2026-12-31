@@ -26,6 +26,7 @@
 // size cover, which a thumbnail would not match.
 #import <UIKit/UIGestureRecognizerSubclass.h>
 #import "Core/SGCore.h"
+#import "Core/SGMotionRate.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Redesigned/Lyrics/SGRKaraokeView.h"
 #import "Redesigned/Lyrics/SGRSingControl.h"
@@ -368,11 +369,17 @@ static void closeQueueImmediately(BOOL restoreCover) {
     replace();
 }
 
+static UIViewPropertyAnimator *sg_queueAnimator;
+
 void SGMusicToggleQueue(void) {
     UIView *host = sg_host;
     if (sg_moving) return;
     if (!queueView && (!musicPortrait(host) || !host.window)) { SGMusicOpenNativeQueue(); return; }
     if (sg_open) setOpen(NO, NO);
+    if (sg_queueAnimator.isRunning) {
+        [sg_queueAnimator stopAnimation:YES];
+        sg_queueAnimator = nil;
+    }
     UIView *old = queueView;
     BOOL opening = (old == nil);
     queueView = opening ? SGMusicMakeQueue() : nil;
@@ -392,12 +399,7 @@ void SGMusicToggleQueue(void) {
         coverList.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(0.88, 0.88),
                                                       CGAffineTransformMakeTranslation(0, -24));
     }
-    [UIView animateWithDuration:animate ? 0.48 : 0
-                          delay:0
-         usingSpringWithDamping:0.86
-          initialSpringVelocity:0
-                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{
+    void (^animations)(void) = ^{
         replace();
         if (opening) {
             if (coverList) {
@@ -413,13 +415,21 @@ void SGMusicToggleQueue(void) {
             old.transform = CGAffineTransformMakeTranslation(0, 24);
         }
         SGMusicQueueIndicator(queueView != nil);
-    } completion:^(__unused BOOL finished) {
+    };
+    void (^done)(UIViewAnimatingPosition) = ^(__unused UIViewAnimatingPosition pos) {
         [old removeFromSuperview];
         if (!opening && coverList && !queueView) {
             coverList.alpha = 1;
             alignMusicCoverIn(host, YES);
         }
-    }];
+    };
+    if (!animate) {
+        animations();
+        done(UIViewAnimatingPositionEnd);
+        return;
+    }
+    sg_queueAnimator = SGSpringAnimator(0.48, 0.12, CGVectorMake(0, 0), animations, done);
+    [sg_queueAnimator startAnimation];
 }
 
 static void placeTitleRow(SGRLyricsLayout l) {
@@ -961,6 +971,7 @@ static void fadeLayerChange(CALayer *layer) {
     fade.type = kCATransitionFade;
     fade.duration = 0.26;
     fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    SGApply120Hz(fade, sg_host.window);
     [layer addAnimation:fade forKey:@"qiwi.trackFade"];
 }
 

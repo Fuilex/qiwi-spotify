@@ -18,6 +18,7 @@
 // inside the unit's view never reaches.
 #import <UIKit/UIGestureRecognizerSubclass.h>
 #import "Core/SGCore.h"
+#import "Core/SGMotionRate.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Shared/Haptics/Haptics.h"
 #import "Shared/Lyrics/Lyrics.h"
@@ -54,17 +55,25 @@ static void pressGlyph(SGRGlyphView *glyph, BOOL down) {
     SGRAnimatePlaybackPress(glyph, down);
 }
 
+static char kPressAnimatorKey;
+
 void SGRAnimatePlaybackPress(UIView *glyph, BOOL down) {
     if (!glyph) return;
+    UIViewPropertyAnimator *old = objc_getAssociatedObject(glyph, &kPressAnimatorKey);
+    if (old.isRunning) [old stopAnimation:YES];
     if (SGRReduceMotion() || !glyph.window) {
         glyph.transform = CGAffineTransformIdentity;
+        objc_setAssociatedObject(glyph, &kPressAnimatorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
     CGAffineTransform target = down ? CGAffineTransformMakeScale(0.86, 0.86) : CGAffineTransformIdentity;
-    [UIView animateWithDuration:down ? 0.10 : 0.38 delay:0
-         usingSpringWithDamping:down ? 0.96 : 0.68 initialSpringVelocity:0
-                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                     animations:^{ glyph.transform = target; } completion:nil];
+    UIViewPropertyAnimator *anim = SGSpringAnimator(down ? 0.14 : 0.40,
+                                                    down ? 0.04 : 0.24,
+                                                    CGVectorMake(0, 0),
+                                                    ^{ glyph.transform = target; },
+                                                    nil);
+    objc_setAssociatedObject(glyph, &kPressAnimatorKey, anim, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [anim startAnimation];
 }
 
 void SGRPlayerVanish(UIView *view) {

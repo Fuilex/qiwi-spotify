@@ -499,10 +499,15 @@ static void activateDockSource(UIView *source) {
 }
 - (void)tapped {
     if (!UIAccessibilityIsReduceMotionEnabled()) {
-        _glyph.transform = CGAffineTransformMakeScale(0.82, 0.82);
-        [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.52 initialSpringVelocity:0.6
-                            options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                         animations:^{ self->_glyph.transform = CGAffineTransformIdentity; } completion:nil];
+        static char kBounceAnimKey;
+        UIViewPropertyAnimator *old = objc_getAssociatedObject(_glyph, &kBounceAnimKey);
+        if (old.isRunning) [old stopAnimation:YES];
+        _glyph.transform = CGAffineTransformMakeScale(0.84, 0.84);
+        UIViewPropertyAnimator *anim = SGSpringAnimator(0.42, 0.30, CGVectorMake(0, 0), ^{
+            self->_glyph.transform = CGAffineTransformIdentity;
+        }, nil);
+        objc_setAssociatedObject(_glyph, &kBounceAnimKey, anim, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [anim startAnimation];
     }
     activateDockSource(self.source);
 }
@@ -1223,12 +1228,15 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         }
     });
     if (!targetIcon) return;
-    targetIcon.transform = CGAffineTransformMakeScale(0.80, 0.80);
-    [UIView animateWithDuration:0.46 delay:0 usingSpringWithDamping:0.48 initialSpringVelocity:0.85
-                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                     animations:^{
+    static char kTabBounceAnimKey;
+    UIViewPropertyAnimator *old = objc_getAssociatedObject(targetIcon, &kTabBounceAnimKey);
+    if (old.isRunning) [old stopAnimation:YES];
+    targetIcon.transform = CGAffineTransformMakeScale(0.82, 0.82);
+    UIViewPropertyAnimator *anim = SGSpringAnimator(0.46, 0.32, CGVectorMake(0, 0), ^{
         targetIcon.transform = CGAffineTransformIdentity;
-    } completion:nil];
+    }, nil);
+    objc_setAssociatedObject(targetIcon, &kTabBounceAnimKey, anim, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [anim startAnimation];
 }
 
 - (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {

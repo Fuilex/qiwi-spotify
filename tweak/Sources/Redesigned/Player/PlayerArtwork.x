@@ -12,6 +12,7 @@
 // stays at. Holding it at full size through the transition made it land large and spring down after, or
 // grow before a close.
 #import "Core/SGCore.h"
+#import "Core/SGMotionRate.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Redesigned/Lyrics/SGRKaraokeView.h"
 #import "Shared/Haptics/Haptics.h"
@@ -232,6 +233,8 @@ void SGRPlayerSetCoverHidden(BOOL hidden) {
 
 #pragma mark - the paused shrink
 
+static UIViewPropertyAnimator *sg_coverScaleAnimator;
+
 static void scaleEveryCover(BOOL animated) {
     CGFloat scale = currentScale();
     NSArray<UIView *> *tilts = sg_tilts.allObjects;
@@ -241,16 +244,19 @@ static void scaleEveryCover(BOOL animated) {
             syncHoldForTilt(tilt);
         }
     };
+    if (sg_coverScaleAnimator.isRunning) {
+        [sg_coverScaleAnimator stopAnimation:YES];
+        sg_coverScaleAnimator = nil;
+    }
     if (animated && SGRMusicStyle() && !SGRReduceMotion()) {
-        // Signature Apple Music cover spring: lively pop when playback resumes, cushioned shrink on pause.
+        // Interruptible Apple Music hero artwork spring (duration 0.52, bounce 0.20 on resume).
         BOOL growing = (scale >= 0.99);
-        [UIView animateWithDuration:growing ? 0.52 : 0.44
-                              delay:0
-             usingSpringWithDamping:growing ? 0.72 : 0.82
-              initialSpringVelocity:0
-                            options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                         animations:apply
-                         completion:nil];
+        sg_coverScaleAnimator = SGSpringAnimator(growing ? 0.52 : 0.44,
+                                                 growing ? 0.20 : 0.12,
+                                                 CGVectorMake(0, 0),
+                                                 apply,
+                                                 nil);
+        [sg_coverScaleAnimator startAnimation];
     } else if (animated) {
         SGRAnimate(SGRReduceMotion() ? SGRMotionRespond : SGRMotionLayout, apply, nil);
     } else {
