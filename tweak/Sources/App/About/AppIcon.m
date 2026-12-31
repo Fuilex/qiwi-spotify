@@ -29,11 +29,11 @@ UIImage *SGCustomAppIconImage(void) {
 }
 
 static NSArray<NSString *> *iconFiles(void) {
-    return @[@"Spotify", @"Glass", @"Green", @"White", @"Pink", @"Blue", @"Purple", @"Orange", @"Lime", @"MusicRed", @"MusicWhite", @"MusicBlack"];
+    return @[@"Qiwi", @"Spotify", @"Glass", @"Green", @"White", @"Pink", @"Blue", @"Purple", @"Orange", @"Lime", @"MusicRed", @"MusicWhite", @"MusicBlack"];
 }
 
 static NSArray<NSString *> *iconTitles(void) {
-    return @[@"Spotify", @"Liquid Glass", @"Green", @"White", @"Pink", @"Blue", @"Purple", @"Orange", @"Lime", @"Music · Red", @"Music · White", @"Music · Black"];
+    return @[@"Qiwi", @"Spotify", @"Liquid Glass", @"Green", @"White", @"Pink", @"Blue", @"Purple", @"Orange", @"Lime", @"Music · Red", @"Music · White", @"Music · Black"];
 }
 
 static NSString *alternateName(NSString *file) {
@@ -558,7 +558,8 @@ static void installWebClipProfile(UIImage *icon, NSString *label, void (^onError
     NSString *file = _files[(NSUInteger)path.row];
     SGFillCell(cell, titleOf(file), nil, nil, nil);
     UIListContentConfiguration *content = [(UIListContentConfiguration *)cell.contentConfiguration copy];
-    content.image = preview(file);
+    UIImage *img = preview(file);
+    content.image = [file isEqualToString:@"Qiwi"] && img ? roundedPreview(img, 44) : img;
     content.imageProperties.maximumSize = CGSizeMake(44, 44);
     content.imageProperties.reservedLayoutSize = CGSizeMake(44, 44);
     content.imageToTextPadding = 14;

@@ -22,6 +22,7 @@
 #import "Shared/Downloads/Downloads.h"
 #import "Shared/ListeningStats/ListeningStats.h"
 #import "App/About/About.h"
+#import "App/QiwiLogoData.h"
 #import "Redesigned/Kit/SGMusicLook.h"
 #import "Pages.h"
 #import "SGDrawerMotion.h"
@@ -71,11 +72,7 @@ static void startWhiteSheen(CAGradientLayer *gradient) {
 
 @implementation SGTaurusSettingsPage {
     UIView *_masthead;
-    UIVisualEffectView *_card;
-    CAGradientLayer *_orbA;
-    CAGradientLayer *_orbB;
-    CAGradientLayer *_cardRim;
-    UIView *_emblemShadow;
+    UIView *_card;
     UIVisualEffectView *_emblem;
     UIImageView *_emblemIcon;
     UIView *_titleWrap;
@@ -94,80 +91,47 @@ static void startWhiteSheen(CAGradientLayer *gradient) {
     return [super initWithTitle:@"Qiwi" intro:nil sections:sections footer:nil];
 }
 
-static CAGradientLayer *makeAmbientOrb(UIColor *color) {
-    CAGradientLayer *orb = [CAGradientLayer layer];
-    orb.type = kCAGradientLayerRadial;
-    orb.colors = @[
-        (id)[color colorWithAlphaComponent:0.42].CGColor,
-        (id)[color colorWithAlphaComponent:0.14].CGColor,
-        (id)[color colorWithAlphaComponent:0.0].CGColor,
-    ];
-    orb.locations = @[@0.0, @0.48, @1.0];
-    orb.startPoint = CGPointMake(0.5, 0.5);
-    orb.endPoint = CGPointMake(1.0, 1.0);
-    return orb;
+static UIImage *qiwiEmblemImage(void) {
+    static UIImage *img;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSData *data = [NSData dataWithBytesNoCopy:(void *)kQiwiEmblemPNG length:kQiwiEmblemPNGLen freeWhenDone:NO];
+        img = [UIImage imageWithData:data scale:3.0];
+    });
+    return img;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    _masthead = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.tableView.bounds.size.width, 198)];
+    _masthead = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.tableView.bounds.size.width, 194)];
     _masthead.backgroundColor = SGPageBackground();
     _masthead.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
 
-    // Designer motion hero card (pure typography, floating emblem, breathing ambient aura)
-    _card = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
-    _card.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    SGShapeGlass(_card, 28, NO);
-    _card.contentView.clipsToBounds = YES;
-    _card.contentView.layer.cornerRadius = 28;
-    _card.contentView.layer.cornerCurve = kCACornerCurveContinuous;
+    // Clean flat dark card matching settings menu buttons (no gradients, no glass card bg)
+    _card = [UIView new];
+    _card.backgroundColor = SGCardBackground();
+    _card.layer.cornerRadius = 24;
+    _card.layer.cornerCurve = kCACornerCurveContinuous;
     _card.layer.borderWidth = 0.5;
-    _card.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.16].CGColor;
+    _card.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.08].CGColor;
+    _card.clipsToBounds = YES;
     [_masthead addSubview:_card];
 
-    BOOL musicBlue = SGFlag(SGMusicThemeKey, NO);
-    UIColor *primaryAura = musicBlue
-        ? [UIColor colorWithRed:0.06 green:0.52 blue:1.0 alpha:1.0]
-        : [UIColor colorWithRed:0.20 green:0.78 blue:0.42 alpha:1.0];
-    UIColor *secondaryAura = musicBlue
-        ? [UIColor colorWithRed:0.38 green:0.36 blue:1.0 alpha:1.0]
-        : [UIColor colorWithRed:0.12 green:0.65 blue:0.95 alpha:1.0];
-
-    _orbA = makeAmbientOrb(primaryAura);
-    _orbB = makeAmbientOrb(secondaryAura);
-    [_card.contentView.layer addSublayer:_orbA];
-    [_card.contentView.layer addSublayer:_orbB];
-
-    // Subtle specular top light wash
-    _cardRim = [CAGradientLayer layer];
-    _cardRim.colors = @[
-        (id)[UIColor colorWithWhite:1 alpha:0.12].CGColor,
-        (id)[UIColor colorWithWhite:1 alpha:0.0].CGColor,
-    ];
-    _cardRim.startPoint = CGPointMake(0.5, 0.0);
-    _cardRim.endPoint = CGPointMake(0.5, 0.65);
-    [_card.contentView.layer addSublayer:_cardRim];
-
-    // Floating emblem squircle with soft glow shadow
-    _emblemShadow = [UIView new];
-    _emblemShadow.backgroundColor = UIColor.clearColor;
-    _emblemShadow.layer.shadowColor = primaryAura.CGColor;
-    _emblemShadow.layer.shadowOpacity = 0.42;
-    _emblemShadow.layer.shadowRadius = 18;
-    _emblemShadow.layer.shadowOffset = CGSizeMake(0, 6);
-    [_card.contentView addSubview:_emblemShadow];
-
+    // Liquid Glass squircle emblem holding the smooth Qiwi logo
     _emblem = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
     _emblem.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    SGShapeGlass(_emblem, 18, NO);
+    SGShapeGlass(_emblem, 20, NO);
     _emblem.contentView.clipsToBounds = YES;
-    _emblem.contentView.layer.cornerRadius = 18;
+    _emblem.contentView.layer.cornerRadius = 20;
     _emblem.contentView.layer.cornerCurve = kCACornerCurveContinuous;
     _emblem.layer.borderWidth = 0.5;
-    _emblem.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.24].CGColor;
+    _emblem.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.20].CGColor;
     _emblemIcon = [UIImageView new];
+    _emblemIcon.clipsToBounds = YES;
+    _emblemIcon.layer.cornerRadius = 20;
+    _emblemIcon.layer.cornerCurve = kCACornerCurveContinuous;
     [_emblem.contentView addSubview:_emblemIcon];
-    [_emblemShadow addSubview:_emblem];
+    [_card addSubview:_emblem];
     [self refreshEmblemIcon];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshEmblemIcon)
                                                name:SGCustomAppIconDidChangeNotification object:nil];
@@ -175,7 +139,7 @@ static CAGradientLayer *makeAmbientOrb(UIColor *color) {
     // Centered metallic-sheen wordmark
     _mastheadTitle = [UILabel new];
     _mastheadTitle.text = @"Qiwi";
-    _mastheadTitle.font = [UIFont systemFontOfSize:30 weight:UIFontWeightBold];
+    _mastheadTitle.font = [UIFont systemFontOfSize:29 weight:UIFontWeightBold];
     _mastheadTitle.textColor = UIColor.whiteColor;
     [_mastheadTitle sizeToFit];
     _titleWrap = [[UIView alloc] initWithFrame:(CGRect){CGPointZero, _mastheadTitle.bounds.size}];
@@ -183,22 +147,22 @@ static CAGradientLayer *makeAmbientOrb(UIColor *color) {
     _titleSheen.frame = _titleWrap.bounds;
     [_titleWrap.layer addSublayer:_titleSheen];
     _titleWrap.maskView = _mastheadTitle;
-    [_card.contentView addSubview:_titleWrap];
+    [_card addSubview:_titleWrap];
 
-    // Minimal frosted version capsule
+    // Minimal version capsule
     _versionPill = [UIView new];
-    _versionPill.backgroundColor = [UIColor colorWithWhite:1 alpha:0.11];
+    _versionPill.backgroundColor = [UIColor colorWithWhite:1 alpha:0.09];
     _versionPill.layer.cornerRadius = 10.5;
     _versionPill.layer.cornerCurve = kCACornerCurveContinuous;
     _versionPill.layer.borderWidth = 0.5;
-    _versionPill.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.18].CGColor;
+    _versionPill.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.14].CGColor;
     _versionLabel = [UILabel new];
     _versionLabel.text = [NSString stringWithFormat:@"v%s", SG_VERSION];
     _versionLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightSemibold];
-    _versionLabel.textColor = [UIColor colorWithWhite:1 alpha:0.86];
+    _versionLabel.textColor = [UIColor colorWithWhite:1 alpha:0.78];
     _versionLabel.textAlignment = NSTextAlignmentCenter;
     [_versionPill addSubview:_versionLabel];
-    [_card.contentView addSubview:_versionPill];
+    [_card addSubview:_versionPill];
 
     self.tableView.tableHeaderView = _masthead;
 
@@ -227,48 +191,24 @@ static CAGradientLayer *makeAmbientOrb(UIColor *color) {
         _emblemIcon.contentMode = UIViewContentModeScaleAspectFill;
         _emblemIcon.tintColor = nil;
     } else {
-        _emblemIcon.image = [UIImage systemImageNamed:@"waveform"
-            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:25 weight:UIImageSymbolWeightSemibold]];
-        _emblemIcon.tintColor = UIColor.whiteColor;
-        _emblemIcon.contentMode = UIViewContentModeCenter;
+        _emblemIcon.image = qiwiEmblemImage();
+        _emblemIcon.contentMode = UIViewContentModeScaleAspectFit;
+        _emblemIcon.tintColor = nil;
     }
 }
 
 - (void)startHeroMotion {
     if (UIAccessibilityIsReduceMotionEnabled()) return;
-    [_orbA removeAnimationForKey:@"driftA"];
-    [_orbB removeAnimationForKey:@"driftB"];
-    [_emblemShadow.layer removeAnimationForKey:@"floatEmblem"];
-
-    CABasicAnimation *driftA = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
-    driftA.fromValue = @(-26);
-    driftA.toValue = @(34);
-    driftA.duration = 6.2;
-    driftA.autoreverses = YES;
-    driftA.repeatCount = HUGE_VALF;
-    driftA.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    driftA.removedOnCompletion = NO;
-    [_orbA addAnimation:driftA forKey:@"driftA"];
-
-    CABasicAnimation *driftB = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
-    driftB.fromValue = @(24);
-    driftB.toValue = @(-32);
-    driftB.duration = 7.4;
-    driftB.autoreverses = YES;
-    driftB.repeatCount = HUGE_VALF;
-    driftB.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    driftB.removedOnCompletion = NO;
-    [_orbB addAnimation:driftB forKey:@"driftB"];
-
+    [_emblem.layer removeAnimationForKey:@"floatEmblem"];
     CABasicAnimation *flt = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
-    flt.fromValue = @(-2.2);
-    flt.toValue = @(2.2);
+    flt.fromValue = @(-1.8);
+    flt.toValue = @(1.8);
     flt.duration = 2.8;
     flt.autoreverses = YES;
     flt.repeatCount = HUGE_VALF;
     flt.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
     flt.removedOnCompletion = NO;
-    [_emblemShadow.layer addAnimation:flt forKey:@"floatEmblem"];
+    [_emblem.layer addAnimation:flt forKey:@"floatEmblem"];
 }
 
 - (void)dealloc {
@@ -284,9 +224,9 @@ static CAGradientLayer *makeAmbientOrb(UIColor *color) {
     if (!_entered && !UIAccessibilityIsReduceMotionEnabled()) {
         _entered = YES;
         _card.alpha = 0;
-        _card.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(0.94, 0.94),
-                                                  CGAffineTransformMakeTranslation(0, 12));
-        [UIView animateWithDuration:0.52 delay:0.02 usingSpringWithDamping:0.80 initialSpringVelocity:0
+        _card.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(0.95, 0.95),
+                                                  CGAffineTransformMakeTranslation(0, 10));
+        [UIView animateWithDuration:0.48 delay:0.02 usingSpringWithDamping:0.82 initialSpringVelocity:0
                             options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                          animations:^{
             self->_card.alpha = 1;
@@ -299,35 +239,30 @@ static CAGradientLayer *makeAmbientOrb(UIColor *color) {
     [super viewDidDisappear:animated];
     [_titleSheen removeAnimationForKey:@"qiwiSheen"];
     [_compactSheen removeAnimationForKey:@"qiwiSheen"];
-    [_orbA removeAnimationForKey:@"driftA"];
-    [_orbB removeAnimationForKey:@"driftB"];
-    [_emblemShadow.layer removeAnimationForKey:@"floatEmblem"];
+    [_emblem.layer removeAnimationForKey:@"floatEmblem"];
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGFloat width = self.tableView.bounds.size.width;
     if (width > 0) {
-        CGFloat headerHeight = 198;
+        CGFloat headerHeight = 194;
         BOOL sizeChanged = _masthead.bounds.size.width != width || _masthead.bounds.size.height != headerHeight;
         _masthead.frame = CGRectMake(0, 0, width, headerHeight);
         if (sizeChanged || self.tableView.tableHeaderView != _masthead) self.tableView.tableHeaderView = _masthead;
         _masthead.backgroundColor = SGPageBackground();
+        _card.backgroundColor = SGCardBackground();
 
         CGRect cardFrame = CGRectMake(16, 10, MAX(0, width - 32), headerHeight - 20);
         if (CGAffineTransformIsIdentity(_card.transform)) _card.frame = cardFrame;
-        CGFloat cw = cardFrame.size.width, ch = cardFrame.size.height;
-        _cardRim.frame = CGRectMake(0, 0, cw, ch);
-        _orbA.frame = CGRectMake(cw * 0.08 - 110, -85, 260, 240);
-        _orbB.frame = CGRectMake(cw * 0.62 - 90, ch - 140, 240, 220);
+        CGFloat cw = cardFrame.size.width;
 
-        CGFloat emblemSide = 62;
-        _emblemShadow.frame = CGRectMake(round((cw - emblemSide) * 0.5), 22, emblemSide, emblemSide);
-        _emblem.frame = _emblemShadow.bounds;
+        CGFloat emblemSide = 68;
+        _emblem.frame = CGRectMake(round((cw - emblemSide) * 0.5), 18, emblemSide, emblemSide);
         _emblemIcon.frame = _emblem.contentView.bounds;
 
         CGSize titleSize = _mastheadTitle.bounds.size;
-        _titleWrap.frame = CGRectMake(round((cw - titleSize.width) * 0.5), CGRectGetMaxY(_emblemShadow.frame) + 12,
+        _titleWrap.frame = CGRectMake(round((cw - titleSize.width) * 0.5), CGRectGetMaxY(_emblem.frame) + 10,
                                       titleSize.width, titleSize.height);
         _mastheadTitle.frame = _titleWrap.bounds;
         _titleSheen.frame = _titleWrap.bounds;

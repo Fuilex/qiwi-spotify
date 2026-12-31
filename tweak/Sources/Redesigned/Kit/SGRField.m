@@ -155,6 +155,15 @@ static const CGFloat kLyricsBlur = 0.3;
     return _color;
 }
 
+- (NSString *)artworkIdentity {
+    return _identity;
+}
+
+- (void)setImmediateColor:(UIColor *)color {
+    if (!color) return;
+    [self applyColor:color animated:NO];
+}
+
 - (CGFloat)backdropHeightNow {
     return _backdropHeight > 0 ? _backdropHeight : windowHeight(self);
 }

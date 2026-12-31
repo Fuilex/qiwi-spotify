@@ -1109,7 +1109,7 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
 
         CGRect leftInHost;
         // Let the flying icons carry subtle physical spring overshoot as they land in their target slots.
-        CGFloat iconT = MAX(-0.045, MIN(1.045, t));
+        CGFloat iconT = MAX(-0.022, MIN(1.022, t));
         CGPoint search = dockPoint(barCenter1, dockCenter1, iconT);
         if (unified) {
             CGFloat inset = (CGRectGetMinX(circle0) - CGRectGetMinX(shape0)) * bounded;
@@ -1137,16 +1137,16 @@ static void applyMinimized(UIView *stockBar, BOOL animated) {
         CGFloat landOvershoot = (t < 0.0 ? -t : (t > 1.0 ? (t - 1.0) : 0.0));
         if (hasRight) {
             travel[1].center = search;
-            CGFloat sx = 1.0 + 0.075 * pressure + landOvershoot * 1.45;
-            CGFloat sy = 1.0 + 0.045 * pressure + landOvershoot * 0.85;
+            CGFloat sx = 1.0 + 0.050 * pressure + landOvershoot * 0.70;
+            CGFloat sy = 1.0 + 0.030 * pressure + landOvershoot * 0.45;
             travel[1].transform = CGAffineTransformMakeScale(sx, sy);
         }
         CGFloat follow = SGRDockFocus(pose);
         CGPoint active = dockPoint(barCenter0, dockCenter0, iconT);
         active.x = MIN(active.x, CGRectGetMaxX(leftInHost) - MIN(18, leftInHost.size.width * 0.5));
         travel[0].center = active;
-        CGFloat asx = 1.0 + 0.085 * pressure + landOvershoot * 1.55;
-        CGFloat asy = 1.0 + 0.055 * pressure + landOvershoot * 0.90;
+        CGFloat asx = 1.0 + 0.055 * pressure + landOvershoot * 0.75;
+        CGFloat asy = 1.0 + 0.035 * pressure + landOvershoot * 0.45;
         travel[0].transform = CGAffineTransformMakeScale(asx, asy);
         CGRect selection = dockRect(selRect, activeCircleInHost, rightActive ? bounded : follow);
         place(selPill, selection);

@@ -712,18 +712,18 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     BOOL fullCover = SGRPlayerUsesFullCover();
     _coverRestRect = fullCover ? resolveCoverRestRect(overlay, container, &_coverExact) : CGRectNull;
 
-    // Resolve album color & seed provisional color on cold first open so frame 0 is never black.
-    // The full-size cache can still be empty at first presentation. The
-    // mini player already has the current cover and validates the track URI.
+    // Resolve album color & immediately sync field if track changed while player was closed
+    // (e.g. skipped via mini-player) so frame 0 never shows the previous track's background color!
+    NSString *trackURI = SGURIString(SGPlayerState().track.URI);
     UIImage *artwork = SGRNowPlayingTransitionArtwork();
     SGRArtworkField *field = SGRPlayerField();
     UIColor *fieldColor = field.fieldColor;
     BOOL isNeutral = (!fieldColor || CGColorEqualToColor(fieldColor.CGColor, SGRNeutralField().CGColor));
-    // Avoid decoding the album image on the main thread if the field
-    // has already supplied its color.
-    UIColor *fillColor = isNeutral ? dominantColorFromArtwork(artwork) : fieldColor;
-    if (field && isNeutral && artwork) {
-        [field setProvisionalColor:fillColor];
+    BOOL staleField = (trackURI.length > 0 && (!field.artworkIdentity.length || ![field.artworkIdentity isEqualToString:trackURI]));
+    UIColor *fillColor = (isNeutral || staleField) ? dominantColorFromArtwork(artwork) : fieldColor;
+    if (field && artwork && (isNeutral || staleField)) {
+        [field setImmediateColor:fillColor];
+        if (trackURI.length) [field setArtwork:artwork identity:trackURI animated:NO];
     }
 
     UIView *bgCandidate = field.superview ?: field;
