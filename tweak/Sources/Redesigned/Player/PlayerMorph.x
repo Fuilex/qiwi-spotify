@@ -87,37 +87,37 @@ typedef struct {
 
 static const SGRMorphConfig kMorphConfig = {
     // Calibrated directly against iOS 26 Apple Music side-by-side recordings:
-    // - Open: smooth, substantial expansion (0.44 / 0.87) with slightly livelier artwork (0.46 / 0.83)
-    // - Close: cushioned Apple Music settle (0.43 / 0.78) with gentle ~9pt landing dip and full spring tail
+    // - Open: smooth, substantial expansion (0.44 / 0.86) with slightly livelier artwork (0.46 / 0.82)
+    // - Close: smooth, springy 120Hz Apple Music cushion bounce (0.44 / 0.76) with full unclamped arc
     .openResponse = 0.44,
-    .openDamping = 0.87,
-    .closeResponse = 0.43,
-    .closeDamping = 0.78,
-    .releaseCloseResponse = 0.39,
-    .releaseCloseDamping = 0.79,
+    .openDamping = 0.86,
+    .closeResponse = 0.44,
+    .closeDamping = 0.76,
+    .releaseCloseResponse = 0.40,
+    .releaseCloseDamping = 0.77,
     .artOpenResponse = 0.46,
-    .artOpenDamping = 0.83,
-    .artCloseResponse = 0.43,
-    .artCloseDamping = 0.78,
-    .artReleaseCloseResponse = 0.39,
-    .artReleaseCloseDamping = 0.79,
+    .artOpenDamping = 0.82,
+    .artCloseResponse = 0.44,
+    .artCloseDamping = 0.76,
+    .artReleaseCloseResponse = 0.40,
+    .artReleaseCloseDamping = 0.77,
 
-    .settlePosEps = 0.0010,
-    .settleVelEps = 0.010,
+    .settlePosEps = 0.0008,
+    .settleVelEps = 0.008,
     .emergencyTimeout = 1.45,
 
-    // Material continuity: keep Liquid Glass clearly translucent through the lower half of
-    // open/close (0.18 -> 0.74) so playlists shine through the shrinking glass card like Apple Music.
+    // Material continuity: fieldMinAlpha = 0.0 so at p = 0 the card is 100% pure Liquid Glass
+    // matching the live mini-player pixel-for-pixel (ZERO dark tint flash on close handoff!).
     .dimMaxAlpha = 0.44,
     .dimPullMinAlpha = 0.08,
-    .fieldMinAlpha = 0.14,
-    .fieldRiseStart = 0.18,
-    .fieldRiseEnd = 0.74,
-    .bgPlaneStart = 0.42,
-    .bgPlaneEnd = 0.82,
-    .rimMaxAlpha = 0.14,
-    .rimFadeStart = 0.28,
-    .rimFadeEnd = 0.76,
+    .fieldMinAlpha = 0.0,
+    .fieldRiseStart = 0.06,
+    .fieldRiseEnd = 0.68,
+    .bgPlaneStart = 0.40,
+    .bgPlaneEnd = 0.80,
+    .rimMaxAlpha = 0.12,
+    .rimFadeStart = 0.24,
+    .rimFadeEnd = 0.72,
 
     // Synchronized choreography: mini-player clears cleanly on open (0.0->0.20) and returns
     // early on close (0.42->0.0, overridden below); full controls rise smoothly in 0.18->0.68.
@@ -718,10 +718,14 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     CGRect full = container.bounds;
 
     // A closing overlay is already laid out when the gesture ends.
+    // On cold first open, run two layout passes + refreshFooter so FooterElementsUnit and
+    // SGRVolumeRow are mounted and positioned BEFORE frame 0 (never popping in after open!).
     if (opening && !interactive) {
         [UIView performWithoutAnimation:^{
+            [overlay setNeedsLayout];
             [overlay layoutIfNeeded];
             SGRPlayerRefreshFooterLayout();
+            [overlay layoutIfNeeded];
             if (SGRMusicStyle()) SGRPlayerAlignMusicCoverIn(overlay);
         }];
     }
@@ -1048,9 +1052,10 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     CGRect startCover = _barArtworkRect;
     CGFloat startRadius = _cardRadius;
     CGFloat travel = p;
-    CGFloat travelY = MAX(-0.014, MIN(1.018, pRaw));
+    // Unclamped smooth physical spring arc at the close bounce (never flat-topped!).
+    CGFloat travelY = MAX(-0.045, MIN(1.030, pRaw));
     CGFloat artTravel = a;
-    CGFloat artTravelY = MAX(-0.016, MIN(1.024, aRaw));
+    CGFloat artTravelY = MAX(-0.045, MIN(1.035, aRaw));
     if (_handoff.valid) {
         CGFloat anchor = clamp01(_handoff.progress);
         if (_opening && anchor < 1.0) {
