@@ -157,12 +157,12 @@ UIViewController *SGPlayerSettingsPage(void) {
         [pages addObject:SGWithSymbol(SGPageRow(@"Now playing", ^UIViewController *{ return SGRNowPlayingBarSettingsPage(); }), @"rectangle.bottomthird.inset.filled")];
     }
     [sections addObject:SGSection(nil, pages)];
-    // Playlists and artist pages: the alphabet index works with either look, the concerts card is the redesign's.
-    NSMutableArray<SGModRow *> *browsing = [NSMutableArray arrayWithObject:SGWithSymbol(SGAlphaIndexRow(), @"textformat.abc")];
+    // Artist pages: the concerts card is the redesign's (alphabet index strip removed by user request).
     if (!native) {
-        [browsing addObject:SGWithSymbol(SGSwitchRow(@"Upcoming concerts", @"Show an artist's tour dates under their name", SGKeyConcerts), @"ticket")];
+        [sections addObject:SGNotedSection(@"Browsing", @[
+            SGWithSymbol(SGSwitchRow(@"Upcoming concerts", @"Show an artist's tour dates under their name", SGKeyConcerts), @"ticket"),
+        ], @"Applies after you restart Spotify.")];
     }
-    [sections addObject:SGNotedSection(@"Browsing", browsing, @"Applies after you restart Spotify.")];
     [sections addObject:SGNotedSection(@"Lossless", @[
         SGOptionRow(@"Lossless files", @"Play matching FLAC or ALAC files instead of Spotify's stream", SGKeyLossless),
     ], @"Put matching files in Files › Spotify › Lossless. Applies after you restart Spotify.")];

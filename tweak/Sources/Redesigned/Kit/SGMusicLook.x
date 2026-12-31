@@ -156,7 +156,87 @@ static BOOL isSlowConnectionSnackbar(UIView *view) {
     return match;
 }
 
+static BOOL isSlowConnectionMessageBarItem(id item) {
+    if (!item) return NO;
+    // Block all connectivity/slow/offline message bars (and inspect title/description safely).
+    NSString *desc = [item description].lowercaseString ?: @"";
+    if ([desc containsString:@"slow"] || [desc containsString:@"offline"] ||
+        [desc containsString:@"connection"] || [desc containsString:@"network"] ||
+        [desc containsString:@"internet"] || [desc containsString:@"соединен"] ||
+        [desc containsString:@"интернет"] || [desc containsString:@"офлайн"] ||
+        [desc containsString:@"подключен"]) {
+        return YES;
+    }
+    SEL titleSel = NSSelectorFromString(@"title");
+    if ([item respondsToSelector:titleSel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+        id title = [item performSelector:titleSel];
+#pragma clang diagnostic pop
+        if ([title isKindOfClass:NSString.class]) {
+            NSString *t = ((NSString *)title).lowercaseString;
+            if ([t containsString:@"slow"] || [t containsString:@"offline"] ||
+                [t containsString:@"connection"] || [t containsString:@"network"] ||
+                [t containsString:@"internet"] || [t containsString:@"соединен"] ||
+                [t containsString:@"интернет"] || [t containsString:@"офлайн"] ||
+                [t containsString:@"подключен"]) {
+                return YES;
+            }
+        }
+    }
+    return YES; // Suppress Spotify's bottom LimitedExperienceIndicator message bar completely.
+}
+
+static void hideMessageBarView(UIView *v) {
+    if (!v) return;
+    if (!v.hidden) v.hidden = YES;
+    if (v.alpha != 0) v.alpha = 0;
+    v.userInteractionEnabled = NO;
+    for (NSLayoutConstraint *c in v.constraints) {
+        if (c.firstItem == v && c.firstAttribute == NSLayoutAttributeHeight && c.constant != 0) {
+            c.constant = 0;
+        }
+    }
+}
+
 %group SlowConnectionBanner
+%hook _TtC44LimitedExperienceIndicator_MessageBarRuntime15MessageBarModel
+- (void)presentMessageBarItem:(id)item animated:(BOOL)animated {
+    if (isSlowConnectionMessageBarItem(item)) return;
+    %orig;
+}
+%end
+
+%hook _TtC44LimitedExperienceIndicator_MessageBarRuntime24MessageBarViewController
+- (void)presentMessageBarItem:(id)item animated:(BOOL)animated {
+    if (isSlowConnectionMessageBarItem(item)) return;
+    %orig;
+}
+- (void)viewDidLoad {
+    %orig;
+    hideMessageBarView(((UIViewController *)self).view);
+}
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    hideMessageBarView(((UIViewController *)self).viewIfLoaded);
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    hideMessageBarView(((UIViewController *)self).viewIfLoaded);
+}
+%end
+
+%hook _TtC44LimitedExperienceIndicator_MessageBarRuntime29LimitedExperienceIndicatorBar
+- (void)didMoveToWindow {
+    %orig;
+    hideMessageBarView((UIView *)self);
+}
+- (void)layoutSubviews {
+    %orig;
+    hideMessageBarView((UIView *)self);
+}
+%end
+
 %hook SPTSnackbarViewPresenter
 - (void)showSnackbarView:(UIView *)view completion:(void (^)(BOOL))completion {
     if (isSlowConnectionSnackbar(view)) {
