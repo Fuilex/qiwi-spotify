@@ -1152,8 +1152,41 @@ static NSTimeInterval slNow(void) {
 
 @end
 
+static NSInteger sl_activeBackgroundTransfers = 0;
+static UIBackgroundTaskIdentifier sl_backgroundTask;
+static BOOL sl_hasBackgroundTask = NO;
+
+static void slBeginBackgroundTransfer(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        sl_activeBackgroundTransfers++;
+        if (sl_hasBackgroundTask) return;
+        UIApplication *app = UIApplication.sharedApplication;
+        sl_hasBackgroundTask = YES;
+        sl_backgroundTask = [app beginBackgroundTaskWithName:@"qiwi.lossless.download" expirationHandler:^{
+            if (sl_hasBackgroundTask) {
+                sl_hasBackgroundTask = NO;
+                [app endBackgroundTask:sl_backgroundTask];
+                sl_backgroundTask = UIBackgroundTaskInvalid;
+            }
+        }];
+        if (sl_backgroundTask == UIBackgroundTaskInvalid) sl_hasBackgroundTask = NO;
+    });
+}
+
+static void slEndBackgroundTransfer(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (sl_activeBackgroundTransfers > 0) sl_activeBackgroundTransfers--;
+        if (sl_activeBackgroundTransfers == 0 && sl_hasBackgroundTask) {
+            sl_hasBackgroundTask = NO;
+            [UIApplication.sharedApplication endBackgroundTask:sl_backgroundTask];
+            sl_backgroundTask = UIBackgroundTaskInvalid;
+        }
+    });
+}
+
 NSOperation *SLDownloadLossless(NSString *title, NSString *artist, double durationSeconds,
                                 SLDownloadProgress progress, void (^_Nullable completion)(NSURL *_Nullable, NSString *_Nullable)) {
+    slBeginBackgroundTransfer();
     SLFetchOperation *operation = [SLFetchOperation new];
     operation.title = title;
     operation.artist = artist;
@@ -1162,6 +1195,7 @@ NSOperation *SLDownloadLossless(NSString *title, NSString *artist, double durati
     // The result comes back on the main thread when the operation ends.
     __weak SLFetchOperation *weakOperation = operation;
     operation.completionBlock = ^{
+        slEndBackgroundTransfer();
         SLFetchOperation *finishedOperation = weakOperation;
         if (!finishedOperation) return;
         NSURL *result = finishedOperation.result;

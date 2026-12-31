@@ -162,9 +162,10 @@ static NSString *const source =
     CFTimeInterval now = CACurrentMediaTime();
     if (_moving && _last) _phase += MIN(.1,now-_last)*.23;
     _last = now;
-    float raw = _changed ? (float)MIN(1.0, (now - _changed) / 0.72) : 1.0f;
+    float raw = _changed ? (float)MIN(1.0, (now - _changed) / 0.88) : 1.0f;
     if (_changed && raw >= 1.0f) _changed = 0;
-    float f = raw * raw * (3.0f - 2.0f * raw);
+    // Quintic smootherstep for ultra-silky Apple Music color bloom across track switches.
+    float f = raw * raw * raw * (raw * (raw * 6.0f - 15.0f) + 10.0f);
     vector_float4 c[5];
     for (int i=0; i<5; i++) {
         _cur[i] = _from[i] + (_to[i] - _from[i]) * f;

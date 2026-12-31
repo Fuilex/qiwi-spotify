@@ -19,7 +19,8 @@
 @property(nonatomic,strong) NSOperation *operation;
 @property(nonatomic) CGPoint original;
 @property(nonatomic) NSInteger index, saved, skipped, failed, passes, bottom;
-@property(nonatomic) BOOL scanning;
+@property(nonatomic) BOOL scanning, inBackground;
+@property(nonatomic) UIBackgroundTaskIdentifier bgTask;
 @end
 
 static SGPlaylistBatch *active;
@@ -38,28 +39,46 @@ static NSString *labelIn(UIView *root) {
         [self.list setContentOffset:self.original animated:NO];
     self.scanning = NO;
 }
+- (void)endBgTask {
+    if (self.bgTask != UIBackgroundTaskInvalid) {
+        [UIApplication.sharedApplication endBackgroundTask:self.bgTask];
+        self.bgTask = UIBackgroundTaskInvalid;
+    }
+}
 - (void)cancel {
     [self restore];
+    [self endBgTask];
     [self.operation cancel];
     self.operation = nil;
     self.status = nil;
+    self.inBackground = NO;
     if (active == self) active = nil;
 }
 - (void)finish:(NSString *)message {
     if (active != self) return;
     [self restore];
-    UIViewController *owner = self.presenter;
-    [self.status dismissViewControllerAnimated:YES completion:^{
+    [self endBgTask];
+    UIViewController *owner = self.presenter ?: SGTopController();
+    void (^showSummary)(void) = ^{
+        if (!owner || !owner.view.window || owner.presentedViewController) return;
         UIAlertController *end = [UIAlertController alertControllerWithTitle:@"Lossless" message:message preferredStyle:UIAlertControllerStyleAlert];
         [end addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
         [end addAction:[UIAlertAction actionWithTitle:SGModText(@"Downloads") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a){ SLOpenDownloads(); }]];
         [owner presentViewController:end animated:YES completion:nil];
-    }];
+    };
+    if (self.status && self.status.presentingViewController) {
+        [self.status dismissViewControllerAnimated:YES completion:showSummary];
+    } else {
+        showSummary();
+    }
     [self cancel];
 }
 - (void)next {
     if (active != self) return;
-    if (!self.status.view.window) { [self cancel]; return; }
+    if (!self.inBackground && self.status && !self.status.view.window && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+        [self cancel];
+        return;
+    }
     while (self.index < (NSInteger)self.tracks.count) {
         NSDictionary *track = self.tracks[self.index++];
         NSString *title = track[@"title"];
@@ -103,7 +122,7 @@ static NSString *labelIn(UIView *root) {
 - (void)collect {
     if (active != self) return;
     UICollectionView *cv = self.list;
-    if (!cv.window || !self.status.view.window || !self.page.window || ![cv isDescendantOfView:self.page]) {
+    if (!cv.window || (!self.inBackground && self.status && !self.status.view.window) || !self.page.window || ![cv isDescendantOfView:self.page]) {
         [self cancel]; return;
     }
     [cv layoutIfNeeded];
@@ -172,8 +191,16 @@ static NSString *labelIn(UIView *root) {
         self.seen = [NSMutableSet set];
         self.original = self.list.contentOffset;
         self.scanning = YES;
+        self.inBackground = NO;
+        self.bgTask = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"qiwi.lossless.batch" expirationHandler:^{
+            [self endBgTask];
+        }];
         self.status = [UIAlertController alertControllerWithTitle:@"Lossless" message:SGModText(@"Reading playlist") preferredStyle:UIAlertControllerStyleAlert];
         __weak SGPlaylistBatch *weak = self;
+        [self.status addAction:[UIAlertAction actionWithTitle:SGModText(@"Background") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a1){
+            weak.inBackground = YES;
+            weak.status = nil;
+        }]];
         [self.status addAction:[UIAlertAction actionWithTitle:SGModText(@"Cancel") style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *a2){ [weak cancel]; }]];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400*NSEC_PER_MSEC),dispatch_get_main_queue(), ^{
             if (active != self || !owner.view.window || owner.presentedViewController) { [self cancel]; return; }

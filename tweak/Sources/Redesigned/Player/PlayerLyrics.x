@@ -953,6 +953,16 @@ static void styleLabelTree(UIView *root, UIFont *font, UIColor *color, BOOL vibr
 
 static char kExplicitBadgeKey;
 static NSString *sg_nativeExplicitTrackURI;
+static NSString *sg_lastInfoTrackURI;
+
+static void fadeLayerChange(CALayer *layer) {
+    if (!layer || SGRReduceMotion() || SGRPlayerIsTransitioning()) return;
+    CATransition *fade = [CATransition animation];
+    fade.type = kCATransitionFade;
+    fade.duration = 0.26;
+    fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [layer addAnimation:fade forKey:@"qiwi.trackFade"];
+}
 
 static void refreshPlayerInfoLabels(void) {
     UIView *host = sg_host;
@@ -961,6 +971,8 @@ static void refreshPlayerInfoLabels(void) {
     SPTPlayerTrack *track = SGPlayerState().track;
     if (!track) return;
     NSString *trackURI = SGURIString(track.URI);
+    BOOL trackSwitched = (trackURI.length && sg_lastInfoTrackURI.length && ![trackURI isEqualToString:sg_lastInfoTrackURI]);
+    if (trackURI.length) sg_lastInfoTrackURI = [trackURI copy];
     NSDictionary *metadata = [track.metadata isKindOfClass:NSDictionary.class] ? track.metadata : nil;
     NSString *albumURI = [metadata[@"album_uri"] isKindOfClass:NSString.class] ? metadata[@"album_uri"] : nil;
     NSDictionary *edit = SGTrackEditFor(trackURI, albumURI);
@@ -968,6 +980,10 @@ static void refreshPlayerInfoLabels(void) {
     NSString *customArtist = [edit[@"artist"] isKindOfClass:NSString.class] && ((NSString *)edit[@"artist"]).length ? edit[@"artist"] : nil;
     UIView *titleView = SGRFindByIdentifier(host, @"now-playing-title-label", &kTitleKey);
     UIView *artistView = SGRFindByIdentifier(host, @"now-playing-subtitle-label", &kArtistKey);
+    if (trackSwitched && host.window) {
+        fadeLayerChange(titleView.layer);
+        fadeLayerChange(artistView.layer);
+    }
     BOOL music = SGRMusicStyle() && !UIContentSizeCategoryIsAccessibilityCategory(host.traitCollection.preferredContentSizeCategory);
     UIFont *titleFont = music ? [UIFont systemFontOfSize:(queueView || sg_open) ? 17 : 20 weight:UIFontWeightSemibold] : nil;
     UIColor *titleColor = music ? [UIColor colorWithWhite:1 alpha:0.97] : nil;
