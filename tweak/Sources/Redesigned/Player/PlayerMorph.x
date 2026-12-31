@@ -86,24 +86,23 @@ typedef struct {
 } SGRMorphConfig;
 
 static const SGRMorphConfig kMorphConfig = {
-    // Multi-layered Apple Music iOS 26 Dual Springs:
-    // - Container Glass: tighter, heavier spring (~duration 0.46, smooth deceleration)
-    // - Hero Artwork:    livelier, deeper spring (~duration 0.50, bounce 0.20)
-    .openResponse = 0.46,
-    .openDamping = 0.90,
-    .closeResponse = 0.44,
+    // Responsive, tightly synchronized Apple Music Dual Springs:
+    // instant launch on tap/swipe, silky deceleration, zero sluggish tail.
+    .openResponse = 0.40,
+    .openDamping = 0.89,
+    .closeResponse = 0.37,
     .closeDamping = 0.88,
-    .releaseCloseResponse = 0.40,
+    .releaseCloseResponse = 0.34,
     .releaseCloseDamping = 0.86,
-    .artOpenResponse = 0.50,
-    .artOpenDamping = 0.80,
-    .artCloseResponse = 0.48,
-    .artCloseDamping = 0.80,
-    .artReleaseCloseResponse = 0.44,
-    .artReleaseCloseDamping = 0.80,
+    .artOpenResponse = 0.42,
+    .artOpenDamping = 0.84,
+    .artCloseResponse = 0.39,
+    .artCloseDamping = 0.84,
+    .artReleaseCloseResponse = 0.36,
+    .artReleaseCloseDamping = 0.84,
 
-    .settlePosEps = 0.0012,
-    .settleVelEps = 0.012,
+    .settlePosEps = 0.0020,
+    .settleVelEps = 0.020,
     .emergencyTimeout = 1.45,
 
     // Material continuity: real Liquid Glass card through the first half of expansion,
@@ -111,26 +110,26 @@ static const SGRMorphConfig kMorphConfig = {
     .dimMaxAlpha = 0.44,
     .dimPullMinAlpha = 0.08,
     .fieldMinAlpha = 0.14,
-    .fieldRiseStart = 0.10,
-    .fieldRiseEnd = 0.66,
-    .bgPlaneStart = 0.42,
-    .bgPlaneEnd = 0.82,
+    .fieldRiseStart = 0.08,
+    .fieldRiseEnd = 0.60,
+    .bgPlaneStart = 0.38,
+    .bgPlaneEnd = 0.78,
     .rimMaxAlpha = 0.14,
-    .rimFadeStart = 0.28,
-    .rimFadeEnd = 0.78,
+    .rimFadeStart = 0.24,
+    .rimFadeEnd = 0.72,
 
-    // Non-overlapping crossfades: outgoing mini-player clears in 0.0->0.22,
-    // incoming full-player controls reveal cleanly in 0.24->0.76 (zero muddy overlap).
+    // Synchronized choreography: mini-player clears in 0.0->0.16, lower controls rise
+    // smoothly in lockstep with the flying artwork across 0.16->0.62.
     .miniFadeStart = 0.0,
-    .miniFadeEnd = 0.22,
-    .headerRevealStart = 0.36,
-    .headerRevealEnd = 0.76,
-    .controlsRevealStart = 0.24,
-    .controlsRevealEnd = 0.76,
-    .controlsStaggerSpan = 0.048,
+    .miniFadeEnd = 0.16,
+    .headerRevealStart = 0.26,
+    .headerRevealEnd = 0.64,
+    .controlsRevealStart = 0.16,
+    .controlsRevealEnd = 0.62,
+    .controlsStaggerSpan = 0.040,
     .controlsMaxLiftY = 18.0,
-    .artworkShadowStart = 0.28,
-    .artworkShadowEnd = 0.88,
+    .artworkShadowStart = 0.24,
+    .artworkShadowEnd = 0.82,
     .screenRadiusFallback = 55.0,
 };
 
@@ -1094,7 +1093,7 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     _currentSheetRect = sheet;
     _currentSheetRadius = radius;
 
-    BOOL overlayInvisible = (p <= 0.22);
+    BOOL overlayInvisible = (p <= 0.14);
     CGRect sheetBounds = (CGRect){CGPointZero, sheet.size};
     CGPoint sheetCenter = CGPointMake(CGRectGetMidX(sheet), CGRectGetMidY(sheet));
     CGPoint sheetLocalCenter = CGPointMake(sheet.size.width * 0.5, sheet.size.height * 0.5);
