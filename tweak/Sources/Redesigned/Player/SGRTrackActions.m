@@ -1,37 +1,114 @@
 #import <objc/runtime.h>
 #import "Core/SGCore.h"
+#import "Redesigned/Kit/SGRKit.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "Settings/SGModLanguage.h"
 #import "Player.h"
 
-// Spotify owns the trailing add/save control, including its tap, long press,
-// accessibility and library state. Change only the drawing and position.
-static UIView *saveSlot(UIView *title, UIControl **control) {
+static __weak UIView *sg_banSlot;
+static __weak UIControl *sg_banControl;
+
+static BOOL looksLikeSaveRole(NSString *role) {
+    for (NSString *w in @[@"add", @"save", @"heart", @"like", @"library", @"добав", @"сохран", @"нрав", @"медиатек"]) {
+        if ([role containsString:w]) return YES;
+    }
+    return NO;
+}
+
+static BOOL looksLikeBanRole(NSString *role) {
+    for (NSString *w in @[@"ban", @"hide", @"dislike", @"negative", @"minus", @"скрыт", @"убрат", @"не показ"]) {
+        if ([role containsString:w]) return YES;
+    }
+    return NO;
+}
+
+static UIControl *controlInSlot(UIView *slot) {
+    if (!slot) return nil;
+    __block UIControl *button = [slot isKindOfClass:UIControl.class] ? (UIControl *)slot : nil;
+    if (!button) SGForEachView(slot, ^(UIView *v) {
+        if (!button && [v isKindOfClass:UIControl.class] && !v.hidden) button = (UIControl *)v;
+    });
+    return button;
+}
+
+static BOOL slotIsInteractive(UIView *slot, UIControl *button) {
+    if (button || slot.gestureRecognizers.count) return YES;
+    __block BOOL tappable = NO;
+    SGForEachView(slot, ^(UIView *v) {
+        if (v.gestureRecognizers.count || (v.accessibilityTraits & UIAccessibilityTraitButton)) tappable = YES;
+    });
+    return tappable;
+}
+
+// Spotify owns the trailing add/save control (and optional ban/hide × button on unsaved tracks).
+// Always pick the save control for ☆/★, and return any secondary × control so we can hide it
+// from the title row and expose its action inside the ⋯ menu.
+static UIView *saveSlot(UIView *title, UIControl **control, UIView **banSlotOut, UIControl **banControlOut) {
+    if (banSlotOut) *banSlotOut = nil;
+    if (banControlOut) *banControlOut = nil;
     UIStackView *row = (UIStackView *)title.superview;
     if (![row isKindOfClass:UIStackView.class]) return nil;
-    UIView *candidate = nil;
+    NSMutableArray<UIView *> *trailing = [NSMutableArray array];
     for (UIView *v in row.arrangedSubviews) {
         if (v == title || v.hidden || v.alpha < 0.01 || CGRectGetWidth(v.bounds) < 20 ||
             CGRectGetWidth(v.bounds) > 74 || v.center.x <= title.center.x) continue;
-        if (candidate) return nil;
-        candidate = v;
+        [trailing addObject:v];
     }
-    if (!candidate) return nil;
-    __block UIControl *button = [candidate isKindOfClass:UIControl.class] ? (UIControl *)candidate : nil;
-    if (!button) SGForEachView(candidate, ^(UIView *v) {
-        if (!button && [v isKindOfClass:UIControl.class] && !v.hidden) button = (UIControl *)v;
-    });
+    if (!trailing.count || trailing.count > 2) return nil;
+    [trailing sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        return [@(a.center.x) compare:@(b.center.x)];
+    }];
+
+    UIView *candidate = nil;
+    UIView *banSlot = nil;
+    if (trailing.count == 1) {
+        candidate = trailing[0];
+    } else {
+        // Two trailing controls (e.g. [×] and [+]): identify save vs ban by role, defaulting to rightmost = save.
+        UIView *left = trailing[0], *right = trailing[1];
+        UIControl *lc = controlInSlot(left), *rc = controlInSlot(right);
+        NSString *lRole = [NSString stringWithFormat:@"%@ %@ %@ %@",
+            lc.accessibilityIdentifier ?: @"", left.accessibilityIdentifier ?: @"",
+            lc.accessibilityLabel ?: @"", left.accessibilityLabel ?: @""].lowercaseString;
+        NSString *rRole = [NSString stringWithFormat:@"%@ %@ %@ %@",
+            rc.accessibilityIdentifier ?: @"", right.accessibilityIdentifier ?: @"",
+            rc.accessibilityLabel ?: @"", right.accessibilityLabel ?: @""].lowercaseString;
+        if ((looksLikeSaveRole(lRole) && !looksLikeSaveRole(rRole)) || looksLikeBanRole(rRole)) {
+            candidate = left;
+            banSlot = right;
+        } else {
+            candidate = right;
+            banSlot = left;
+        }
+    }
+
+    UIControl *button = controlInSlot(candidate);
     NSString *role = (button.accessibilityIdentifier ?: candidate.accessibilityIdentifier).lowercaseString;
     if ([role containsString:@"share"] || [role containsString:@"context"] || [role containsString:@"queue"]) return nil;
-    if (!button && !candidate.gestureRecognizers.count) {
-        __block BOOL tappable = NO;
-        SGForEachView(candidate, ^(UIView *v) {
-            if (v.gestureRecognizers.count || (v.accessibilityTraits & UIAccessibilityTraitButton)) tappable = YES;
-        });
-        if (!tappable) return nil;
-    }
+    if (!slotIsInteractive(candidate, button)) return nil;
+
     *control = button;
+    if (banSlot) {
+        UIControl *banBtn = controlInSlot(banSlot);
+        if (banSlotOut) *banSlotOut = banSlot;
+        if (banControlOut) *banControlOut = banBtn;
+    }
     return candidate;
+}
+
+BOOL SGRPlayerHasBanAction(void) {
+    UIView *slot = sg_banSlot;
+    return slot != nil && slot.window != nil && (sg_banControl != nil || slotIsInteractive(slot, nil));
+}
+
+void SGRPlayerTriggerBanAction(void) {
+    UIControl *btn = sg_banControl;
+    UIView *slot = sg_banSlot;
+    if (btn) {
+        if (!SGRFire(btn)) [btn accessibilityActivate];
+        return;
+    }
+    if (slot) SGRActivate(slot);
 }
 
 static BOOL isSaved(UIView *slot, UIControl *button) {
@@ -58,6 +135,8 @@ static BOOL isSaved(UIView *slot, UIControl *button) {
 @implementation SGRTrackActions {
     __weak UIView *_slot;
     __weak UIControl *_saveControl;
+    __weak UIView *_banSlot;
+    __weak UIControl *_banControl;
     UIView *_menu, *_viewport, *_lit;
     UIControl *_preview;
     UIImageView *_star, *_chevron;
@@ -135,8 +214,15 @@ static BOOL isSaved(UIView *slot, UIControl *button) {
     _nativeRow = nil;
     if (_slot.layer.mask == _empty) _slot.layer.mask = nil;
     if (_slot && CGAffineTransformEqualToTransform(_slot.transform, _placed)) _slot.transform = _original;
+    if (_banSlot) {
+        if (_banSlot.layer.mask == _empty) _banSlot.layer.mask = nil;
+        _banSlot.userInteractionEnabled = YES;
+        if (sg_banSlot == _banSlot) { sg_banSlot = nil; sg_banControl = nil; }
+    }
     _slot = nil;
     _saveControl = nil;
+    _banSlot = nil;
+    _banControl = nil;
     _star.hidden = YES;
 }
 
@@ -220,6 +306,7 @@ static BOOL isSaved(UIView *slot, UIControl *button) {
     if (_slot) {
         // The native save animation can rebuild its layers independently of layout.
         if (!_slot.layer.mask) _slot.layer.mask = _empty;
+        if (_banSlot && !_banSlot.layer.mask) _banSlot.layer.mask = _empty;
         if (_nativeRow && !_nativeRow.layer.mask) _nativeRow.layer.mask = _rowClip;
         BOOL saved = isSaved(_slot, _saveControl);
         if (!_star.image || saved != _saved) {
@@ -310,8 +397,10 @@ static BOOL isSaved(UIView *slot, UIControl *button) {
     CGFloat mid = MIN(height - 20, MAX(20, CGRectGetMidY(labels)));
     CGFloat limit = right;
     UIControl *control = nil;
-    UIView *slot = saveSlot(title, &control);
-    if (_slot != slot) [self restoreSlot];
+    UIView *banSlot = nil;
+    UIControl *banControl = nil;
+    UIView *slot = saveSlot(title, &control, &banSlot, &banControl);
+    if (_slot != slot || _banSlot != banSlot) [self restoreSlot];
     if (slot && (!slot.layer.mask || slot.layer.mask == _empty) && right - left >= 170) {
         if (!_slot) {
             _slot = slot;
@@ -319,6 +408,14 @@ static BOOL isSaved(UIView *slot, UIControl *button) {
             _star.image = nil;
         }
         _saveControl = control;
+        _banSlot = banSlot;
+        _banControl = banControl;
+        sg_banSlot = banSlot;
+        sg_banControl = banControl;
+        if (banSlot) {
+            if (banSlot.layer.mask != _empty) banSlot.layer.mask = _empty;
+            banSlot.userInteractionEnabled = NO;
+        }
         _menu.frame = CGRectMake(right - 44, mid - 22, 44, 44);
         SGRPlayerMenuAnchor(_menu);
         CGFloat x = right - (_menu.hidden ? 22 : 69);

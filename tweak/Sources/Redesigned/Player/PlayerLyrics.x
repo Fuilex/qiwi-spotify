@@ -372,19 +372,54 @@ void SGMusicToggleQueue(void) {
     UIView *host = sg_host;
     if (sg_moving) return;
     if (!queueView && (!musicPortrait(host) || !host.window)) { SGMusicOpenNativeQueue(); return; }
-    if (sg_open) setOpen(NO,NO);
+    if (sg_open) setOpen(NO, NO);
     UIView *old = queueView;
-    queueView = old ? nil : SGMusicMakeQueue();
+    BOOL opening = (old == nil);
+    queueView = opening ? SGMusicMakeQueue() : nil;
     BOOL animate = host.window && !UIAccessibilityIsReduceMotionEnabled();
-    if (queueView) queueView.alpha = 0;
-    [UIView animateWithDuration:animate ? .42 : 0 delay:0 usingSpringWithDamping:.82 initialSpringVelocity:0
-        options:UIViewAnimationOptionBeginFromCurrentState|UIViewAnimationOptionAllowUserInteraction animations:^{
-            replace();
-            SGRPlayerCoverList().alpha = old ? 1 : 0;
+    UIView *coverList = SGRPlayerCoverList();
+    CGFloat top = musicTop(host);
+    CGFloat baseline = host.bounds.size.height * 0.66;
+    if (queueView) {
+        queueView.frame = CGRectMake(0, top, host.bounds.size.width, baseline - top - 14);
+        [host addSubview:queueView];
+        [queueView layoutIfNeeded];
+        queueView.alpha = 0;
+        queueView.transform = animate ? CGAffineTransformMakeTranslation(0, 26) : CGAffineTransformIdentity;
+    }
+    if (!opening && animate && coverList) {
+        coverList.alpha = 0;
+        coverList.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(0.88, 0.88),
+                                                      CGAffineTransformMakeTranslation(0, -24));
+    }
+    [UIView animateWithDuration:animate ? 0.48 : 0
+                          delay:0
+         usingSpringWithDamping:0.86
+          initialSpringVelocity:0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        replace();
+        if (opening) {
+            if (coverList) {
+                coverList.alpha = 0;
+                coverList.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(0.88, 0.88),
+                                                              CGAffineTransformMakeTranslation(0, -24));
+            }
             queueView.alpha = 1;
+            queueView.transform = CGAffineTransformIdentity;
+        } else {
+            if (coverList) coverList.alpha = 1;
             old.alpha = 0;
-            SGMusicQueueIndicator(queueView != nil);
-        } completion:^(__unused BOOL finished){ [old removeFromSuperview]; }];
+            old.transform = CGAffineTransformMakeTranslation(0, 24);
+        }
+        SGMusicQueueIndicator(queueView != nil);
+    } completion:^(__unused BOOL finished) {
+        [old removeFromSuperview];
+        if (!opening && coverList && !queueView) {
+            coverList.alpha = 1;
+            alignMusicCoverIn(host, YES);
+        }
+    }];
 }
 
 static void placeTitleRow(SGRLyricsLayout l) {

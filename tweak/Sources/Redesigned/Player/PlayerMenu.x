@@ -710,6 +710,16 @@ NSArray<UIMenuElement *> *SGRPlayerNativeItems(void) {
     }
     SGRPlayerMenuItem *editor = editInfoItem(nil);
     if (editor) [items addObject:nativeItem(editor, nil)];
+    if (SGRPlayerHasBanAction()) {
+        UIAction *ban = [UIAction actionWithTitle:SGModText(@"Hide song")
+                                            image:[UIImage systemImageNamed:@"minus.circle"]
+                                       identifier:nil
+                                          handler:^(__unused UIAction *a) {
+            SGRPlayerTriggerBanAction();
+        }];
+        ban.attributes = UIMenuElementAttributesDestructive;
+        [items addObject:ban];
+    }
     return items;
 }
 

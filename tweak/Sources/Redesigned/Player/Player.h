@@ -62,6 +62,8 @@ void SGRPlayerMenuDetach(UIView *anchor);
 NSArray<UIMenuElement *> *SGRPlayerNativeItems(void);
 #define SGRKeyInlineLyrics @"qiwi.music.inlineLyricsOptIn"
 CGFloat SGRLayoutTrackActions(UIView *host, UIView *title, BOOL expanded);
+BOOL SGRPlayerHasBanAction(void);
+void SGRPlayerTriggerBanAction(void);
 void SGRPlayerHeaderRefreshGlass(BOOL resetEffect);
 void SGRPlayerHeaderCoverButton(UIView *button, BOOL covered);
 void SGRPlayerMixPillRefreshGlass(void);

@@ -98,7 +98,30 @@ static char kLaunchStoryboardKey;
 %end
 %end
 
+static UIColor *musicSwitchTint(UIColor *color) {
+    if (!color) return color;
+    CGFloat h = 0, s = 0, b = 0, a = 1;
+    if ([color getHue:&h saturation:&s brightness:&b alpha:&a] && b > 0.88 && s < 0.12) {
+        // Native iOS green (0x34C759): contrasts with white switch thumb and is untouched by SGRAccent.
+        return [UIColor colorWithRed:0.204 green:0.780 blue:0.349 alpha:1.0];
+    }
+    return color;
+}
+
 %group MusicTheme
+%hook UISwitch
+- (void)setOnTintColor:(UIColor *)color {
+    %orig(musicSwitchTint(color));
+}
+- (void)didMoveToWindow {
+    %orig;
+    UISwitch *sw = (UISwitch *)self;
+    if (!sw.window) return;
+    UIColor *fixed = musicSwitchTint(sw.onTintColor);
+    if (fixed && fixed != sw.onTintColor) sw.onTintColor = fixed;
+}
+%end
+
 %hook UILabel
 - (void)setFont:(UIFont *)font { %orig(systemFace(font)); }
 - (void)setAttributedText:(NSAttributedString *)text {

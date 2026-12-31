@@ -262,8 +262,18 @@ static void musicFooter(UIView *host, UIView *queue, UIView *glyph, CGFloat midd
         button.accessibilityLabel = SGModText(@"Queue");
         button.layer.cornerRadius = 19;
         [button setImage:[UIImage systemImageNamed:@"list.bullet" withConfiguration:
-            [UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
-        [button addAction:[UIAction actionWithHandler:^(__unused UIAction *a){ SGMusicToggleQueue(); }] forControlEvents:UIControlEventTouchUpInside];
+            [UIImageSymbolConfiguration configurationWithPointSize:18.5 weight:UIImageSymbolWeightMedium]] forState:UIControlStateNormal];
+        __weak UIButton *weakBtn = button;
+        [button addAction:[UIAction actionWithHandler:^(__unused UIAction *a){
+            SGRAnimatePlaybackPress(weakBtn, YES);
+        }] forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+        [button addAction:[UIAction actionWithHandler:^(__unused UIAction *a){
+            SGRAnimatePlaybackPress(weakBtn, NO);
+        }] forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchDragExit | UIControlEventTouchCancel];
+        [button addAction:[UIAction actionWithHandler:^(__unused UIAction *a){
+            SGRAnimatePlaybackPress(weakBtn, NO);
+            SGMusicToggleQueue();
+        }] forControlEvents:UIControlEventTouchUpInside];
         [host addSubview:button];
         route = [[SGMusicRoute alloc] initWithFrame:CGRectMake(0,0,66,44)];
         [host addSubview:route];

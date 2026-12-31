@@ -113,12 +113,18 @@ static void glassInside(UIViewController *unit, NSArray<NSString *> *identifiers
             handle.accessibilityLabel = close.accessibilityLabel;
             close.alpha = 0;
             handle.bounds = CGRectMake(0,0,96,44);
-            CGFloat middle = CGRectGetMidY(SGFrameIn(close,host));
-            if (host.window && host.window.bounds.size.height > 700) {
-                CGFloat y = [host convertPoint:CGPointMake(0,host.window.safeAreaInsets.top+10) fromView:host.window].y;
-                if (y >= 0 && y <= host.bounds.size.height && fabs(y-middle) < 28) middle = y;
+            static char handleYKey;
+            NSNumber *cachedY = objc_getAssociatedObject(handle, &handleYKey);
+            CGFloat middle = cachedY ? cachedY.doubleValue : CGRectGetMidY(SGFrameIn(close, host));
+            if (!SGRPlayerIsTransitioning()) {
+                middle = CGRectGetMidY(SGFrameIn(close, host));
+                if (host.window && host.window.bounds.size.height > 700) {
+                    CGFloat y = [host convertPoint:CGPointMake(0, host.window.safeAreaInsets.top + 10) fromView:host.window].y;
+                    if (y >= 0 && y <= host.bounds.size.height && fabs(y - middle) < 28) middle = y;
+                }
+                objc_setAssociatedObject(handle, &handleYKey, @(middle), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
-            handle.center = CGPointMake(CGRectGetMidX(host.bounds),middle);
+            handle.center = CGPointMake(CGRectGetMidX(host.bounds), middle);
             SGForEachView(host, ^(UIView *v) {
                 if ([v isKindOfClass:UILabel.class] && ![v isDescendantOfView:handle]) {
                     v.alpha = 0;

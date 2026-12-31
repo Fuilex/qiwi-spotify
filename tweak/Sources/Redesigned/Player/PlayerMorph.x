@@ -237,8 +237,12 @@ static CGFloat screenCornerRadius(void) {
 }
 
 // Fast 8x8 pixel average of album artwork so cold first open never flashes neutral/black.
+static __weak UIImage *sg_cachedDomArt;
+static UIColor *sg_cachedDomColor;
+
 static UIColor *dominantColorFromArtwork(UIImage *image) {
     if (!image || !image.CGImage) return [UIColor colorWithWhite:0.14 alpha:1.0];
+    if (image == sg_cachedDomArt && sg_cachedDomColor) return sg_cachedDomColor;
     enum { kSide = 8 };
     uint8_t px[kSide * kSide * 4] = {0};
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
@@ -256,14 +260,17 @@ static UIColor *dominantColorFromArtwork(UIImage *image) {
     }
     double n = kSide * kSide * 255.0;
     UIColor *avg = [UIColor colorWithRed:r / n green:g / n blue:b / n alpha:1.0];
+    UIColor *result = [UIColor colorWithRed:(r / n) * 0.62 green:(g / n) * 0.62 blue:(b / n) * 0.62 alpha:1.0];
     if (SGRMusicStyle()) {
         CGFloat h = 0, s = 0, br = 0, a = 1;
         if ([avg getHue:&h saturation:&s brightness:&br alpha:&a]) {
-            return [UIColor colorWithHue:h saturation:MIN(0.84, s * 0.98)
-                              brightness:0.165 + 0.26 * br alpha:1.0];
+            result = [UIColor colorWithHue:h saturation:MIN(0.84, s * 0.98)
+                                brightness:0.165 + 0.26 * br alpha:1.0];
         }
     }
-    return [UIColor colorWithRed:(r / n) * 0.62 green:(g / n) * 0.62 blue:(b / n) * 0.62 alpha:1.0];
+    sg_cachedDomArt = image;
+    sg_cachedDomColor = result;
+    return result;
 }
 
 static UIView *findHeaderViewIn(UIView *root) {
@@ -751,10 +758,17 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
         [container insertSubview:self->_sheet belowSubview:overlay];
 
         if (!SGRReduceTransparency()) {
-            UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+            // Reuse a single warm Liquid Glass view across opens/closes so frame 0 never stalls
+            // allocating a fresh Metal glass pipeline on every open.
+            static UIVisualEffectView *sg_pooledGlass;
+            UIVisualEffectView *blur = sg_pooledGlass;
+            if (!blur || blur.superview != nil) {
+                blur = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+                blur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+                blur.userInteractionEnabled = NO;
+                if (!sg_pooledGlass) sg_pooledGlass = blur;
+            }
             blur.frame = self->_sheet.bounds;
-            blur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-            blur.userInteractionEnabled = NO;
             blur.hidden = !opening;
             [self->_sheet addSubview:blur];
             self->_glassView = blur;
@@ -1248,10 +1262,12 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
         }
         if (self->_coverHidden) {
             if (!preserveCover && !SGRPlayerMorphActive()) {
+                if (self->_opening && SGRMusicStyle()) SGRPlayerAlignMusicCoverIn(overlay);
                 SGRPlayerSetCoverHidden(NO);
             }
             self->_coverHidden = NO;
         }
+        [self->_glassView removeFromSuperview];
         [self->_dimView removeFromSuperview];
         [self->_sheet removeFromSuperview];
         [self->_frontClip removeFromSuperview];
