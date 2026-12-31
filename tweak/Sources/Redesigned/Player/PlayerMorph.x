@@ -609,6 +609,18 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     UIView *bottomStack = SGRFindByIdentifier(overlay, @"npv.bottomStackView", &kBottomStackFindKey);
     if (!bottomStack) return;
 
+    // Animate bottomStack as ONE single composited group (1 GPU layer instead of 6 separate
+    // offscreen alpha+plusLighter passes per 8.33ms frame!) when lyrics aren't fading children.
+    if (!bottomStack.hidden && bottomStack.alpha > 0.01 && !SGRLyricsFadedView(bottomStack) && !SGRPlayerLyricsOpen()) {
+        SGRSavedViewProp *prop = [SGRSavedViewProp new];
+        prop.view = bottomStack;
+        prop.alpha = bottomStack.alpha;
+        prop.transform = bottomStack.transform;
+        prop.staggerOffset = 0.0;
+        _savedControls = @[prop];
+        return;
+    }
+
     NSMutableArray<SGRSavedViewProp *> *list = [NSMutableArray array];
     NSMutableArray<UIView *> *children = [NSMutableArray array];
     if ([bottomStack isKindOfClass:UIStackView.class]) {
@@ -1127,15 +1139,18 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     }
 
     // 3. Live overlay mathematically locked to _sheet (0.0px offset, native 1.0 scale).
-    //    Skip compositing & offscreen masking completely while p <= 0.13 (all overlay children alpha == 0)
-    //    and drop _maskLayer as soon as sheet fills the full screen!
+    //    Eliminate full-screen 12.6MB offscreen masking completely:
+    //    - p <= 0.16: overlay is fully transparent -> alpha = 0, mask = nil
+    //    - p >= 0.34 (sheet nearly full-width): screen bezel clips bottom/sides -> mask = nil (pure 120 FPS!)
+    //    - only narrow mid-window (0.16..0.34) uses vector _maskLayer.
+    BOOL overlayNearFull = sheetFull || (p >= 0.34 && sheet.size.width >= full.size.width - 12.0);
     if (overlayInvisible) {
         if (overlay.alpha != 0.0) overlay.alpha = 0.0;
         if (overlay.layer.mask == _maskLayer) overlay.layer.mask = nil;
     } else {
         if (overlay.alpha != _savedOverlayAlpha) overlay.alpha = _savedOverlayAlpha;
         overlay.layer.sublayerTransform = CATransform3DMakeTranslation(shiftX, shiftY, 0.0);
-        if (sheetFull) {
+        if (overlayNearFull) {
             if (overlay.layer.mask == _maskLayer) overlay.layer.mask = nil;
         } else {
             if (overlay.layer.mask != _maskLayer) overlay.layer.mask = _maskLayer;
@@ -1156,16 +1171,16 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
         _savedHeader.view.alpha = _savedHeader.alpha * headerAlpha;
     }
 
-    // 6. Full-player lower visual groups (Track Info -> Timeline -> Playback -> Secondary)
+    // 6. Full-player lower controls: directly coupled to spring progress p (zero double-smoothstep
+    //    stepping; single-layer translation for silky 120Hz ProMotion rise).
     for (SGRSavedViewProp *prop in _savedControls) {
         UIView *v = prop.view;
         if (!v) continue;
         CGFloat gT = smoothstep(kMorphConfig.controlsRevealStart + prop.staggerOffset,
-                                MIN(0.98, kMorphConfig.controlsRevealEnd + prop.staggerOffset),
+                                MIN(0.96, kMorphConfig.controlsRevealEnd + prop.staggerOffset),
                                 p);
         v.alpha = prop.alpha * gT;
-        CGFloat lift = smoothstep(0.28 + prop.staggerOffset, 0.92, p);
-        CGFloat liftY = kMorphConfig.controlsMaxLiftY * (1.0 - lift);
+        CGFloat liftY = 24.0 * MAX(0.0, 1.0 - pRaw);
         v.transform = CGAffineTransformTranslate(prop.transform, 0.0, liftY);
     }
 
@@ -1844,9 +1859,15 @@ BOOL SGRPlayerMorphActive(void) {
             // Keep final resting frame locked pixel-for-pixel while Spotify finishes its internal callback.
             CGFloat endP = _finishingExpanded ? 1.0 : 0.0;
             [_morph renderMorphAtProgress:endP artProgress:endP];
-            NSArray<NSString *> *keys = overlay.layer.animationKeys;
-            BOOL nativeDone = !keys.count || (keys.count == 1 && [keys.firstObject isEqualToString:SGRPositionHoldKey]);
-            if (nativeDone || (now - _finishingSince) > 0.14) {
+            if (_finishingExpanded) {
+                NSArray<NSString *> *keys = overlay.layer.animationKeys;
+                BOOL nativeDone = !keys.count || (keys.count == 1 && [keys.firstObject isEqualToString:SGRPositionHoldKey]);
+                if (nativeDone || (now - _finishingSince) > 0.14) {
+                    [self finishWithGlassReset:NO];
+                }
+            } else if ((now - _finishingSince) > 0.45) {
+                // On close, hold our seamless mini-player proxy until animationEnded: reveals
+                // Spotify's live mini-player underneath (zero blank-frame blink!).
                 [self finishWithGlassReset:NO];
             }
             break;
@@ -2081,12 +2102,18 @@ static void extendCompactDuration(id transition, double minDuration) {
         coordinator = sg_activeCoordinator;
     }
     BOOL cancelledDismiss = (!transitionCompleted && coordinator.closing);
-    if (coordinator) {
-        [coordinator finishWithGlassReset:cancelledDismiss];
-        objc_setAssociatedObject(self, &kCoordinatorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+    BOOL completedClose = (transitionCompleted && coordinator.closing);
+    objc_setAssociatedObject(self, &kCoordinatorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(self, &kTransitionSessionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    %orig;
+    if (completedClose) {
+        // Let Spotify restore the real live mini-player FIRST, then remove our morph proxy
+        // in the exact same turn so there are 0 blank/flashing frames on close!
+        %orig;
+        if (coordinator) [coordinator finishWithGlassReset:NO];
+    } else {
+        if (coordinator) [coordinator finishWithGlassReset:cancelledDismiss];
+        %orig;
+    }
     if (!transitionCompleted) {
         dispatch_async(dispatch_get_main_queue(), ^{
             SGRPlayerHeaderRefreshGlass(YES);
