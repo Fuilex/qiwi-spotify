@@ -23,6 +23,25 @@ static NSString *const source =
 @" col *= (.94+.34*bloom)*(1.-.32*smoothstep(.25,1.05,v.uv.y));\n"
 @" return float4(col,1.); }";
 
+static id<MTLRenderPipelineState> sg_sharedWashPipeline;
+
+static id<MTLRenderPipelineState> compileWashPipeline(id<MTLDevice> device) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        id<MTLDevice> dev = device ?: MTLCreateSystemDefaultDevice();
+        if (!dev) return;
+        NSError *error = nil;
+        id<MTLLibrary> lib = [dev newLibraryWithSource:source options:nil error:&error];
+        if (!lib) return;
+        MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
+        desc.vertexFunction = [lib newFunctionWithName:@"washVertex"];
+        desc.fragmentFunction = [lib newFunctionWithName:@"washColor"];
+        desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        sg_sharedWashPipeline = [dev newRenderPipelineStateWithDescriptor:desc error:&error];
+    });
+    return sg_sharedWashPipeline;
+}
+
 @implementation SGRMusicWash {
     CAMetalLayer *_metal;
     id<MTLCommandQueue> _queue;
@@ -33,6 +52,12 @@ static NSString *const source =
     float _phase;
     NSTimer *_timer;
     NSTimer *_fadeTimer;
+}
+
++ (void)prewarm {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        compileWashPipeline(nil);
+    });
 }
 
 - (instancetype)initWithLayer:(CALayer *)host {
@@ -50,27 +75,20 @@ static NSString *const source =
     _metal.zPosition = 0.5;
     _metal.hidden = YES;
     [host addSublayer:_metal];
-    __weak SGRMusicWash *weak = self;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        static id<MTLRenderPipelineState> shared;
-        static dispatch_once_t once;
-        dispatch_once(&once, ^{
-            NSError *error = nil;
-            id<MTLLibrary> lib = [device newLibraryWithSource:source options:nil error:&error];
-            if (!lib) return;
-            MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
-            desc.vertexFunction = [lib newFunctionWithName:@"washVertex"];
-            desc.fragmentFunction = [lib newFunctionWithName:@"washColor"];
-            desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-            shared = [device newRenderPipelineStateWithDescriptor:desc error:&error];
+    if (sg_sharedWashPipeline) {
+        _pipeline = sg_sharedWashPipeline;
+    } else {
+        __weak SGRMusicWash *weak = self;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            id<MTLRenderPipelineState> shared = compileWashPipeline(device);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                SGRMusicWash *wash = weak;
+                if (!wash || !shared) return;
+                wash->_pipeline = shared;
+                [wash draw];
+            });
         });
-        dispatch_async(dispatch_get_main_queue(), ^{
-            SGRMusicWash *wash = weak;
-            if (!wash || !shared) return;
-            wash->_pipeline = shared;
-            [wash draw];
-        });
-    });
+    }
     return self;
 }
 

@@ -438,6 +438,19 @@ static BOOL morphProfilerEnabled(void) {
 
 static char kBottomStackFindKey;
 static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
+static UIVisualEffectView *sg_pooledGlass;
+
+static UIVisualEffectView *borrowPooledGlass(void) {
+    UIVisualEffectView *blur = sg_pooledGlass;
+    if (!blur || blur.superview != nil) {
+        blur = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+        blur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        blur.userInteractionEnabled = NO;
+        blur.accessibilityElementsHidden = YES;
+        if (!sg_pooledGlass) sg_pooledGlass = blur;
+    }
+    return blur;
+}
 
 #pragma mark - 8. Unified Motion Renderer & Session (SGRPlayerMorph)
 
@@ -718,13 +731,9 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
     CGRect full = container.bounds;
 
     // A closing overlay is already laid out when the gesture ends.
-    // On cold first open, run two layout passes + refreshFooter so FooterElementsUnit and
-    // SGRVolumeRow are mounted and positioned BEFORE frame 0 (never popping in after open!).
+    // Run a single layout pass on open (avoiding a double full-tree pass on cold launch).
     if (opening && !interactive) {
         [UIView performWithoutAnimation:^{
-            [overlay setNeedsLayout];
-            [overlay layoutIfNeeded];
-            SGRPlayerRefreshFooterLayout();
             [overlay layoutIfNeeded];
             if (SGRMusicStyle()) SGRPlayerAlignMusicCoverIn(overlay);
         }];
@@ -790,17 +799,9 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
         [container insertSubview:self->_sheet belowSubview:overlay];
 
         if (!SGRReduceTransparency()) {
-            // Reuse a single warm Liquid Glass view across opens/closes so frame 0 never stalls
-            // allocating a fresh Metal glass pipeline on every open.
-            static UIVisualEffectView *sg_pooledGlass;
-            UIVisualEffectView *blur = sg_pooledGlass;
-            if (!blur || blur.superview != nil) {
-                blur = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
-                blur.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-                blur.userInteractionEnabled = NO;
-                blur.accessibilityElementsHidden = YES;
-                if (!sg_pooledGlass) sg_pooledGlass = blur;
-            }
+            // Reuse a single pre-warmed Liquid Glass view across opens/closes so frame 0
+            // (even on cold launch!) never stalls allocating a fresh Metal glass pipeline.
+            UIVisualEffectView *blur = borrowPooledGlass();
             blur.frame = initialSheet;
             SGShapeGlass(blur, initialRadius, NO);
             self->_lastGlassRadius = initialRadius;
@@ -1152,7 +1153,36 @@ static NSString *const SGRPositionHoldKey = @"qiwi.player.transitionPosition";
         overlay.layer.sublayerTransform = CATransform3DMakeTranslation(shiftX, shiftY, 0.0);
     }
 
-    // 4. Live SGRArtworkField settles to full opacity by p = 0.82 -> zero handoff blink
+    // On cold first open, Spotify can finish mounting header / bottomStack / bgPlane a frame
+    // or two after animateTransition: begins. Capture any missing group lazily once so it joins
+    // the unified fade/lift immediately instead of popping in raw at full opacity!
+    if (_opening) {
+        if (!_savedHeader) {
+            UIView *headerView = findHeaderViewIn(overlay);
+            if (headerView && !headerView.hidden && headerView.alpha > 0.01) {
+                _savedHeader = [SGRSavedViewProp new];
+                _savedHeader.view = headerView;
+                _savedHeader.alpha = headerView.alpha;
+                _savedHeader.transform = headerView.transform;
+            }
+        }
+        if (!_savedControls.count) {
+            [self captureControlsInOverlay:overlay];
+        }
+        if (!_savedBgPlane) {
+            SGRArtworkField *field = SGRPlayerField();
+            UIView *bgCandidate = field.superview ?: field;
+            if (bgCandidate && [bgCandidate isDescendantOfView:overlay] && bgCandidate != overlay
+                && !(_savedHeader.view && [_savedHeader.view isDescendantOfView:bgCandidate])) {
+                _savedBgPlane = [SGRSavedViewProp new];
+                _savedBgPlane.view = bgCandidate;
+                _savedBgPlane.alpha = bgCandidate.alpha;
+                _savedBgPlane.transform = bgCandidate.transform;
+            }
+        }
+    }
+
+    // 4. Live SGRArtworkField settles to full opacity by p = 0.80 -> zero handoff blink
     if (_savedBgPlane.view) {
         _savedBgPlane.view.alpha = _savedBgPlane.alpha * bgAlpha;
     }
@@ -1828,7 +1858,9 @@ BOOL SGRPlayerMorphActive(void) {
         case SGRMorphPhaseOpening:
         case SGRMorphPhaseClosingMorph: {
             // Advance dual analytical springs by true physical elapsed vsync time.
-            double stepDt = MIN(dt, 0.034);
+            // Cap stepDt to 18ms (~2 frames at 120Hz) so a cold-launch VC instantiation spike
+            // never teleports the spring forward by multiple frames in a single jump.
+            double stepDt = MIN(dt, 0.018);
             SGRSpringStep(&_spring, stepDt);
             SGRSpringStep(&_artSpring, stepDt);
             BOOL settled = SGRSpringIsSettled(_spring, kMorphConfig.settlePosEps, kMorphConfig.settleVelEps)
@@ -2118,4 +2150,11 @@ static void extendCompactDuration(id transition, double minDuration) {
     if (!SGRedesignedUI()) return;
     %init;
     SGRequireClasses(@[@"_TtC19MainUI_TabBarUIImpl24CompactOverlayTransition"]);
+    // Pre-allocate the pooled Liquid Glass effect view after launch so even the very first
+    // cold player open starts with zero glass pipeline allocation latency on Frame 0.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!SGRReduceTransparency() && !sg_pooledGlass) {
+            (void)borrowPooledGlass();
+        }
+    });
 }

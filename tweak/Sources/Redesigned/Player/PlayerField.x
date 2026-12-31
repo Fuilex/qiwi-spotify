@@ -21,6 +21,7 @@
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Redesigned/Kit/SGRMusicWash.h"
 #import "Player.h"
 
 // Past the plane's edges: above for the pull that dismisses the player, below for the bounce at the end
@@ -318,4 +319,10 @@ static SGRPlayerCoverWatcher *sg_coverWatcher;
         @"_TtC21NowPlaying_ScrollImpl27NPVBackgroundViewController",
         @"_TtC35NowPlaying_ContentLayerPlatformImpl24AccessibleCollectionView",
     ]);
+    // Pre-compile Metal wash shader off-main-thread shortly after launch so cold first open never hitches.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (SGRMusicStyle() || SGRPlayerBackground() == SGRPlayerBackgroundColours) {
+            [SGRMusicWash prewarm];
+        }
+    });
 }

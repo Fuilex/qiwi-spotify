@@ -11,7 +11,9 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import "Core/SGCore.h"
+#import "Core/SGMotionRate.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Shared/Player/PlayerEvents.h"
 #import "Player.h"
 
 // The row's height (the touch area) and the glyphs' point size and gap to the track.
@@ -47,24 +49,15 @@ static UIImageView *glyph(NSString *symbol) {
     UIView *_track, *_fill;
     UIImageView *_quiet, *_loud;
     CGFloat _value, _startValue, _startX, _trackMin, _trackMax;
-    BOOL _held;
+    BOOL _held, _observingSession;
     NSTimer *_poll;
     CFTimeInterval _lastPush;
     NSHashTable<UIGestureRecognizer *> *_suspended;
+    UIViewPropertyAnimator *_heldAnimator;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
-    // Only plumbing: the slider inside moves the system's volume, nobody sees or touches the view.
-    _system = [MPVolumeView new];
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    _system.showsRouteButton = NO;
-#pragma clang diagnostic pop
-    _system.alpha = 0.01;
-    _system.userInteractionEnabled = NO;
-    [self addSubview:_system];
-
     _track = [UIView new];
     _track.clipsToBounds = YES;
     _track.userInteractionEnabled = NO;
@@ -83,13 +76,31 @@ static UIImageView *glyph(NSString *symbol) {
     [self addSubview:_quiet];
     [self addSubview:_loud];
 
-    _value = AVAudioSession.sharedInstance.outputVolume;
-    [AVAudioSession.sharedInstance addObserver:self forKeyPath:@"outputVolume" options:NSKeyValueObservingOptionNew
-                                       context:&kSessionContext];
+    // Never block Frame 0 of cold player open with synchronous MPVolumeView / AVAudioSession XPC.
+    _value = 0.5;
+    __weak SGRVolumeRow *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        CGFloat initial = AVAudioSession.sharedInstance.outputVolume;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SGRVolumeRow *strong = weakSelf;
+            if (!strong) return;
+            if (!strong->_observingSession) {
+                strong->_observingSession = YES;
+                [AVAudioSession.sharedInstance addObserver:strong forKeyPath:@"outputVolume"
+                                                   options:NSKeyValueObservingOptionNew context:&kSessionContext];
+            }
+            if (!strong->_held && CACurrentMediaTime() - strong->_lastPush >= 0.6) {
+                strong->_value = MIN(1, MAX(0, initial));
+                [strong syncFill];
+            }
+        });
+    });
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshFromSystem)
                                                name:UIApplicationDidBecomeActiveNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(syncStyle)
                                                name:SGRFieldColorDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(ensureSystemVolumeIfReady)
+                                               name:SGPlayerTransitionEndedNotification object:nil];
 
     self.isAccessibilityElement = YES;
     self.accessibilityLabel = @"Volume";
@@ -97,11 +108,34 @@ static UIImageView *glyph(NSString *symbol) {
     return self;
 }
 
+- (void)ensureSystemVolume {
+    if (_system) return;
+    _system = [MPVolumeView new];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    _system.showsRouteButton = NO;
+#pragma clang diagnostic pop
+    _system.alpha = 0.01;
+    _system.userInteractionEnabled = NO;
+    _system.frame = CGRectMake(0, 0, MAX(140, self.bounds.size.width), kRowHeight);
+    [self insertSubview:_system atIndex:0];
+    [_system layoutIfNeeded];
+    [self systemSlider];
+}
+
+- (void)ensureSystemVolumeIfReady {
+    if (!self.window || SGRPlayerIsTransitioning()) return;
+    [self ensureSystemVolume];
+    [self refreshFromSystem];
+}
+
 - (void)dealloc {
     [_poll invalidate];
     [self restoreAncestorGestures];
     [NSNotificationCenter.defaultCenter removeObserver:self];
-    [AVAudioSession.sharedInstance removeObserver:self forKeyPath:@"outputVolume" context:&kSessionContext];
+    if (_observingSession) {
+        [AVAudioSession.sharedInstance removeObserver:self forKeyPath:@"outputVolume" context:&kSessionContext];
+    }
     [_systemSlider removeObserver:self forKeyPath:@"value" context:&kSliderContext];
 }
 
@@ -201,9 +235,11 @@ static UIImageView *glyph(NSString *symbol) {
     CGRect bounds = self.bounds;
     CGFloat side = kRowHeight, middle = CGRectGetMidY(bounds), glyphWidth = side / 2 + kGlyphSize / 2;
     BOOL match = self.matchTimeSlider;
-    _system.frame = CGRectMake(0, 0, MAX(140, bounds.size.width), side);
-    [_system layoutIfNeeded];
-    [self systemSlider];
+    if (_system) {
+        _system.frame = CGRectMake(0, 0, MAX(140, bounds.size.width), side);
+        [_system layoutIfNeeded];
+        [self systemSlider];
+    }
     _quiet.hidden = _loud.hidden = match;
     CGFloat loudMin = CGRectGetMaxX(bounds) - side / 2 - kGlyphSize;
     _quiet.bounds = CGRectMake(0, 0, glyphWidth, side);
@@ -224,11 +260,18 @@ static UIImageView *glyph(NSString *symbol) {
         [self restoreAncestorGestures];
         return;
     }
-    [self systemSlider];
-    [self refreshFromSystem];
+    if (!SGRPlayerIsTransitioning()) {
+        [self ensureSystemVolume];
+        [self refreshFromSystem];
+    }
     if (_poll) return;
     __weak SGRVolumeRow *weakSelf = self;
-    _poll = [NSTimer timerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) { [weakSelf refreshFromSystem]; }];
+    _poll = [NSTimer timerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
+        SGRVolumeRow *strong = weakSelf;
+        if (!strong || SGRPlayerIsTransitioning()) return;
+        if (!strong->_system) [strong ensureSystemVolume];
+        [strong refreshFromSystem];
+    }];
     _poll.tolerance = 0.1;
     [NSRunLoop.mainRunLoop addTimer:_poll forMode:NSRunLoopCommonModes];
 }
@@ -268,16 +311,19 @@ static UIImageView *glyph(NSString *symbol) {
 - (void)setHeld:(BOOL)held {
     if (_held == held) return;
     _held = held;
-    if (held) [self suspendAncestorGestures]; else [self restoreAncestorGestures];
-    void (^apply)(void) = ^{ [self syncTrack]; [self syncStyle]; };
-    UIViewAnimationOptions options = UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction;
     if (held) {
-        [UIView animateWithDuration:0.34 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0 options:options
-                         animations:apply completion:nil];
+        [self ensureSystemVolume];
+        [self suspendAncestorGestures];
     } else {
-        [UIView animateWithDuration:0.30 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0 options:options
-                         animations:apply completion:nil];
+        [self restoreAncestorGestures];
     }
+    if (_heldAnimator.isRunning) {
+        [_heldAnimator stopAnimation:YES];
+        _heldAnimator = nil;
+    }
+    void (^apply)(void) = ^{ [self syncTrack]; [self syncStyle]; };
+    _heldAnimator = SGSpringAnimator(held ? 0.34 : 0.30, held ? 0.22 : 0.18, CGVectorMake(0, 0), apply, nil);
+    [_heldAnimator startAnimation];
 }
 
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
@@ -354,7 +400,12 @@ BOOL SGRPlayerPlaceVolume(UIView *stack, UIView *controls, UIView *row, CGFloat 
     CGRect frame = CGRectMake(margin, round((above + below - height) / 2), MAX(0, stack.bounds.size.width - 2 * margin), height);
     if (SGRMusicStyle() && stack.superview.bounds.size.height >= 700 &&
         stack.superview.bounds.size.height > stack.superview.bounds.size.width) {
-        CGFloat desired = [stack convertPoint:CGPointMake(0,stack.superview.bounds.size.height*.865) fromView:stack.superview].y;
+        // Compensate for PlayerMorph's sublayerTransform and bottomStack lift transform so cold first open
+        // places the volume slider at its exact resting Y immediately (zero jump when morph ends).
+        CGFloat subY = stack.superview.layer.sublayerTransform.m42;
+        CGFloat stackTY = stack.transform.ty;
+        CGFloat desired = [stack convertPoint:CGPointMake(0, stack.superview.bounds.size.height * .865 + subY + stackTY)
+                                     fromView:stack.superview].y;
         if (desired-height/2 >= above && desired+height/2 <= below) frame.origin.y = round(desired-height/2);
     }
     if (volume.matchTimeSlider) {

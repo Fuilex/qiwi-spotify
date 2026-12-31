@@ -2,6 +2,7 @@
 #import "Settings/SGModPage.h"
 #import "NowPlayingBar.h"
 #import "Redesigned/Player/Player.h"
+#import "Redesigned/Kit/SGMusicLook.h"
 
 UIViewController *SGRNowPlayingBarSettingsPage(void) {
     return [[SGModPage alloc] initWithTitle:@"Now playing" intro:SGRestartNote sections:@[
@@ -24,7 +25,7 @@ NSArray<SGModRow *> *SGRNowPlayingBarRows(void) {
         ^double {
             NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
             return [defaults objectForKey:SGRKeyNowPlayingProgressThickness]
-                ? [defaults doubleForKey:SGRKeyNowPlayingProgressThickness] : 2;
+                ? [defaults doubleForKey:SGRKeyNowPlayingProgressThickness] : (SGMusicDock() ? 0 : 2);
         },
         ^(double value) {
             [NSUserDefaults.standardUserDefaults setDouble:MIN(5, MAX(0, value)) forKey:SGRKeyNowPlayingProgressThickness];

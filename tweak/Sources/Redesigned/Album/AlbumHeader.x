@@ -12,7 +12,7 @@ static const CGFloat kMinHero = 120, kMinCover = 80;
 
 static char kHeaderKey, kCoverKey, kTitleKey, kParentKey, kMetaKey, kAddKey, kDownloadKey, kPlayKey, kShuffleKey;
 static char kHeroKey, kHeroHeightKey, kHeaderHeightKey, kInfoKey, kHeaderWatchedKey, kRetryKey;
-static char kExploreKey, kRowWatchedKey, kMoreKey, kPinnedMoreKey;
+static char kExploreKey, kRowWatchedKey, kMoreKey, kPinnedMoreKey, kGradientContainerKey;
 
 #pragma mark - moving Spotify's views
 
@@ -421,13 +421,47 @@ static void maskOut(UIView *view) {
     view.accessibilityElementsHidden = YES;
 }
 
+static BOOL isStickyNavBackdrop(UIView *v, CGFloat pageWidth) {
+    if (!v || [v isKindOfClass:UIControl.class] || [v isKindOfClass:UILabel.class] ||
+        [v isKindOfClass:UIVisualEffectView.class] || [v isKindOfClass:UIImageView.class]) return NO;
+    NSString *cls = NSStringFromClass(v.class);
+    if ([cls containsString:@"Gradient"] || [v.layer isKindOfClass:CAGradientLayer.class] ||
+        [v.accessibilityIdentifier isEqualToString:@"LiquidGlass.gradientContainer"]) return YES;
+    if (v.subviews.count == 0 && v.bounds.size.width >= pageWidth * 0.85 && v.bounds.size.height <= 220) {
+        CGColorRef bg = v.layer.backgroundColor;
+        if (bg && CGColorGetAlpha(bg) > 0.01) return YES;
+    }
+    return NO;
+}
+
+static void stripStickyHeaderWash(UIView *bar, CGFloat pageWidth) {
+    if (!bar) return;
+    if (bar.backgroundColor && !CGColorEqualToColor(bar.backgroundColor.CGColor, UIColor.clearColor.CGColor)) {
+        bar.backgroundColor = UIColor.clearColor;
+    }
+    SGForEachView(bar, ^(UIView *v) {
+        if (v == bar) return;
+        if (isStickyNavBackdrop(v, pageWidth)) maskOut(v);
+    });
+}
+
 static void applyWash(UIView *page) {
+    CGFloat width = page.bounds.size.width;
+    maskOut(SGRFindByIdentifier(page, @"LiquidGlass.gradientContainer", &kGradientContainerKey));
     for (UIView *sub in page.subviews) {
+        if ([sub isKindOfClass:SGRArtworkField.class] || [sub isKindOfClass:UIScrollView.class]) continue;
         NSString *name = NSStringFromClass(sub.class);
-        if (![name containsString:@"HeaderView"] && ![name containsString:@"HeaderNavigationBar"]) continue;
-        for (UIView *v in sub.subviews) {
-            if ([NSStringFromClass(v.class) containsString:@"GradientView"]) maskOut(v);
+        BOOL isHeaderBar = [name containsString:@"HeaderView"] || [name containsString:@"HeaderNavigationBar"] ||
+                           [name containsString:@"NavigationBar"] || [name containsString:@"Gradient"];
+        BOOL isTopOverlay = !isHeaderBar && sub.frame.origin.y <= 12 && sub.bounds.size.height > 0 &&
+                            sub.bounds.size.height <= 200 && sub.bounds.size.width >= width * 0.85 &&
+                            ![sub isKindOfClass:SGRAlbumHero.class] && ![sub isKindOfClass:SGRHeaderInfo.class];
+        if (!isHeaderBar && !isTopOverlay) continue;
+        if ([name containsString:@"Gradient"]) {
+            maskOut(sub);
+            continue;
         }
+        stripStickyHeaderWash(sub, width);
     }
 }
 
@@ -482,11 +516,22 @@ static void applyPage(UIView *page) {
 }
 %end
 
+%hook _TtC28EncoreConsumerMobile_BaseKit19HeaderNavigationBar
+- (void)layoutSubviews {
+    %orig;
+    UIView *bar = (UIView *)self;
+    UIView *page = SGRAlbumPageOf(bar);
+    if (!page) return;
+    stripStickyHeaderWash(bar, page.bounds.size.width);
+}
+%end
+
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
     SGRequireClasses(@[
         @"_TtC28CreativeWorkPlatform_PageKit24CreativeWorkTemplateView",
         @"_TtC28EncoreConsumerMobile_BaseKit14PlayButtonView",
+        @"_TtC28EncoreConsumerMobile_BaseKit19HeaderNavigationBar",
     ]);
 }

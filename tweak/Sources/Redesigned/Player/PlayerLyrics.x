@@ -295,8 +295,9 @@ static void alignMusicCoverIn(UIView *host, BOOL allowTransition) {
     CGFloat top = musicTop(host);
     CGRect cover = SGRPlayerCoverFrameIn(host);
     if (!CGRectIsNull(cover) && cover.size.width > 100) {
+        CGFloat subY = host.layer.sublayerTransform.m42;
         CGFloat center = top + SGMusicArtSide(host.bounds.size, top) * 0.5;
-        CGFloat y = round(center - CGRectGetMidY(cover) + list.transform.ty);
+        CGFloat y = round(center - (CGRectGetMidY(cover) - subY) + list.transform.ty);
         if (fabs(y) < height * 0.21 && fabs(y - list.transform.ty) > 0.25)
             list.transform = CGAffineTransformMakeTranslation(0, y);
     }
@@ -343,8 +344,11 @@ static void musicLayout(UIView *host) {
         slider = found;
         if (slider) objc_setAssociatedObject(duration,&sliderKey,slider,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    CGFloat origin = slider ? CGRectGetMidY(SGFrameIn(slider,host))-duration.transform.ty :
-        CGRectGetMinY(untransformed(duration,host))+10;
+    UIView *stack = duration.superview;
+    CGFloat stackTY = [stack isKindOfClass:UIStackView.class] ? stack.transform.ty : 0;
+    CGFloat subY = host.layer.sublayerTransform.m42;
+    CGFloat origin = slider ? (CGRectGetMidY(SGFrameIn(slider, host)) - duration.transform.ty - stackTY - subY)
+                            : (CGRectGetMinY(untransformed(duration, host)) - stackTY - subY + 10);
     CGAffineTransform bar = CGAffineTransformMakeTranslation(0,round(baseline-origin));
     if (!CGAffineTransformEqualToTransform(duration.transform,bar)) duration.transform = bar;
     alignMusicCoverIn(host, NO);
@@ -439,8 +443,11 @@ static void placeTitleRow(SGRLyricsLayout l) {
     [SGRowIn(info) layoutIfNeeded];
     CGFloat lift = sg_open ? l.lift : 0, shift = sg_open ? l.shift : 0;
     if (musicPortrait(sg_host) && !sg_open && sg_titleElement) {
+        UIView *stack = info.superview;
+        CGFloat stackTY = [stack isKindOfClass:UIStackView.class] ? stack.transform.ty : 0;
+        CGFloat subY = sg_host.layer.sublayerTransform.m42;
         CGFloat target = queueView ? musicTop(sg_host)+35 : sg_host.bounds.size.height*.591;
-        CGFloat current = CGRectGetMidY(untransformed(sg_titleElement,sg_host))-info.transform.ty;
+        CGFloat current = CGRectGetMidY(untransformed(sg_titleElement, sg_host)) - info.transform.ty - stackTY - subY;
         lift = target-current;
     }
     CGAffineTransform rise = CGAffineTransformMakeTranslation(0, round(lift));

@@ -211,8 +211,10 @@ static void roundView(UIView *view, CGFloat radius) {
 
 static CGFloat progressThickness(void) {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    return [defaults objectForKey:SGRKeyNowPlayingProgressThickness]
-        ? MIN(5, MAX(0, [defaults doubleForKey:SGRKeyNowPlayingProgressThickness])) : 2;
+    if ([defaults objectForKey:SGRKeyNowPlayingProgressThickness]) {
+        return MIN(5, MAX(0, [defaults doubleForKey:SGRKeyNowPlayingProgressThickness]));
+    }
+    return SGMusicDock() ? 0 : 2;
 }
 
 @interface SGRMiniProgressView : UIView
@@ -242,7 +244,7 @@ static CGFloat progressThickness(void) {
 }
 
 - (void)layoutProgress {
-    CGFloat horizontalInset = 8;
+    CGFloat horizontalInset = MAX(18, self.layer.cornerRadius * 0.72);
     CGFloat width = MAX(0, self.bounds.size.width - horizontalInset * 2);
     if (width <= 0 || self.bounds.size.height <= 0) return;
     CGFloat fillY = self.bounds.size.height - 3 - _thickness / 2;

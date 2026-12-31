@@ -371,10 +371,17 @@ static void lowerRow(UIView *row) {
     UIView *stack = row.superview, *player = stack.superview;
     UIWindow *window = row.window;
     if (![stack isKindOfClass:UIStackView.class] || !player || !window) return;
-    // Never recompute footer/controls/volume offsets while PlayerMorph is translating bottomStack!
-    if (SGRPlayerIsTransitioning() && !CGAffineTransformIsIdentity(row.transform)) return;
-    // Where the stack put the row, leaving out both row.transform and stack.transform.
-    CGFloat middle = [stack convertPoint:row.center toView:player].y - stack.transform.ty;
+    // Never recompute footer/controls/volume offsets while PlayerMorph is translating bottomStack
+    // once both footer row and controls row are already placed (warm opens). On cold first open,
+    // allow initial placement if controls just mounted — stackTY + subY are compensated below.
+    UIView *preAbove = rowAbove(row);
+    if (SGRPlayerIsTransitioning() && !CGAffineTransformIsIdentity(row.transform) &&
+        (!preAbove || !CGAffineTransformIsIdentity(preAbove.transform))) return;
+    // Subtract both stack.transform.ty (PlayerMorph lift) and player.layer.sublayerTransform.m42
+    // (PlayerMorph sheet tracking) so cold first-open layout lands at exact resting Y!
+    CGFloat stackTY = stack.transform.ty;
+    CGFloat subY = player.layer.sublayerTransform.m42;
+    CGFloat middle = [stack convertPoint:row.center toView:player].y - stackTY - subY;
     CGFloat height = player.bounds.size.height;
     CGFloat target = height - MAX(window.safeAreaInsets.bottom + kRowAboveSafeArea, kRowMinBottom);
     BOOL music = SGRMusicStyle() && height >= 700 && height > player.bounds.size.width;
@@ -395,7 +402,8 @@ static void lowerRow(UIView *row) {
     if (music && controls) {
         static char playKey;
         UIView *play = SGRFindByIdentifier(above, @"SPTNowPlayingPlayButton", &playKey);
-        CGFloat origin = play ? CGRectGetMidY(SGFrameIn(play,player))-above.transform.ty : [stack convertPoint:above.center toView:player].y;
+        CGFloat origin = play ? (CGRectGetMidY(SGFrameIn(play, player)) - above.transform.ty - stackTY - subY)
+                              : ([stack convertPoint:above.center toView:player].y - stackTY - subY);
         follow = CGAffineTransformMakeTranslation(0,round(height*.763-origin));
     }
     if (above && controls && !CGAffineTransformEqualToTransform(above.transform, follow)) above.transform = follow;
@@ -407,6 +415,8 @@ static void lowerRow(UIView *row) {
     } else if (!volume) {
         SGRPlayerPlaceVolume(stack, nil, row, kVolumeMargin);
     }
+
+    if (SGRPlayerIsTransitioning()) return;
 
     SGRFooterReach *reach = objc_getAssociatedObject(row, &kReachKey);
     if (!reach) {
